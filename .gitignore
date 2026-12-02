@@ -5,3 +5,4 @@ dist/
 coverage/
 PUBLISHING.md
 coverage-integration/
+integration/stack/secure/certs/

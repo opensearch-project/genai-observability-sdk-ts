@@ -8,7 +8,11 @@
 #   39200  OpenSearch REST (http, security plugin off): _search, _plugins/_ppl
 #   39318  OTLP/HTTP (protobuf): /v1/traces, /v1/logs  (register({ endpoint: "http://127.0.0.1:39318" }))
 #   39317  OTLP/gRPC                                   (register({ endpoint: "http://127.0.0.1:39317", protocol: "grpc" }))
-# Override with SDKTS_IT_OPENSEARCH_PORT / SDKTS_IT_OTLP_HTTP_PORT / SDKTS_IT_OTLP_GRPC_PORT.
+#   39201  OpenSearch REST (https, security plugin on): basic, JWT bearer and TLS client cert auth.
+#          TEST ONLY credentials and config in stack/secure/; certificates are generated into
+#          stack/secure/certs/ (gitignored) by the secure-certs service.
+# Override with SDKTS_IT_OPENSEARCH_PORT / SDKTS_IT_OTLP_HTTP_PORT / SDKTS_IT_OTLP_GRPC_PORT /
+# SDKTS_IT_SECURE_PORT.
 
 name: sdkts-it
 
@@ -81,3 +85,46 @@ services:
     depends_on:
       data-prepper:
         condition: service_healthy
+
+  # TEST ONLY: generates a throwaway CA, node, admin and client certificates (and an unrelated CA)
+  # into stack/secure/certs/. Skips generation when the files already exist.
+  secure-certs:
+    image: alpine/openssl:3.5.4
+    user: "0"
+    entrypoint: ["/bin/sh", "/gen/gen-certs.sh"]
+    volumes:
+      - ./stack/secure/gen-certs.sh:/gen/gen-certs.sh:ro
+      - ./stack/secure/certs:/certs
+    restart: "no"
+
+  # OpenSearch with the security plugin on and TLS on HTTP, for auth tests of the trace retriever.
+  # Authc domains (stack/secure/security/config.yml): clientcert, then JWT (HS256), then basic.
+  # All credentials are TEST ONLY; see the files under stack/secure/.
+  opensearch-secure:
+    image: opensearchproject/opensearch:3.10.0
+    environment:
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+    volumes:
+      - ./stack/secure/opensearch.yml:/usr/share/opensearch/config/opensearch.yml:ro
+      - ./stack/secure/certs:/usr/share/opensearch/config/certs:ro
+      - ./stack/secure/security/config.yml:/usr/share/opensearch/config/opensearch-security/config.yml:ro
+      - ./stack/secure/security/internal_users.yml:/usr/share/opensearch/config/opensearch-security/internal_users.yml:ro
+      - ./stack/secure/security/roles.yml:/usr/share/opensearch/config/opensearch-security/roles.yml:ro
+      - ./stack/secure/security/roles_mapping.yml:/usr/share/opensearch/config/opensearch-security/roles_mapping.yml:ro
+    ports:
+      - "127.0.0.1:${SDKTS_IT_SECURE_PORT:-39201}:9200"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    depends_on:
+      secure-certs:
+        condition: service_completed_successfully
+    healthcheck:
+      # Basic auth only succeeds once the security index is initialized from the mounted config.
+      test: ["CMD-SHELL", "curl -sf --cacert /usr/share/opensearch/config/certs/root-ca.pem -u 'admin:SdkTsItAdmin_TestOnly_2026' 'https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+      start_period: 120s

@@ -53,8 +53,9 @@ OTLP to an OTel Collector, Data Prepper writes `otel-v1-apm-span-*`, `otel-v1-ge
 and `logs-otel-v1*` to OpenSearch, and the tests read everything back with
 `OpenSearchTraceRetriever` (DSL and PPL). SigV4 is checked with fake credentials against a local
 proxy that verifies every signature. The stack is `integration/docker-compose.yml` (compose
-project `sdkts-it`, host ports 39200 for OpenSearch, 39318 and 39317 for OTLP/HTTP and gRPC, all
-on 127.0.0.1):
+project `sdkts-it`, host ports 39200 for OpenSearch, 39318 and 39317 for OTLP/HTTP and gRPC, and
+39201 for a security-enabled OpenSearch over TLS with TEST ONLY users, a JWT key and certificates
+generated at startup into `integration/stack/secure/certs/` (gitignored), all on 127.0.0.1):
 
 ```bash
 docker compose -p sdkts-it -f integration/docker-compose.yml up -d --wait
