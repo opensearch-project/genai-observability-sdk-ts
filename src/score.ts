@@ -312,12 +312,12 @@ function buildAttributes(options: ScoreOptions, target: Target, verdict?: Verdic
   if (options.agentName) attrs[AGENT_NAME_KEY] = options.agentName;
   if (options.agentVersion) attrs[AGENT_VERSION_KEY] = options.agentVersion;
 
-  // Default level: trace for a trace-level result; session for a conversation id with no
-  // evaluated span or trace.
+  // Default level: span for a result on an evaluated span (given ids, or the active span),
+  // trace for a trace-level result, session for a conversation id with neither.
   const hasSpan = trace.getSpanContext(target.context) !== undefined;
   const level =
     options.level ??
-    (target.traceOnlyId ? "trace" : !hasSpan && options.conversationId ? "session" : undefined);
+    (target.traceOnlyId ? "trace" : hasSpan ? "span" : options.conversationId ? "session" : undefined);
   if (level) attrs["opensearch.gen_ai.evaluation.level"] = level;
   if (options.evaluator) attrs["opensearch.gen_ai.evaluation.evaluator.name"] = options.evaluator;
   if (options.evaluatorVersion) {

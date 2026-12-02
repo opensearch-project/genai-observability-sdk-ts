@@ -170,28 +170,46 @@ describe('register', () => {
     await provider.shutdown();
   });
 
-  it('UT-REG-020 the service name is the option, else the project name, else OTEL_SERVICE_NAME', async () => {
-    const saved = process.env.OTEL_SERVICE_NAME;
-    process.env.OTEL_SERVICE_NAME = 'from-env';
-    try {
-      const nameOf = async (options: Record<string, unknown>) => {
-        const exporter = new InMemorySpanExporter();
-        const provider = await register({ ...options, exporter, setGlobal: false, autoInstrument: false, logs: false });
-        provider.getTracer('t').startSpan('s').end();
-        await provider.forceFlush();
-        const name = exporter.getFinishedSpans()[0].resource.attributes['service.name'];
-        await provider.shutdown();
-        return name;
-      };
-      expect(await nameOf({})).toBe('from-env');
-      expect(await nameOf({ projectName: 'project' })).toBe('project');
-      expect(await nameOf({ serviceName: 'service', projectName: 'project' })).toBe('service');
-      delete process.env.OTEL_SERVICE_NAME;
-      expect(await nameOf({})).toBe('unknown_service');
-    } finally {
-      if (saved === undefined) delete process.env.OTEL_SERVICE_NAME;
-      else process.env.OTEL_SERVICE_NAME = saved;
-    }
+  describe('service identity from options and the environment', () => {
+    const KEYS = ['OTEL_SERVICE_NAME', 'OPENSEARCH_PROJECT', 'OTEL_SERVICE_VERSION'] as const;
+    const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+    afterEach(() => {
+      for (const k of KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    });
+    const resourceOf = async (options: Record<string, unknown>) => {
+      const exporter = new InMemorySpanExporter();
+      const provider = await register({ ...options, exporter, setGlobal: false, autoInstrument: false, logs: false });
+      provider.getTracer('t').startSpan('s').end();
+      await provider.forceFlush();
+      const attributes = exporter.getFinishedSpans()[0].resource.attributes;
+      await provider.shutdown();
+      return attributes;
+    };
+
+    it('UT-REG-020 the service name is the option, else the project name, else OTEL_SERVICE_NAME, else OPENSEARCH_PROJECT', async () => {
+      for (const k of KEYS) delete process.env[k];
+      expect((await resourceOf({}))['service.name']).toBe('unknown_service');
+      process.env.OPENSEARCH_PROJECT = 'from-project-env';
+      expect((await resourceOf({}))['service.name']).toBe('from-project-env');
+      process.env.OTEL_SERVICE_NAME = 'from-env';
+      expect((await resourceOf({}))['service.name']).toBe('from-env');
+      expect((await resourceOf({ projectName: 'project' }))['service.name']).toBe('project');
+      expect((await resourceOf({ serviceName: 'service', projectName: 'project' }))['service.name']).toBe('service');
+      // An empty env var is unset.
+      process.env.OTEL_SERVICE_NAME = '';
+      expect((await resourceOf({}))['service.name']).toBe('from-project-env');
+    });
+
+    it('UT-REG-040 the service version is the option, else OTEL_SERVICE_VERSION', async () => {
+      for (const k of KEYS) delete process.env[k];
+      expect((await resourceOf({}))['service.version']).toBeUndefined();
+      process.env.OTEL_SERVICE_VERSION = '9.9.9';
+      expect((await resourceOf({}))['service.version']).toBe('9.9.9');
+      expect((await resourceOf({ serviceVersion: '1.0.0' }))['service.version']).toBe('1.0.0');
+    });
   });
 
   it('UT-REG-016 sets service version from options', async () => {

@@ -52,8 +52,8 @@ An unknown agent is left out, never invented. `evaluate()` also stamps the agent
 | `compression` | `"none" \| "gzip"` | `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION`, else `OTEL_EXPORTER_OTLP_COMPRESSION`, else `"none"` | Request compression for every exporter (OTLP/HTTP, SigV4, gRPC). Must match the pipeline's `compression` |
 | `timeoutMillis` | `number` | `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, else `OTEL_EXPORTER_OTLP_TIMEOUT`, else `10000` | Timeout of each export request |
 | `sigv4` | `true \| { service?, region? }` | none | Sign traces and logs with AWS SigV4 (OTLP/HTTP protobuf only). `true` uses the defaults; another value, or other keys, throw at setup |
-| `serviceName` | `string` | `projectName`, else `OTEL_SERVICE_NAME`, else `"unknown_service"` | `service.name` resource attribute |
-| `serviceVersion` | `string` | none | `service.version` resource attribute |
+| `serviceName` | `string` | `projectName`, else `OTEL_SERVICE_NAME`, else `OPENSEARCH_PROJECT`, else `"unknown_service"` | `service.name` resource attribute |
+| `serviceVersion` | `string` | `OTEL_SERVICE_VERSION`, else none | `service.version` resource attribute |
 | `batch` | `boolean` | `true` | Use BatchSpanProcessor when true |
 | `autoInstrument` | `boolean \| { openai?: boolean; awsSdk?: boolean }` | `true` (OpenAI on, AWS SDK off) | Turn on the installed instrumentations listed in [Auto-instrumentation](configuration.md#auto-instrumentation), with this provider. `{ awsSdk: true }` adds the AWS SDK instrumentation; `false` turns on none |
 | `exporter` | `SpanExporter` | none | Custom span exporter, used as given (traces only). Without a logs destination, no logs pipeline is set up (see [Endpoints](configuration.md#endpoints-traces-and-evaluation-logs)) |
@@ -269,7 +269,7 @@ sendScoresAsDouble(exporter); // returns false, and changes nothing, for a JSON 
 | `responseId` | `string` | `gen_ai.response.id` | Evaluated completion id, if known |
 | `traceId` | `string` | event trace id | Trace of the evaluated span |
 | `spanId` | `string` | event span id | Evaluated span. Needs `traceId`: without it both ids are ignored (no trace context) and `score()` warns once per process; it never throws |
-| `level` | `"span" \| "trace" \| "session" \| "tool_call"` | `opensearch.gen_ai.evaluation.level` | Defaults to `"trace"` for trace-level scores, and to `"session"` for a `conversationId` with no evaluated span or trace |
+| `level` | `"span" \| "trace" \| "session" \| "tool_call"` | `opensearch.gen_ai.evaluation.level` | Defaults to `"span"` for a result on an evaluated span (given ids, or the active span), `"trace"` for a trace id alone, and `"session"` for a `conversationId` with neither |
 | `evaluator` | `string` | `opensearch.gen_ai.evaluation.evaluator.name` | Evaluator identity |
 | `evaluatorVersion` | `string` | `opensearch.gen_ai.evaluation.evaluator.version` | Evaluator version |
 | `evaluatorType` | `"llm_judge" \| "code" \| "human" \| "external"` | `opensearch.gen_ai.evaluation.evaluator.type` | Kind of evaluator |

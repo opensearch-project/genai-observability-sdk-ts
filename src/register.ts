@@ -130,7 +130,10 @@ export interface RegisterOptions {
   sigv4?: SigV4Options | boolean;
   /** Alias of `serviceName`. */
   projectName?: string;
-  /** `service.name`. Default: `projectName`, else OTEL_SERVICE_NAME, else `"unknown_service"`. */
+  /**
+   * `service.name`. Default: `projectName`, else OTEL_SERVICE_NAME, else OPENSEARCH_PROJECT,
+   * else `"unknown_service"`.
+   */
   serviceName?: string;
   serviceVersion?: string;
   batch?: boolean;
@@ -934,12 +937,17 @@ export async function register(
   // Config errors fail at setup.
   sigV4Options(options.sigv4);
   const serviceName =
-    options.serviceName ?? options.projectName ?? process.env.OTEL_SERVICE_NAME ?? "unknown_service";
+    options.serviceName ??
+    options.projectName ??
+    (process.env.OTEL_SERVICE_NAME || undefined) ??
+    (process.env.OPENSEARCH_PROJECT || undefined) ??
+    "unknown_service";
   const resourceAttrs: Record<string, string> = {
     "service.name": serviceName,
   };
-  if (options.serviceVersion) {
-    resourceAttrs["service.version"] = options.serviceVersion;
+  const serviceVersion = options.serviceVersion || process.env.OTEL_SERVICE_VERSION;
+  if (serviceVersion) {
+    resourceAttrs["service.version"] = serviceVersion;
   }
 
   const resource = new Resource(resourceAttrs);

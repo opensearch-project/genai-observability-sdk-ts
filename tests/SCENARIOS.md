@@ -361,7 +361,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 |---|---|
 | UT-REG-018 | register returns a tracer provider that exports through the span exporter given |
 | UT-REG-019 | a custom span or log exporter is used as given, with no endpoint, protocol or SigV4 derivation |
-| UT-REG-020 | the service name is the option, else the project name, else OTEL_SERVICE_NAME |
+| UT-REG-020 | the service name is the option, else the project name, else OTEL_SERVICE_NAME, else OPENSEARCH_PROJECT, else unknown_service |
 | UT-REG-021 | spans are batched by default and exported at once with batching off |
 | UT-REG-022 | the default endpoint is localhost:4318 over HTTP and localhost:4317 over gRPC |
 | UT-REG-023 | the base URL in code beats every OTel endpoint env var; a per-signal env var beats the general one |
@@ -444,3 +444,10 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | UT-INT-001 | internal helpers: reserved keys, hex ids, metadata key checks, truncation by code point, value serialization and span attribute reads |
+
+### Added at the end of round 4
+
+| ID | Scenario |
+|---|---|
+| UT-REG-040 | the service version is the option, else OTEL_SERVICE_VERSION |
+| UT-SCO-033 | the level defaults to span with an evaluated span, else trace with a trace id alone, else session with a conversation id alone; an explicit level wins |

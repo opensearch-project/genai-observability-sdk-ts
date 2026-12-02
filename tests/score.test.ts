@@ -148,12 +148,27 @@ describe('score', () => {
     const r = onlyRecord();
     expect(r.spanContext?.traceId).toBe(ids!.traceId);
     expect(r.spanContext?.spanId).toBe(ids!.spanId);
-    expect(r.attributes['opensearch.gen_ai.evaluation.level']).toBeUndefined();
+    // A result on an evaluated span is span-level.
+    expect(r.attributes['opensearch.gen_ai.evaluation.level']).toBe('span');
   });
 
   it('UT-SCO-019 has no span context when standalone', () => {
     score({ name: 'standalone', value: 0.7 });
     expect(onlyRecord().spanContext).toBeUndefined();
+  });
+
+  it('UT-SCO-033 the level defaults to span with an evaluated span, else trace, else session; an explicit level wins', () => {
+    score({ name: 'stored', value: 1, traceId: TRACE_ID, spanId: SPAN_ID });
+    trace.getTracer('test').startActiveSpan('active', (span) => {
+      score({ name: 'inline', value: 1 });
+      span.end();
+    });
+    score({ name: 'trace', value: 1, traceId: TRACE_ID });
+    score({ name: 'session', value: 1, conversationId: 'c' });
+    score({ name: 'none', value: 1 });
+    score({ name: 'explicit', value: 1, traceId: TRACE_ID, spanId: SPAN_ID, level: 'tool_call' });
+    const levels = getFinishedLogRecords().map((r) => r.attributes['opensearch.gen_ai.evaluation.level']);
+    expect(levels).toEqual(['span', 'span', 'trace', 'session', undefined, 'tool_call']);
   });
 
   it('UT-SCO-020 parents to a stored span when traceId and spanId are given', () => {
@@ -228,7 +243,7 @@ describe('score', () => {
     expect(goal['opensearch.gen_ai.evaluation.level']).toBe('session');
     expect(goal['gen_ai.conversation.id']).toBe('conv-1');
     // An evaluated span or trace wins over the session default.
-    expect(inline['opensearch.gen_ai.evaluation.level']).toBeUndefined();
+    expect(inline['opensearch.gen_ai.evaluation.level']).toBe('span');
     expect(traceLevel['opensearch.gen_ai.evaluation.level']).toBe('trace');
     expect(explicit['opensearch.gen_ai.evaluation.level']).toBe('agent');
   });

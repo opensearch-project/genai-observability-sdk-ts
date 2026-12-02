@@ -73,7 +73,7 @@ Attributes (each is set only when it has a value):
 | `cicd.pipeline.name` | OTel | offline, in CI | CI workflow or job |
 | `cicd.pipeline.run.id` | OTel | offline, in CI | CI run id |
 | `cicd.pipeline.run.url.full` | OTel | offline, in CI | Link to the CI run |
-| `opensearch.gen_ai.evaluation.level` | OpenSearch | all | `span`, `trace`, `session` or `tool_call` |
+| `opensearch.gen_ai.evaluation.level` | OpenSearch | all | `span`, `trace`, `session` or `tool_call`. Default: `span` on an evaluated span (offline results included), `trace` for a trace id alone, `session` for a conversation id alone |
 | `opensearch.gen_ai.evaluation.evaluator.name` | OpenSearch | all | Evaluator name |
 | `opensearch.gen_ai.evaluation.evaluator.version` | OpenSearch | `score()` | Evaluator version |
 | `opensearch.gen_ai.evaluation.evaluator.type` | OpenSearch | all | `llm_judge`, `code`, `human` or `external` |
