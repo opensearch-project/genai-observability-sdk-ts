@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   OpenSearchTraceRetriever,
@@ -26,7 +27,7 @@ afterEach(() => {
 });
 
 describe('sigV4ServiceForHost', () => {
-  it('is aoss for OpenSearch Serverless, else es', () => {
+  it('UT-RET-003 is aoss for OpenSearch Serverless, else es', () => {
     expect(sigV4ServiceForHost('https://abc123.us-east-1.aoss.amazonaws.com')).toBe('aoss');
     expect(sigV4ServiceForHost('https://ABC.us-east-1.AOSS.amazonaws.com:443/')).toBe('aoss');
     expect(sigV4ServiceForHost('https://search-d.us-east-1.es.amazonaws.com')).toBe('es');
@@ -43,7 +44,7 @@ describe('SigV4 auth', () => {
     await stub?.close();
   });
 
-  it('signs every request, with the region and service of the options', async () => {
+  it('UT-RET-001 signs every request, with the region and service of the options', async () => {
     stub = await startSigV4Stub({ ...CREDS, region: 'us-west-2', service: 'aoss' }, { reply: () => ({}) });
     const retriever = new OpenSearchTraceRetriever({
       host: stub.url,
@@ -98,8 +99,10 @@ describe('SigV4 auth', () => {
     expect(stub.received.every((r) => r.url === '/_plugins/_ppl' && r.problem === undefined)).toBe(true);
   });
 
-  it('throws at construction when no region is set', () => {
-    expect(() => new OpenSearchTraceRetriever({ auth: 'awsSigV4' })).toThrow(/No AWS region found/);
+  it('UT-RET-004 throws at construction when no region is set', () => {
+    expect(() => new OpenSearchTraceRetriever({ auth: 'awsSigV4' })).toThrow(
+      "No AWS region found. Set the region via the 'region' parameter, AWS_DEFAULT_REGION or AWS_REGION environment variable.",
+    );
   });
 
   it('rejects an unknown auth type or service', () => {
@@ -128,7 +131,7 @@ describe('sigV4Problem (the test reference check)', () => {
 });
 
 describe('client options', () => {
-  it('passes requestTimeout, maxRetries and clientOptions to the client', async () => {
+  it('UT-RET-006 passes requestTimeout, maxRetries and clientOptions to the client', async () => {
     const retriever = new OpenSearchTraceRetriever({
       host: 'http://127.0.0.1:1',
       requestTimeout: 1234,
@@ -171,7 +174,7 @@ describe('client options', () => {
     expect(() => new OpenSearchTraceRetriever({ requestTimeout: 0.5, maxRetries: 0 })).not.toThrow();
   });
 
-  it('rejects clientOptions keys the retriever sets itself', () => {
+  it('UT-RET-007 rejects clientOptions keys the retriever sets itself', () => {
     expect(RESERVED_CLIENT_OPTIONS).toEqual([
       'node', 'nodes', 'ssl', 'auth', 'requestTimeout', 'maxRetries', 'Connection', 'Transport',
     ]);
@@ -194,7 +197,7 @@ describe('client options', () => {
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ index: 'evals-*' }));
   });
 
-  it('a given client cannot be combined with connection options', () => {
+  it('UT-RET-008 a given client cannot be combined with connection options', () => {
     const client = { search: vi.fn() };
     expect(() => new OpenSearchTraceRetriever({ client, host: 'https://x:9200' })).toThrow(
       /uses the client as is; set host on the client instead/,
@@ -219,5 +222,87 @@ describe('client options', () => {
     expect(new OpenSearchTraceRetriever().queryLanguage).toBe('ppl');
     expect(new OpenSearchTraceRetriever({ queryLanguage: 'dsl' }).queryLanguage).toBe('dsl');
     expect(() => new OpenSearchTraceRetriever({ queryLanguage: 'sql' as never })).toThrow(/queryLanguage must be one of dsl, ppl/);
+  });
+});
+
+describe('retryOnTimeout', () => {
+  /** A server that is slow on the first `slow` requests and drops the connection on the next `drop`. */
+  async function flakyServer(o: { slow?: number; drop?: number }) {
+    let n = 0;
+    const server = createServer((req, res) => {
+      n++;
+      if (n <= (o.slow ?? 0)) {
+        setTimeout(() => res.end('{}'), 300);
+        return;
+      }
+      if (n <= (o.slow ?? 0) + (o.drop ?? 0)) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ hits: { hits: [] } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      count: () => n,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  }
+  const read = (r: OpenSearchTraceRetriever) => r.listRootSpans();
+
+  it('UT-RET-011 true (the default) leaves retries to the client, which retries a timeout', async () => {
+    const server = await flakyServer({ slow: 5 });
+    try {
+      const retriever = new OpenSearchTraceRetriever({ host: server.url, queryLanguage: 'dsl', requestTimeout: 50, maxRetries: 2 });
+      await expect(read(retriever)).rejects.toMatchObject({ name: 'TimeoutError' });
+      expect(server.count()).toBe(3);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('UT-RET-010 false fails at the first timeout, and still retries connection errors', async () => {
+    const slow = await flakyServer({ slow: 5 });
+    try {
+      const retriever = new OpenSearchTraceRetriever({
+        host: slow.url,
+        queryLanguage: 'dsl',
+        requestTimeout: 50,
+        maxRetries: 2,
+        retryOnTimeout: false,
+      });
+      await expect(read(retriever)).rejects.toMatchObject({ name: 'TimeoutError' });
+      expect(slow.count()).toBe(1);
+    } finally {
+      await slow.close();
+    }
+    const dropping = await flakyServer({ drop: 2 });
+    try {
+      // maxRetries unset: the client default, 3.
+      const retriever = new OpenSearchTraceRetriever({ host: dropping.url, queryLanguage: 'dsl', retryOnTimeout: false });
+      vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+      expect(await read(retriever)).toEqual([]);
+      expect(dropping.count()).toBe(3);
+      const once = new OpenSearchTraceRetriever({ host: dropping.url, queryLanguage: 'ppl', retryOnTimeout: false, maxRetries: 0 });
+      expect(once).toBeDefined();
+    } finally {
+      await dropping.close();
+    }
+  });
+
+  it('is a boolean, and a connection option', () => {
+    expect(() => new OpenSearchTraceRetriever({ retryOnTimeout: 'no' as never })).toThrow(/retryOnTimeout must be a boolean/);
+    expect(() => new OpenSearchTraceRetriever({ client: {}, retryOnTimeout: false })).toThrow(/set retryOnTimeout on the client/);
+  });
+});
+
+describe('pageSize', () => {
+  it('UT-RET-009 is an integer from 1 to 10000', () => {
+    for (const pageSize of [0, -1, 1.5, 10_001, NaN, '5' as never]) {
+      expect(() => new OpenSearchTraceRetriever({ pageSize })).toThrow(/pageSize must be an integer from 1 to 10000/);
+    }
+    expect(() => new OpenSearchTraceRetriever({ pageSize: 10_000 })).not.toThrow();
+    expect(() => new OpenSearchTraceRetriever({ client: {}, pageSize: 1 })).not.toThrow();
   });
 });

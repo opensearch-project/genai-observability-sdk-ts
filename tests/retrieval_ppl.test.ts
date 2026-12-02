@@ -3,6 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MISSING_PPL_MESSAGE,
   OpenSearchTraceRetriever,
   pplQuote,
   pplRowToDoc,
@@ -62,6 +63,9 @@ const noSuchIndex = () =>
  * A retriever on a stub PPL endpoint. `mapping` lists the mapped fields (the one-row field
  * checks fail for others); `answer` answers the other queries.
  */
+/** A keyset condition on the page key or the trace id: a query for a next page. */
+const NEXT_PAGE = / \| where \(?(sdk_page_key|traceId) [<>] /;
+
 function pplStub(answer: (query: string) => unknown, mapping?: string[] | 'missing-index') {
   const queries: string[] = [];
   const request = vi.fn(async (params: { method: string; path: string; body: { query: string } }) => {
@@ -69,6 +73,8 @@ function pplStub(answer: (query: string) => unknown, mapping?: string[] | 'missi
     expect(params.path).toBe('/_plugins/_ppl');
     const { query } = params.body;
     queries.push(query);
+    // A next page (keyset paging): the stub has served every row on the first page.
+    if (NEXT_PAGE.test(query)) return result([], []);
     const check = /^source=\S+ \| fields `([^`]+)` \| head 1$/.exec(query);
     if (check) {
       if (mapping === 'missing-index') throw noSuchIndex();
@@ -78,7 +84,12 @@ function pplStub(answer: (query: string) => unknown, mapping?: string[] | 'missi
     return answer(query);
   });
   const retriever = new OpenSearchTraceRetriever({ client: { transport: { request } }, queryLanguage: 'ppl' });
-  return { retriever, queries, request, data: () => queries.filter((q) => !/\| fields `[^`]+` \| head 1$/.test(q)) };
+  return {
+    retriever,
+    queries,
+    request,
+    data: () => queries.filter((q) => !/\| fields `[^`]+` \| head 1$/.test(q) && !NEXT_PAGE.test(q)),
+  };
 }
 
 describe('PPL helpers', () => {
@@ -97,7 +108,7 @@ describe('PPL helpers', () => {
     expect(pplTimeToIso(12)).toBe(12);
   });
 
-  it('maps a PPL row back to the span document shape', () => {
+  it('UT-RET-029 maps a PPL row back to the span document shape', () => {
     const doc = pplRowToDoc(
       [
         ...SPAN_SCHEMA,
@@ -168,9 +179,10 @@ describe('getTraces (PPL)', () => {
     expect(lookup).toBe(
       "source=otel-v1-apm-span-* | where `attributes.gen_ai.conversation.id` = 'conv\\'1' or " +
         "`attributes.conversation_id` = 'conv\\'1' or `attributes.gen_ai.conversation_id` = 'conv\\'1'" +
-        ' | stats min(startTime) as first_start by traceId | sort first_start | head 1001',
+        ' | stats min(startTime) as first_start by traceId | eval sdk_page_key = cast(first_start as string)' +
+        ' | sort sdk_page_key, traceId | head 1000',
     );
-    expect(fetch).toBe("source=otel-v1-apm-span-* | where `traceId` in ('t1', 't2') | sort startTime | head 1001");
+    expect(fetch).toBe("source=otel-v1-apm-span-* | where `traceId` in ('t1', 't2') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
   });
 
   it('reports truncation by maxTraces or maxSpans', async () => {
@@ -201,14 +213,14 @@ describe('getTraces (PPL)', () => {
     const session = await retriever.getTraces('t9');
     expect(session.traces[0].traceId).toBe('t9');
     expect(data()[0]).toContain("where `attributes.gen_ai.conversation.id` = 't9' | stats");
-    expect(data()[1]).toBe("source=otel-v1-apm-span-* | where `traceId` = 't9' | sort startTime | head 1001");
+    expect(data()[1]).toBe("source=otel-v1-apm-span-* | where `traceId` = 't9' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
   });
 
   it('reads by trace id only when no conversation field is mapped', async () => {
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
     const session = await retriever.getTraces('t1');
     expect(session).toEqual({ sessionId: 't1', traces: [], truncated: false });
-    expect(data()).toEqual(["source=otel-v1-apm-span-* | where `traceId` = 't1' | sort startTime | head 1001"]);
+    expect(data()).toEqual(["source=otel-v1-apm-span-* | where `traceId` = 't1' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000"]);
   });
 
   it('finds nothing, without a data query, in a missing index or one that is not a span index', async () => {
@@ -262,10 +274,11 @@ describe('listRootSpans (PPL)', () => {
     const [traces, rootsQuery] = data();
     expect(traces).toBe(
       `source=otel-v1-apm-span-* | where ${where} and startTime >= '2026-01-01 00:00:00.000'` +
-        ' | stats max(startTime) as latest by traceId | sort - latest, - traceId | head 3',
+        ' | stats max(startTime) as latest by traceId | eval sdk_page_key = cast(latest as string)' +
+        ' | sort - sdk_page_key, - traceId | head 3',
     );
     expect(rootsQuery).toBe(
-      `source=otel-v1-apm-span-* | where ${where} and \`traceId\` in ('t2', 't1', 'gone') | sort startTime, spanId | head 10000`,
+      `source=otel-v1-apm-span-* | where ${where} and \`traceId\` in ('t2', 't1', 'gone') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000`,
     );
   });
 
@@ -279,14 +292,15 @@ describe('listRootSpans (PPL)', () => {
     expect(data()[0]).toContain('| head 50');
   });
 
-  it('names only mapped fields: no marker, no test run id yet', async () => {
+  it('UT-RET-028 names only mapped fields: no marker, no test run id yet', async () => {
     const { retriever, data } = pplStub(() => traceIdsResult([]), ['attributes.gen_ai.operation.name']);
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     try {
       expect(await retriever.listRootSpans()).toEqual([]);
       expect(data()[0]).toBe(
         `source=otel-v1-apm-span-* | where ((parentSpanId = '' and ${AGENT_OPS}))` +
-          ' | stats max(startTime) as latest by traceId | sort - latest, - traceId | head 50',
+          ' | stats max(startTime) as latest by traceId | eval sdk_page_key = cast(latest as string)' +
+          ' | sort - sdk_page_key, - traceId | head 50',
       );
       expect(info).toHaveBeenCalledWith(ROOT_RULE_HINT);
     } finally {
@@ -396,11 +410,11 @@ describe('findEvaluatedTraceIds (PPL)', () => {
     expect(data()).toEqual([
       "source=otel-v1-genai-evaluation* | where `eventName` = 'gen_ai.evaluation.result' and " +
         "`attributes.opensearch.gen_ai.evaluation.evaluator.name` = 'judge' and " +
-        "`attributes.gen_ai.evaluation.name` = 'q' and `traceId` in ('t1', 't2') | stats count() as results by traceId | head 2",
+        "`attributes.gen_ai.evaluation.name` = 'q' and `traceId` in ('t1', 't2') | stats count() as results by traceId | sort traceId | head 2",
     ]);
   });
 
-  it('a missing index, or one without a filtered field, has no result', async () => {
+  it('UT-RET-027 a missing index, or one without a filtered field, has no result', async () => {
     const missing = pplStub(() => result([], []), 'missing-index');
     expect((await missing.retriever.findEvaluatedTraceIds(['t1'])).size).toBe(0);
     expect(missing.data()).toEqual([]);
@@ -409,7 +423,7 @@ describe('findEvaluatedTraceIds (PPL)', () => {
     expect(noEvaluator.data()).toEqual([]);
   });
 
-  it('throws other errors, so callers do not judge twice', async () => {
+  it('UT-RET-031 throws other errors, so callers do not judge twice', async () => {
     const request = vi.fn(async () => {
       throw Object.assign(new Error('security_exception'), { meta: { statusCode: 403 } });
     });
@@ -442,7 +456,7 @@ describe('PPL row edge cases', () => {
 });
 
 describe('the default query language', () => {
-  it('is PPL', async () => {
+  it('UT-RET-012 is PPL', async () => {
     const request = vi.fn(async () => result([{ name: 'traceId' }], []));
     const search = vi.fn();
     const retriever = new OpenSearchTraceRetriever({ client: { transport: { request }, search } });
@@ -469,11 +483,11 @@ describe('a cluster without the SQL/PPL plugin', () => {
     [400, { error: 'no handler found for uri [/_plugins/_ppl] and method [POST]' }],
     [405, 'no handler found for uri [/_plugins/_ppl] and method [POST]'],
     [404, { message: 'Not Found' }],
-  ])('points to queryLanguage: dsl (%s)', async (status, body) => {
+  ])('UT-RET-013 points to queryLanguage: dsl (%s)', async (status, body) => {
     const error = await failing(status, body).listRootSpans().catch((e: unknown) => e as Error);
     expect(error).toBeInstanceOf(Error);
-    expect(error.message).toMatch(/no PPL endpoint/);
-    expect(error.message).toContain("queryLanguage: 'dsl'");
+    expect(error.message).toBe("OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, or pass queryLanguage: 'dsl'");
+    expect(error.message).toBe(MISSING_PPL_MESSAGE);
     expect((error.cause as { meta: { statusCode: number } }).meta.statusCode).toBe(status);
   });
 
@@ -492,5 +506,19 @@ describe('a cluster without the SQL/PPL plugin', () => {
       client: { transport: { request: async () => { throw new Error('socket hang up'); } } },
     });
     await expect(noStatus.listRootSpans()).rejects.toThrow('socket hang up');
+  });
+});
+
+describe('PPL root order', () => {
+  it('UT-RET-022 traces whose newest spans start at the same time are ordered by trace id', async () => {
+    const { retriever } = pplStub((q) =>
+      q.includes('stats max')
+        ? traceIdsResult(['a', 'b'])
+        : result(SPAN_SCHEMA, [
+            spanRow({ traceId: 'a', spanId: 'ra', start: '2026-01-01 00:00:00.5' }),
+            spanRow({ traceId: 'b', spanId: 'rb', start: '2026-01-01 00:00:00.5' }),
+          ]),
+    );
+    expect((await retriever.listRootSpans()).map((r) => r.traceId)).toEqual(['b', 'a']);
   });
 });

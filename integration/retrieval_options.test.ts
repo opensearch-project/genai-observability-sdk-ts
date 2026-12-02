@@ -88,7 +88,7 @@ afterAll(async () => {
 describe.each(['dsl', 'ppl'] as const)('root picking and edge inputs (%s)', (queryLanguage) => {
   const retriever = () => new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
 
-  it('lists a trace by its parentless agent root, also when a marked span started earlier', async () => {
+  it('IT-RET-019 lists a trace by its parentless agent root, also when a marked span started earlier', async () => {
     const [root] = await retriever().listRootSpans({ services: [LATE_SERVICE] });
     expect(root.spanId).toBe(lateRootSpanId);
     // A whole-second start time has no fraction.
@@ -105,7 +105,7 @@ describe.each(['dsl', 'ppl'] as const)('root picking and edge inputs (%s)', (que
 });
 
 describe.each(['dsl', 'ppl'] as const)('span events and older attributes (%s)', (queryLanguage) => {
-  it('reads messages from span events', async () => {
+  it('IT-RET-018 reads messages from span events', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
     const [root] = await retriever.listRootSpans({ services: [SERVICE], agentName: 'event_agent' });
     expect(root.inputMessages).toEqual([{ role: 'user', content: 'from an event' }]);
@@ -129,7 +129,7 @@ describe.each(['dsl', 'ppl'] as const)('span events and older attributes (%s)', 
 });
 
 describe('client options', () => {
-  it('uses a client passed as is, for DSL and PPL', async () => {
+  it('IT-RET-017 uses a client passed as is, for DSL and PPL', async () => {
     const client = new Client({ node: OPENSEARCH_URL });
     for (const queryLanguage of ['dsl', 'ppl'] as const) {
       const retriever = new OpenSearchTraceRetriever({ client, queryLanguage });
@@ -167,6 +167,9 @@ describe('client options', () => {
     expect(() => new OpenSearchTraceRetriever({ auth: { type: 'iam' } as never })).toThrow(/auth.type/);
     expect(() => new OpenSearchTraceRetriever({ auth: { type: 'awsSigV4', region: 'r', service: 'x' as never } })).toThrow(/auth.service/);
     expect(() => new OpenSearchTraceRetriever({ auth: 42 as never })).toThrow(/auth must be/);
+    expect(() => new OpenSearchTraceRetriever({ pageSize: 0 })).toThrow(/pageSize must be an integer/);
+    expect(() => new OpenSearchTraceRetriever({ retryOnTimeout: 1 as never })).toThrow(/retryOnTimeout must be a boolean/);
+    expect(new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage: 'dsl' }).queryLanguage).toBe('dsl');
     vi.stubEnv('AWS_REGION', '');
     vi.stubEnv('AWS_DEFAULT_REGION', '');
     try {
@@ -234,7 +237,7 @@ describe('other indices', () => {
 });
 
 describe('a cluster without the SQL/PPL plugin', () => {
-  it('the PPL default fails with a hint to use DSL, which still works there', async () => {
+  it('IT-RET-015 the PPL default fails with a hint to use DSL, which still works there', async () => {
     // A proxy that sends PPL requests to a path OpenSearch has no handler for, as on a cluster
     // without the plugin, so the real OpenSearch answers with its real error.
     const target = new URL(OPENSEARCH_URL);
@@ -261,5 +264,15 @@ describe('a cluster without the SQL/PPL plugin', () => {
     } finally {
       await new Promise((resolve) => proxy.close(resolve));
     }
+  });
+});
+
+describe('call limits', () => {
+  it('IT-RET-014 limits are validated before any request, and capped', async () => {
+    const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL });
+    await expect(retriever.listRootSpans({ maxResults: NaN })).rejects.toThrow(/maxResults must be a number/);
+    await expect(retriever.getTraces('x', 0)).rejects.toThrow(/maxSpans must be a positive integer/);
+    await expect(retriever.findEvaluatedTraceIds('x' as never)).rejects.toThrow(/traceIds must be an array/);
+    expect((await retriever.listRootSpans({ services: [SERVICE], maxResults: 0.5 })).length).toBe(1);
   });
 });

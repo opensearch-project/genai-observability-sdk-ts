@@ -4,7 +4,7 @@
 // The optional dependencies are not installed, or have another module shape.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { OpenSearchTraceRetriever, optionalModules } from '../src/retrieval.js';
+import { NO_CREDENTIALS_MESSAGE, OpenSearchTraceRetriever, optionalModules } from '../src/retrieval.js';
 import { startSigV4Stub } from './helpers/sigv4.js';
 
 const real = { ...optionalModules };
@@ -38,7 +38,7 @@ describe('optional dependencies', () => {
     await expect(retriever.listRootSpans()).rejects.toThrow(/'@aws-sdk\/credential-providers' is required/);
   });
 
-  it("'awsSigV4' signs with fromNodeProviderChain(), in AWS_DEFAULT_REGION, else AWS_REGION", async () => {
+  it("UT-RET-002 'awsSigV4' signs with fromNodeProviderChain(), in AWS_DEFAULT_REGION, else AWS_REGION", async () => {
     const chain = vi.fn(() => async () => CREDS);
     optionalModules.credentialProviders = async () => ({ fromNodeProviderChain: chain });
     vi.stubEnv('AWS_REGION', 'eu-west-1');
@@ -85,5 +85,24 @@ describe('optional dependencies', () => {
     const retriever = new OpenSearchTraceRetriever({ auth: { type: 'awsSigV4', region: 'us-east-1', credentials: CREDS } });
     await (retriever as unknown as { _clientPromise: Promise<unknown> })._clientPromise;
     expect(signer).toHaveBeenCalledWith(expect.objectContaining({ region: 'us-east-1', service: 'es' }));
+  });
+});
+
+describe('credentials', () => {
+  it('UT-RET-005 a default chain that finds none fails with the shared message', async () => {
+    optionalModules.credentialProviders = async () => ({
+      fromNodeProviderChain: () => async () => {
+        throw new Error('Could not load credentials from any providers');
+      },
+    });
+    const retriever = new OpenSearchTraceRetriever({
+      host: 'http://127.0.0.1:1',
+      queryLanguage: 'dsl',
+      maxRetries: 0,
+      auth: { type: 'awsSigV4', region: 'us-east-1' },
+    });
+    const error = (await retriever.listRootSpans().catch((e: Error) => e)) as Error;
+    expect(error.message).toBe(NO_CREDENTIALS_MESSAGE);
+    expect(String((error.cause as Error).message)).toContain('Could not load credentials');
   });
 });

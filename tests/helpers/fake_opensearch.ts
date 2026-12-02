@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright OpenSearch Contributors
+
+/**
+ * An in-memory stand-in for the `_search` API, enough for the queries OpenSearchTraceRetriever
+ * sends: bool (filter, should + minimum_should_match, must_not), term, terms, range (gte),
+ * exists, constant_score; sort with search_after; size; and the by_trace terms aggregation
+ * (with a min sub-aggregation, ordered by it). Documents keep attribute keys flat, as Data
+ * Prepper writes them (`attributes['gen_ai.agent.name']`).
+ */
+
+type Doc = Record<string, unknown>;
+
+/** The value of a query field: `attributes.gen_ai.agent.name` reads the flat attribute key. */
+function valueOf(doc: Doc, field: string): unknown {
+  if (field in doc) return doc[field];
+  for (const map of ['attributes', 'resource.attributes']) {
+    if (field.startsWith(`${map}.`)) {
+      const container = map.split('.').reduce<unknown>((o, k) => (o as Doc | undefined)?.[k], doc) as Doc | undefined;
+      return container?.[field.slice(map.length + 1)];
+    }
+  }
+  return field.split('.').reduce<unknown>((o, k) => (o as Doc | undefined)?.[k], doc);
+}
+
+function matches(doc: Doc, query: Doc | undefined): boolean {
+  if (!query) return true;
+  const [[kind, spec]] = Object.entries(query) as [[string, Doc]];
+  switch (kind) {
+    case 'bool': {
+      const filter = (spec['filter'] as Doc[] | undefined) ?? [];
+      const should = (spec['should'] as Doc[] | undefined) ?? [];
+      const mustNot = (spec['must_not'] as Doc[] | undefined) ?? [];
+      const minShould = (spec['minimum_should_match'] as number | undefined) ?? (filter.length > 0 ? 0 : 1);
+      return (
+        filter.every((q) => matches(doc, q)) &&
+        mustNot.every((q) => !matches(doc, q)) &&
+        (should.length === 0 || should.filter((q) => matches(doc, q)).length >= minShould)
+      );
+    }
+    case 'term': {
+      const [[field, value]] = Object.entries(spec);
+      return valueOf(doc, field) === value;
+    }
+    case 'terms': {
+      const [[field, values]] = Object.entries(spec);
+      return (values as unknown[]).includes(valueOf(doc, field));
+    }
+    case 'range': {
+      const [[field, bounds]] = Object.entries(spec) as [[string, { gte: string }]];
+      return String(valueOf(doc, field) ?? '') >= bounds.gte;
+    }
+    case 'exists':
+      return valueOf(doc, String(spec['field'])) !== undefined;
+    case 'constant_score':
+      return matches(doc, spec['filter'] as Doc);
+    default:
+      throw new Error(`fake OpenSearch: unsupported query ${kind}`);
+  }
+}
+
+/** Nanoseconds since the epoch of an ISO time, as a sortable string (like date_nanos). */
+function nanos(value: unknown): string {
+  const m = /^(.*?)(?:\.(\d+))?Z$/.exec(String(value ?? ''));
+  if (!m) return '';
+  return `${String(Date.parse(`${m[1]}Z`) / 1000).padStart(12, '0')}${(m[2] ?? '').padEnd(9, '0')}`;
+}
+
+function sortKey(doc: Doc, sort: Doc[]): unknown[] {
+  return sort.map((s) => {
+    const [field] = Object.keys(s);
+    return field === 'startTime' ? nanos(doc[field]) : String(valueOf(doc, field) ?? '');
+  });
+}
+
+function compare(a: unknown[], b: unknown[], sort: Doc[]): number {
+  for (let i = 0; i < sort.length; i++) {
+    const [spec] = Object.values(sort[i]) as [{ order: string }];
+    const c = String(a[i]) < String(b[i]) ? -1 : String(a[i]) > String(b[i]) ? 1 : 0;
+    if (c !== 0) return spec.order === 'desc' ? -c : c;
+  }
+  return 0;
+}
+
+export interface FakeSearch {
+  (params: Doc): Promise<Doc>;
+  calls: Doc[];
+}
+
+/** A `search` function over `docs` (span documents, or evaluation events). */
+export function fakeSearch(docs: Doc[]): FakeSearch {
+  const calls: Doc[] = [];
+  const search = (async (params: Doc) => {
+    calls.push(params);
+    const body = params['body'] as Doc;
+    const matching = docs.filter((d) => matches(d, body['query'] as Doc));
+    const aggs = body['aggs'] as Doc | undefined;
+    if (aggs) {
+      const terms = (aggs['by_trace'] as Doc)['terms'] as { field: string; size: number };
+      const groups = new Map<string, Doc[]>();
+      for (const d of matching) {
+        const key = String(valueOf(d, terms.field));
+        groups.set(key, [...(groups.get(key) ?? []), d]);
+      }
+      const buckets = [...groups].map(([key, group]) => ({
+        key,
+        first: group.map((d) => nanos(d['startTime'])).sort()[0],
+      }));
+      buckets.sort((x, y) => (x.first < y.first ? -1 : x.first > y.first ? 1 : x.key < y.key ? -1 : 1));
+      const kept = buckets.slice(0, terms.size);
+      return {
+        body: {
+          aggregations: {
+            by_trace: { buckets: kept.map((b) => ({ key: b.key })), sum_other_doc_count: buckets.length - kept.length },
+          },
+        },
+      };
+    }
+    const sort = body['sort'] as Doc[];
+    const keyed = matching.map((d) => ({ d, key: sortKey(d, sort) })).sort((x, y) => compare(x.key, y.key, sort));
+    const after = body['search_after'] as unknown[] | undefined;
+    const rest = after ? keyed.filter((k) => compare(k.key, after, sort) > 0) : keyed;
+    const page = rest.slice(0, Number(body['size']));
+    return { body: { hits: { hits: page.map((k) => ({ _source: k.d, sort: k.key })) } } };
+  }) as FakeSearch;
+  search.calls = calls;
+  return search;
+}

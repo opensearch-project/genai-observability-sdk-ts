@@ -48,15 +48,17 @@ export interface SigV4ExporterOptions {
   timeoutMillis?: number;
 }
 
+/** @internal The error when no AWS region is set (the same text in both SDKs). */
+export const NO_REGION_MESSAGE =
+  "No AWS region found. Set the region via the 'region' parameter, " +
+  'AWS_DEFAULT_REGION or AWS_REGION environment variable.';
+
 /** @internal The AWS region: `region`, else AWS_DEFAULT_REGION, else AWS_REGION. Throws when none is set. */
 export function resolveRegion(region?: string): string {
   const resolved =
     region ?? process.env.AWS_DEFAULT_REGION ?? process.env.AWS_REGION ?? '';
   if (!resolved) {
-    throw new Error(
-      "No AWS region found. Set via 'region' parameter, " +
-        'AWS_DEFAULT_REGION, or AWS_REGION environment variable.',
-    );
+    throw new Error(NO_REGION_MESSAGE);
   }
   return resolved;
 }
