@@ -13,6 +13,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { OpenSearchTraceRetriever } from '../src/index.js';
 import { OPENSEARCH_URL, unique } from './helpers.js';
 
+/** The documents start on 2026-01-01: older than the 15-minute default window of list reads. */
+const ALL_TIME = { startTime: new Date('2020-01-01T00:00:00Z') };
 const MARKER_ONLY = unique('it-custom-marker');
 const OPS_ONLY = unique('it-custom-ops');
 /** A span index with service names and conversation ids but no marker, agent name or test run field. */
@@ -135,7 +137,7 @@ afterAll(async () => {
 describe.each(['dsl', 'ppl'] as const)('custom span indices (%s)', (queryLanguage) => {
   it('IT-RET-029 lists a marked span of an index without operation names, read from snake_case fields', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: MARKER_ONLY, queryLanguage });
-    const [root] = await retriever.listRootSpans();
+    const [root] = await retriever.listRootSpans(ALL_TIME);
     expect(root).toMatchObject({
       traceId: 'a'.repeat(32),
       spanId: 'b'.repeat(16),
@@ -148,34 +150,34 @@ describe.each(['dsl', 'ppl'] as const)('custom span indices (%s)', (queryLanguag
 
   it('IT-RET-020 lists parentless agent operations of an index without the marker or test run ids', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: OPS_ONLY, queryLanguage });
-    const [root] = await retriever.listRootSpans({ excludeTestRuns: false });
+    const [root] = await retriever.listRootSpans({ ...ALL_TIME, excludeTestRuns: false });
     expect(root.name).toBe('invoke_agent custom');
     const plain = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: PLAIN_SPANS, queryLanguage });
     // The parentless chat span is no agent root; without test run ids, nothing is left out by default.
-    const roots = await plain.listRootSpans();
+    const roots = await plain.listRootSpans(ALL_TIME);
     expect(roots.map((r) => [r.traceId, r.name])).toEqual([[PLAIN_AGENT_TRACE, 'invoke_agent legacy']]);
-    expect(await plain.listRootSpans({ excludeTestRuns: false })).toHaveLength(1);
+    expect(await plain.listRootSpans({ ...ALL_TIME, excludeTestRuns: false })).toHaveLength(1);
   });
 
   it('IT-RET-021 an agent name filter on an index without agent names matches nothing', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: OPS_ONLY, queryLanguage });
     // The index maps no agent name: nothing has it.
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
-    expect(await retriever.listRootSpans({ agentName: 'custom' })).toEqual([]);
+    expect(await retriever.listRootSpans({ ...ALL_TIME, agentName: 'custom' })).toEqual([]);
   });
 
   it('IT-RET-034 an index that maps no serviceName has no roots of a service; blank names are no filter', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: OPS_ONLY, queryLanguage });
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
-    expect(await retriever.listRootSpans({ services: ['svc'], excludeTestRuns: false })).toEqual([]);
+    expect(await retriever.listRootSpans({ ...ALL_TIME, services: ['svc'], excludeTestRuns: false })).toEqual([]);
     // Blank names only: no service filter.
-    expect(await retriever.listRootSpans({ services: [' ', ''], excludeTestRuns: false })).toHaveLength(1);
+    expect(await retriever.listRootSpans({ ...ALL_TIME, services: [' ', ''], excludeTestRuns: false })).toHaveLength(1);
   });
 
   it('IT-RET-022 a service filter on a custom span index', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: PLAIN_SPANS, queryLanguage });
-    expect(await retriever.listRootSpans({ services: ['plain-svc'] })).toHaveLength(1);
-    expect(await retriever.listRootSpans({ services: ['other-svc'] })).toEqual([]);
+    expect(await retriever.listRootSpans({ ...ALL_TIME, services: ['plain-svc'] })).toHaveLength(1);
+    expect(await retriever.listRootSpans({ ...ALL_TIME, services: ['other-svc'] })).toEqual([]);
   });
 
   it('IT-RET-023 a conversation lookup on a custom span index', async () => {

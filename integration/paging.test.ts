@@ -22,6 +22,8 @@ const SAME_MS = 15;
 const ROOTS = 10;
 let provider: BasicTracerProvider;
 let traceId = '';
+/** Seconds of the paged trace's start (spans start at base + n ms). */
+let base = 0;
 const rootTraceIds: string[] = [];
 
 async function setSizeLimit(value: number | null): Promise<void> {
@@ -43,7 +45,7 @@ beforeAll(async () => {
     setGlobal: false,
   })) as unknown as BasicTracerProvider;
   const tracer = provider.getTracer('it-paging');
-  const base = Math.floor(Date.now() / 1000) - 60;
+  base = Math.floor(Date.now() / 1000) - 60;
   const at = (ms: number, ns = 0): HrTime => [base + Math.floor(ms / 1000), (ms % 1000) * 1_000_000 + ns];
 
   // One trace with SPANS spans; SAME_MS of them start in one millisecond, nanoseconds apart.
@@ -180,6 +182,31 @@ describe('retryOnTimeout', () => {
       }
     } finally {
       await new Promise((resolve) => proxy.close(resolve));
+    }
+  });
+});
+
+describe('explicit reads under the lowered size_limit', () => {
+  it('IT-RET-039 getTrace and getSpans read the same in both languages, and time bounds cut at the millisecond exactly', async () => {
+    const ms = (n: number) => new Date(base * 1000 + n);
+    for (const pageSize of [undefined, 5]) {
+      const { dsl, ppl } = both({ pageSize });
+      const [a, b] = [await dsl.getTrace(traceId), await ppl.getTrace(traceId)];
+      expect(a?.spans).toHaveLength(SPANS);
+      expect(strip(b!.spans)).toEqual(strip(a!.spans));
+      // The SAME_MS spans start in millisecond 5, nanoseconds apart: [5 ms, 6 ms) has exactly them.
+      for (const retriever of [dsl, ppl]) {
+        const inMs = await retriever.getSpans({ traceId, startTime: ms(5), endTime: ms(6) });
+        expect(inMs.map((s) => s.name)).toEqual(Array.from({ length: SAME_MS }, (_, i) => `execute_tool step-${i + 1}`));
+        expect(await retriever.getSpans({ traceId, startTime: ms(1), endTime: ms(5) })).toEqual([]);
+        // The root starts at 0 ms exactly: in [0, 1), not in [1, ...).
+        expect((await retriever.getSpans({ traceId, startTime: ms(0), endTime: ms(1) })).map((s) => s.name)).toEqual(['invoke_agent paged']);
+        expect((await retriever.getTrace(traceId, { startTime: ms(1) }))?.spans).toHaveLength(SPANS - 1);
+        expect((await retriever.getSpans({ traceId, startTime: ms(0), maxResults: 12 }))).toHaveLength(12);
+      }
+      expect(strip(await ppl.getSpans({ services: [SERVICE], startTime: ms(0), maxResults: 25 }))).toEqual(
+        strip(await dsl.getSpans({ services: [SERVICE], startTime: ms(0), maxResults: 25 })),
+      );
     }
   });
 });

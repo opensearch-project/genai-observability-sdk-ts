@@ -244,6 +244,16 @@ describe('findEvaluatedTraceIds', () => {
   });
 
   it.each([
+    ['dsl', dsl],
+    ['ppl', ppl],
+  ])('IT-RET-041 findEvaluatedTraceIds counts only results in the time range (%s)', async (_language, retriever) => {
+    const hourAgo = new Date(Date.now() - 3600_000);
+    expect([...(await retriever.findEvaluatedTraceIds([second], { evaluator: 'it_online_judge', startTime: hourAgo }))]).toEqual([second]);
+    expect((await retriever.findEvaluatedTraceIds([second], { startTime: new Date(Date.now() + 60_000) })).size).toBe(0);
+    expect((await retriever.findEvaluatedTraceIds([second], { endTime: hourAgo })).size).toBe(0);
+  });
+
+  it.each([
     ['dsl', 'otel-v1-no-such-index*'],
     ['ppl', 'otel-v1-no-such-index'],
   ])('IT-RET-012 a missing evaluation index means nothing was evaluated (%s)', async (language, evaluationIndex) => {
@@ -262,5 +272,38 @@ describe('an index without GenAI spans', () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: 'otel-v1-genai-evaluation*', queryLanguage });
     expect(await retriever.listRootSpans()).toEqual([]);
     expect((await retriever.getTraces('missing')).traces).toEqual([]);
+  });
+});
+
+describe('explicit reads', () => {
+  it.each([
+    ['dsl', dsl],
+    ['ppl', ppl],
+  ])('IT-RET-038 getSession, getTrace and getSpans read the agent runs (%s)', async (_language, retriever) => {
+    const session = await retriever.getSession(CONVERSATION);
+    expect(session?.traces.map((t) => t.traceId)).toEqual((await dsl.getTraces(CONVERSATION)).traces.map((t) => t.traceId));
+    expect(session?.traces[0].traceId).toBe(first);
+    expect(await retriever.getSession(unique('no-such-session'))).toBeUndefined();
+    const trace = await retriever.getTrace(second);
+    expect(trace?.spans.map((s) => s.name).sort()).toEqual([`invoke_agent ${AGENT}`, 'chat mock-model', 'execute_tool lookup_weather'].sort());
+    expect(await retriever.getTrace('0123456789abcdef0123456789abcdef')).toBeUndefined();
+    const chats = await retriever.getSpans({ services: [SERVICE], operationName: 'chat', traceId: second });
+    expect(chats.map((s) => s.model)).toEqual(['mock-model']);
+    // sessionId matches the spans that carry the session id (here the agent spans); getSession
+    // returns whole traces.
+    const carrying = await retriever.getSpans({ sessionId: CONVERSATION, excludeTestRuns: true });
+    expect(carrying.map((s) => s.traceId).sort()).toEqual([first, second].sort());
+    expect(new Set(carrying.map((s) => s.operationName))).toEqual(new Set(['invoke_agent']));
+    // The default window (15 minutes) holds every span of this run.
+    expect((await retriever.getSpans({ services: [SERVICE], agentName: AGENT })).length).toBeGreaterThan(0);
+    // Nothing starts after now.
+    expect(await retriever.getSpans({ services: [SERVICE], startTime: new Date(Date.now() + 60_000) })).toEqual([]);
+  });
+
+  it('IT-RET-040 DSL and PPL agree on getSession and getSpans', async () => {
+    const [a, b] = [await dsl.getSession(CONVERSATION), await ppl.getSession(CONVERSATION)];
+    expect(b!.traces.map((t) => strip(t.spans))).toEqual(a!.traces.map((t) => strip(t.spans)));
+    const opts = { services: [SERVICE], maxResults: 50 };
+    expect(strip(await ppl.getSpans(opts))).toEqual(strip(await dsl.getSpans(opts)));
   });
 });
