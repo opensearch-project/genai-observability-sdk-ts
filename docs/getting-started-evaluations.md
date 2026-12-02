@@ -244,13 +244,13 @@ const retriever = new OpenSearchTraceRetriever({
   verifyCerts: false, // local self-signed certificate only
 });
 
-const since = new Date(Date.now() - 60 * 60 * 1000); // time window
+const startTime = new Date(Date.now() - 60 * 60 * 1000); // time window (default: the last 15 minutes)
 // Filtered on the server, before maxResults: this agent's roots only, offline cases left out
 // (excludeTestRuns defaults to true).
 const roots = await retriever.listRootSpans({
   services: ["observability-assistant-ts"],
   agentName: AGENT_NAME,
-  since,
+  startTime,
   maxResults: 50,
 });
 const done = await retriever.findEvaluatedTraceIds(roots.map((r) => r.traceId), {
@@ -345,7 +345,7 @@ const spansByTrace = new Map<string, Promise<SpanRecord[]>>();
 function spansOf(traceId: string): Promise<SpanRecord[]> {
   let spans = spansByTrace.get(traceId);
   if (!spans) {
-    spans = retriever.getTraces(traceId).then((s) => s.traces.flatMap((t) => t.spans));
+    spans = retriever.getTrace(traceId).then((t) => t?.spans ?? []);
     spansByTrace.set(traceId, spans);
   }
   return spans;
@@ -358,7 +358,7 @@ async function agentRun(answer: string, traceId: string, durationMs: number): Pr
 const toolCalls = (run: AgentRun) => run.spans.filter((s) => s.operationName === "execute_tool").map((s) => s.toolName);
 ```
 
-The spans must be in OpenSearch before `getTraces()` runs: flush the tracer provider after `ask()` (`await provider.forceFlush()`) and allow for the pipeline's flush interval, or collect the spans in process with your own span processor and skip the lookup.
+The spans must be in OpenSearch before `getTrace()` runs: flush the tracer provider after `ask()` (`await provider.forceFlush()`) and allow for the pipeline's flush interval, or collect the spans in process with your own span processor and skip the lookup.
 
 ### answerCorrectness (deterministic)
 
@@ -580,7 +580,7 @@ SDK: evaluate() with defineScorer() scorers (the task and scorers may be async; 
 Add an online evaluator for this TypeScript agent with the OpenSearch GenAI observability SDK.
 
 - Use OpenSearchTraceRetriever (host, auth, verifyCerts from env) to list root spans of the
-  agent's service from the last N minutes (listRootSpans({ services, since, maxResults })),
+  agent's service from the last N minutes (listRootSpans({ services, startTime, maxResults })),
   keep the ones whose agentName is our agent, and skip the trace ids
   findEvaluatedTraceIds(traceIds, { evaluator: <this judge's evaluator name> }) returns.
 - Sample with a configurable rate (--sample-rate, default 0.5) and window (--minutes,

@@ -80,6 +80,12 @@ export type {
   RetrieverSigV4Auth,
   AwsCredentials,
   QueryLanguage,
+  RetrieverHeaders,
+  TimeRange,
+  ListRootSpansOptions,
+  GetSpansOptions,
+  GetTraceOptions,
+  GetSessionOptions,
 } from './retrieval.js';
 export { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter, sendScoresAsDouble } from './exporters.js';
 export type { SigV4ExporterOptions } from './exporters.js';

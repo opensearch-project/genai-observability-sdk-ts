@@ -3,7 +3,7 @@
 
 /**
  * An in-memory stand-in for the `_search` API, enough for the queries OpenSearchTraceRetriever
- * sends: bool (filter, should + minimum_should_match, must_not), term, terms, range (gte),
+ * sends: bool (filter, should + minimum_should_match, must_not), term, terms, range (gte, lt),
  * exists, constant_score; sort with search_after; size; and the by_trace terms aggregation
  * (with a min sub-aggregation, ordered by it). Documents keep attribute keys flat, as Data
  * Prepper writes them (`attributes['gen_ai.agent.name']`).
@@ -47,8 +47,10 @@ function matches(doc: Doc, query: Doc | undefined): boolean {
       return (values as unknown[]).includes(valueOf(doc, field));
     }
     case 'range': {
-      const [[field, bounds]] = Object.entries(spec) as [[string, { gte: string }]];
-      return String(valueOf(doc, field) ?? '') >= bounds.gte;
+      const [[field, bounds]] = Object.entries(spec) as [[string, { gte?: string; lt?: string }]];
+      const value = nanos(valueOf(doc, field));
+      if (value === '') return false;
+      return (bounds.gte === undefined || value >= nanos(bounds.gte)) && (bounds.lt === undefined || value < nanos(bounds.lt));
     }
     case 'exists':
       return valueOf(doc, String(spec['field'])) !== undefined;

@@ -3,7 +3,7 @@
 
 // OpenSearchTraceRetriever over DSL, against an in-memory _search (tests/helpers/fake_opensearch.ts).
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenSearchTraceRetriever, ROOT_RULE_HINT, resetRootHint } from '../src/retrieval.js';
 import { fakeSearch } from './helpers/fake_opensearch.js';
 
@@ -45,7 +45,14 @@ const retrieverOver = (docs: Doc[], pageSize?: number) => {
   return { retriever, search };
 };
 
-beforeEach(() => resetRootHint());
+// The spans start on 2026-01-01; list reads default to the last 15 minutes, so the clock is set
+// just after them.
+beforeEach(() => {
+  resetRootHint();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-01-01T00:10:00Z'));
+});
+afterEach(() => vi.useRealTimers());
 
 describe('listRootSpans (DSL)', () => {
   it('UT-RET-019 lists agent operations and marked non-model spans, not a judge chat span', async () => {
