@@ -191,3 +191,24 @@ describe('warnings and odd errors', () => {
     b.close();
   });
 });
+
+describe('the BenchmarkCase handle', () => {
+  it('IT-EVL-005 c.log() parents the case result to the root span the handle names', async () => {
+    const b = new Benchmark('it-handle');
+    let ids: [string | undefined, string | undefined] = [undefined, undefined];
+    await b.case({ caseId: 'h-1', caseName: 'handle' }, async (c) => {
+      await Promise.resolve(syncAgent('h'));
+      ids = [c.traceId, c.spanId];
+      c.log({ scores: [{ name: 'via_handle', value: 1, threshold: 0.5 }] });
+    });
+    b.close();
+    await provider.forceFlush();
+    const [result] = await waitFor(
+      async () => (await resultsOf(SERVICE)).filter((r) => attrs(r)['gen_ai.evaluation.name'] === 'via_handle'),
+      undefined,
+      { what: 'the handle result' },
+    );
+    expect([result['traceId'], result['spanId']]).toEqual(ids);
+    expect(attrs(result)).toMatchObject({ 'test.case.id': 'h-1', 'test.case.name': 'handle' });
+  });
+});

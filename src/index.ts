@@ -43,7 +43,7 @@ export type {
   EvaluatorType,
   ScoreDirection,
 } from './score.js';
-export { Benchmark, evaluate, defineScorer } from './benchmark.js';
+export { Benchmark, BenchmarkCase, evaluate, defineScorer } from './benchmark.js';
 export { TestCaseSpanProcessor } from './testcase.js';
 export { TraceOnlyContextProcessor } from './logs.js';
 export {
@@ -63,6 +63,7 @@ export type {
   EvaluateOptionsOf,
   EvaluateResult,
   BenchmarkOptions,
+  BenchmarkLogOptions,
   TestCaseStatus,
   BenchmarkResult,
   BenchmarkSummary,

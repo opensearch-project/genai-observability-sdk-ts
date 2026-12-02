@@ -19,6 +19,7 @@
 
 import {
   context as otelContext,
+  createContextKey,
   ROOT_CONTEXT,
   TraceFlags,
   type SpanContext,
@@ -894,6 +895,102 @@ export interface BenchmarkOptions {
   recordExpected?: boolean;
 }
 
+/** The options of `Benchmark.log()`. */
+export interface BenchmarkLogOptions {
+  input?: unknown;
+  output?: unknown;
+  /**
+   * Expected output. Sent on every result of the case as
+   * `opensearch.test.case.expected` (strings as is, other values
+   * JSON.stringify'd, truncated to 8192 characters), unless the Benchmark
+   * was created with `recordExpected: false`.
+   */
+  expected?: unknown;
+  /** `{ name: value }`, or `EvalScore[]` to declare verdicts (label / threshold) and bounds. */
+  scores?: Record<string, number> | EvalScore[];
+  /**
+   * Case metadata, stamped on the case's `gen_ai.evaluation.result` events
+   * (over the run metadata; reserved keys are dropped).
+   */
+  metadata?: Record<string, unknown>;
+  /** Error message, kept on the local result. The local status becomes `error`. */
+  error?: string;
+  /**
+   * `error.type` for an errored case (exception class name or similar). Every
+   * score in `scores` is then emitted as an evaluator error result: `error.type`
+   * set, no score value and no label. Its `value`, `label` and `passed` are
+   * then not checked (a timed-out metric may report NaN); its name still is.
+   */
+  errorType?: string;
+  /**
+   * Explicit local case status. Default `error` when `error` or `errorType` is
+   * given, else `fail` when a score has a `fail` verdict, else `pass` when one
+   * has a `pass` verdict, else `scored`.
+   */
+  status?: TestCaseStatus;
+  /**
+   * Case id. Default: a hash of `input`. A case run with `case({ caseId })` is logged with
+   * the same id: its results are then parented to the agent root span `case()` captured.
+   */
+  caseId?: string;
+  caseName?: string;
+  /**
+   * Trace of the evaluated span. Default: the agent root of this case's `case()` call, if
+   * any. With only `traceId` the results are trace-level.
+   */
+  traceId?: string;
+  spanId?: string;
+  /**
+   * Default `opensearch.gen_ai.evaluation.evaluator.name` for the scores of
+   * this call whose `evaluator` is unset (or `""`), for example `"deepeval"`.
+   * An `EvalScore` that names a different evaluator keeps it and gets no
+   * default `evaluatorType`. Trimmed; blank is unset.
+   */
+  evaluator?: string;
+  /**
+   * Default `opensearch.gen_ai.evaluation.evaluator.type` for the scores of
+   * this call whose `evaluator` is unset or equals `evaluator`. An
+   * `EvalScore` that sets its own `evaluatorType` wins. When every score
+   * logged with this `evaluator` and `evaluatorType` during the run names
+   * another evaluator it applies to none, and `close()` warns once per
+   * evaluator and type per process.
+   */
+  evaluatorType?: EvaluatorType;
+}
+
+/** Context key of the `Benchmark.case()` running in a context. */
+const BENCHMARK_CASE_KEY = createContextKey('opensearch-genai-observability-sdk.benchmarkCase');
+
+/**
+ * A test case started with `Benchmark.case()`, passed to its callback. `traceId` / `spanId`
+ * (hex) identify the agent run's root span: the first span without a local parent started in
+ * the case, or undefined before one started. `log()` logs this case's result, with the case
+ * id and name set.
+ */
+export class BenchmarkCase {
+  /** @internal */
+  constructor(
+    private readonly _benchmark: Benchmark,
+    readonly caseId: string,
+    readonly caseName: string | undefined,
+    /** @internal */
+    readonly _scope: ActiveTestCase,
+  ) {}
+
+  get traceId(): string | undefined {
+    return this._scope.root?.traceId;
+  }
+
+  get spanId(): string | undefined {
+    return this._scope.root?.spanId;
+  }
+
+  /** `Benchmark.log()` for this case (all its options but `caseId` / `caseName`). */
+  log(options: Omit<BenchmarkLogOptions, 'caseId' | 'caseName'> = {}): void {
+    this._benchmark.log({ ...options, caseId: this.caseId, caseName: this.caseName });
+  }
+}
+
 /**
  * Upload results of cases you ran yourself. Each `log()` emits one
  * `gen_ai.evaluation.result` event per score, parented to the evaluated span
@@ -927,7 +1024,7 @@ export class Benchmark {
   private _run: Record<string, string>;
   private _declaredAgent: { name?: string; version?: string };
   /** Per case id, the last `case()` scope of that case: its agent root span, once started. */
-  private _caseScopes = new Map<string, ActiveTestCase>();
+  private _caseScopes = new Map<string, BenchmarkCase>();
 
   constructor(name: string, options?: BenchmarkOptions) {
     this._name = name;
@@ -960,8 +1057,12 @@ export class Benchmark {
    * root span(s) the agent starts get `test.suite.name`, `test.suite.run.id`, `test.case.id`,
    * `test.case.name` (and `cicd.pipeline.*` in CI, and the declared or `register()` agent where
    * the span names none), so the agent's traces can be filtered by suite, run, case and CI run,
-   * and online evaluations (`listRootSpans()`) skip them. The first root span is captured: a
-   * later `log({ caseId })` for this case without `traceId` / `spanId` is parented to it.
+   * and online evaluations (`listRootSpans()`) skip them. The first root span is captured: the
+   * case's results are parented to it.
+   *
+   * `fn` gets the case's `BenchmarkCase`: log its result with `c.log({ ... })`, with `log()`
+   * inside `fn` (the case id and name default to the case's), or with `log({ caseId })` after
+   * it. When the same `caseId` runs twice, its latest run is used.
    *
    * Returns what `fn` returns. When `fn` returns a Promise (an async agent), the case lasts
    * until it settles; `await` the result. Each call is its own trace, also when called inside
@@ -973,7 +1074,7 @@ export class Benchmark {
    * extracts a remote parent) is attached only while this is the only case running. Run cases
    * one at a time, or start the agent inside `fn`'s context.
    */
-  case<T>(testCase: { caseId: string; caseName?: string }, fn: () => T): T {
+  case<T>(testCase: { caseId: string; caseName?: string }, fn: (c: BenchmarkCase) => T): T {
     if (this._closed) {
       throw new Error('Benchmark is already closed');
     }
@@ -1000,7 +1101,9 @@ export class Benchmark {
       attributes: { ...identityAttributes(identity), ...this._agent },
       seen: new Set(),
     };
-    this._caseScopes.set(caseId, active);
+    const handle = new BenchmarkCase(this, caseId, caseName, active);
+    // The latest run of a case id is the one log({ caseId }) finds.
+    this._caseScopes.set(caseId, handle);
 
     ensureGlobalTestCaseProcessor();
     const leaveRun = enterEvaluateRun();
@@ -1012,7 +1115,8 @@ export class Benchmark {
     let out: T;
     try {
       // Its own trace (ROOT_CONTEXT), carrying the case in its context.
-      out = otelContext.with(ROOT_CONTEXT.setValue(TEST_CASE_KEY, active), fn);
+      const caseContext = ROOT_CONTEXT.setValue(TEST_CASE_KEY, active).setValue(BENCHMARK_CASE_KEY, handle);
+      out = otelContext.with(caseContext, fn, undefined, handle);
     } catch (e) {
       leave();
       throw e;
@@ -1024,67 +1128,7 @@ export class Benchmark {
     return Promise.resolve(out).finally(leave) as T;
   }
 
-  log(options: {
-    input?: unknown;
-    output?: unknown;
-    /**
-     * Expected output. Sent on every result of the case as
-     * `opensearch.test.case.expected` (strings as is, other values
-     * JSON.stringify'd, truncated to 8192 characters), unless the Benchmark
-     * was created with `recordExpected: false`.
-     */
-    expected?: unknown;
-    /** `{ name: value }`, or `EvalScore[]` to declare verdicts (label / threshold) and bounds. */
-    scores?: Record<string, number> | EvalScore[];
-    /**
-     * Case metadata, stamped on the case's `gen_ai.evaluation.result` events
-     * (over the run metadata; reserved keys are dropped).
-     */
-    metadata?: Record<string, unknown>;
-    /** Error message, kept on the local result. The local status becomes `error`. */
-    error?: string;
-    /**
-     * `error.type` for an errored case (exception class name or similar). Every
-     * score in `scores` is then emitted as an evaluator error result: `error.type`
-     * set, no score value and no label. Its `value`, `label` and `passed` are
-     * then not checked (a timed-out metric may report NaN); its name still is.
-     */
-    errorType?: string;
-    /**
-     * Explicit local case status. Default `error` when `error` or `errorType` is
-     * given, else `fail` when a score has a `fail` verdict, else `pass` when one
-     * has a `pass` verdict, else `scored`.
-     */
-    status?: TestCaseStatus;
-    /**
-     * Case id. Default: a hash of `input`. A case run with `case({ caseId })` is logged with
-     * the same id: its results are then parented to the agent root span `case()` captured.
-     */
-    caseId?: string;
-    caseName?: string;
-    /**
-     * Trace of the evaluated span. Default: the agent root of this case's `case()` call, if
-     * any. With only `traceId` the results are trace-level.
-     */
-    traceId?: string;
-    spanId?: string;
-    /**
-     * Default `opensearch.gen_ai.evaluation.evaluator.name` for the scores of
-     * this call whose `evaluator` is unset (or `""`), for example `"deepeval"`.
-     * An `EvalScore` that names a different evaluator keeps it and gets no
-     * default `evaluatorType`. Trimmed; blank is unset.
-     */
-    evaluator?: string;
-    /**
-     * Default `opensearch.gen_ai.evaluation.evaluator.type` for the scores of
-     * this call whose `evaluator` is unset or equals `evaluator`. An
-     * `EvalScore` that sets its own `evaluatorType` wins. When every score
-     * logged with this `evaluator` and `evaluatorType` during the run names
-     * another evaluator it applies to none, and `close()` warns once per
-     * evaluator and type per process.
-     */
-    evaluatorType?: EvaluatorType;
-  }): void {
+  log(options: BenchmarkLogOptions): void {
     if (this._closed) {
       throw new Error('Benchmark is already closed');
     }
@@ -1093,12 +1137,15 @@ export class Benchmark {
       throw new Error('spanId requires traceId');
     }
 
-    const caseId = options.caseId ?? makeCaseId(options.input);
+    // Inside case(): the case of this Benchmark running in this context, when no caseId is given.
+    const running = otelContext.active().getValue(BENCHMARK_CASE_KEY) as BenchmarkCase | undefined;
+    const current = options.caseId === undefined && running?.['_benchmark'] === this ? running : undefined;
+    const caseId = options.caseId ?? current?.caseId ?? makeCaseId(options.input);
     // The agent root case() captured for this case, unless the call names its own target.
-    const scope = options.traceId === undefined ? this._caseScopes.get(caseId) : undefined;
+    const scope = options.traceId === undefined ? this._caseScopes.get(caseId)?._scope : undefined;
     const captured = scope?.root;
     // The case() name, unless the call gives one.
-    const caseName = options.caseName ?? scope?.attributes['test.case.name'];
+    const caseName = options.caseName ?? current?.caseName ?? scope?.attributes['test.case.name'];
     const identity: CaseIdentity = {
       suiteName: this._name,
       runId: this._runId,

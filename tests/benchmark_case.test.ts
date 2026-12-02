@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { trace } from '@opentelemetry/api';
-import { Benchmark, evaluate } from '../src/benchmark.js';
+import { Benchmark, BenchmarkCase, evaluate } from '../src/benchmark.js';
 import { clearSpans, getFinishedLogRecords, getFinishedSpans } from './setup.js';
 
 const tracer = () => trace.getTracer('benchmark-case-test');
@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe('Benchmark.case() (ts#105)', () => {
-  it('stamps the agent root span like evaluate() and parents the case results to it', async () => {
+  it('UT-BEN-004 stamps the agent root span like evaluate() and parents the case results to it', async () => {
     const bench = new Benchmark('suite', {
       agentName: 'travel',
       agentVersion: 'v3',
@@ -102,7 +102,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(span('caller').attributes['test.case.id']).toBeUndefined();
   });
 
-  it('passes a throw on, keeping the root so the case can be logged as an error', () => {
+  it('UT-BEN-009 passes a throw on, keeping the root so the case can be logged as an error', () => {
     const bench = new Benchmark('suite');
     expect(() =>
       bench.case({ caseId: 'boom' }, () =>
@@ -134,7 +134,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(span('after').attributes['test.case.id']).toBeUndefined();
   });
 
-  it('keeps overlapping cases apart', async () => {
+  it('UT-BEN-011 keeps overlapping cases apart', async () => {
     const bench = new Benchmark('suite');
     await Promise.all([
       bench.case({ caseId: 'a' }, () => agent('a')),
@@ -197,7 +197,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(evaluated.cases[0].spanId).toBe(span('invoke_agent e').spanContext().spanId);
   });
 
-  it('checks its arguments', () => {
+  it('UT-BEN-010 checks its arguments', () => {
     const bench = new Benchmark('suite');
     expect(() => bench.case({ caseId: '' }, () => 1)).toThrow(/caseId must be a non-empty string/);
     expect(() => bench.case({ caseId: '  ' }, () => 1)).toThrow(/caseId/);
@@ -206,5 +206,74 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(() => bench.case({ caseId: 'x' }, 'not a function' as never)).toThrow(/fn must be a function/);
     bench.close();
     expect(() => bench.case({ caseId: 'x' }, () => 1)).toThrow('Benchmark is already closed');
+  });
+});
+
+describe('the BenchmarkCase handle', () => {
+  it('UT-BEN-005 has the case id, name, and the hex ids of the root once it started', async () => {
+    const bench = new Benchmark('suite');
+    let before: [string | undefined, string | undefined] = ['x', 'x'];
+    let handle: BenchmarkCase | undefined;
+    await bench.case({ caseId: 'c1', caseName: 'first' }, async (c) => {
+      handle = c;
+      before = [c.traceId, c.spanId];
+      return agent('q1');
+    });
+    bench.close();
+    expect(before).toEqual([undefined, undefined]);
+    expect(handle!.caseId).toBe('c1');
+    expect(handle!.caseName).toBe('first');
+    expect(handle!.traceId).toBe(span('invoke_agent q1').spanContext().traceId);
+    expect(handle!.spanId).toBe(span('invoke_agent q1').spanContext().spanId);
+  });
+
+  it('UT-BEN-006 c.log() and log() inside the callback default to the case', async () => {
+    const bench = new Benchmark('suite');
+    await bench.case({ caseId: 'c1', caseName: 'named' }, async (c) => {
+      await agent('q1');
+      c.log({ scores: { via_handle: 1 } });
+      bench.log({ scores: { via_benchmark: 1 } });
+      // An explicit caseId is another case.
+      bench.log({ caseId: 'elsewhere', scores: { other: 1 } });
+    });
+    bench.log({ scores: { outside: 1 } });
+    bench.close();
+    const byName = Object.fromEntries(results().map((r) => [r.attributes['gen_ai.evaluation.name'], r]));
+    const root = span('invoke_agent q1').spanContext();
+    for (const name of ['via_handle', 'via_benchmark']) {
+      expect(byName[name].attributes['test.case.id']).toBe('c1');
+      expect(byName[name].attributes['test.case.name']).toBe('named');
+      expect(byName[name].spanContext?.spanId).toBe(root.spanId);
+    }
+    expect(byName['other'].attributes['test.case.id']).toBe('elsewhere');
+    expect(byName['outside'].attributes['test.case.id']).not.toBe('c1');
+  });
+
+  it("UT-BEN-006 log() inside another Benchmark's case does not take that case", async () => {
+    const a = new Benchmark('a');
+    const b = new Benchmark('b');
+    await a.case({ caseId: 'ca' }, () => {
+      b.log({ scores: { s: 1 } });
+    });
+    a.close();
+    b.close();
+    expect(results()[0].attributes['test.case.id']).not.toBe('ca');
+  });
+
+  it('UT-BEN-007 log({ caseId }) after the callback finds the case again', async () => {
+    const bench = new Benchmark('suite');
+    await bench.case({ caseId: 'later' }, () => agent('q2'));
+    bench.log({ caseId: 'later', scores: { s: 1 } });
+    bench.close();
+    expect(results()[0].spanContext?.spanId).toBe(span('invoke_agent q2').spanContext().spanId);
+  });
+
+  it('UT-BEN-008 the latest run of a case id wins', async () => {
+    const bench = new Benchmark('suite');
+    await bench.case({ caseId: 'twice' }, () => agent('run1'));
+    await bench.case({ caseId: 'twice' }, () => agent('run2'));
+    bench.log({ caseId: 'twice', scores: { s: 1 } });
+    bench.close();
+    expect(results()[0].spanContext?.spanId).toBe(span('invoke_agent run2').spanContext().spanId);
   });
 });
