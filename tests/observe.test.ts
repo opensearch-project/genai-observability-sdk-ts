@@ -3,7 +3,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import { observe, withObserve, Op, namedArguments, parseParams } from '../src/observe.js';
+import { observe, withObserve, Op, namedArguments, parseParams, resolveNameFromArgs } from '../src/observe.js';
 import { enrich } from '../src/enrich.js';
 import { getFinishedSpans, clearSpans } from './setup.js';
 
@@ -677,5 +677,179 @@ describe('observe - nameFrom uses the parsed parameters', () => {
       'invoke_agent b',
       'invoke_agent c',
     ]);
+  });
+});
+
+describe('observe - generator wrappers: return, throw, errors and nameFrom', () => {
+  it('ends the span with the collected output when a sync generator is returned early', () => {
+    const wrapped = observe(function* letters() { yield 'a'; yield 'b'; });
+    const gen = wrapped();
+    expect(gen.next()).toEqual({ value: 'a', done: false });
+    expect(gen.return('stop')).toEqual({ value: 'stop', done: true });
+    const spans = getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].attributes['gen_ai.output.messages']).toBe('["a"]');
+    expect(spans[0].status.code).toBe(SpanStatusCode.UNSET);
+  });
+
+  it('records the error passed to a sync generator throw()', () => {
+    const wrapped = observe(function* waits() { yield 1; yield 2; });
+    const gen = wrapped();
+    gen.next();
+    expect(() => gen.throw(new Error('injected'))).toThrow('injected');
+    const spans = getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status).toEqual({ code: SpanStatusCode.ERROR, message: 'Error: injected' });
+    expect(spans[0].events.map(e => e.name)).toContain('exception');
+  });
+
+  it('names a sync generator span from nameFrom, falling back to the function name', () => {
+    const wrapped = observe({ nameFrom: 'topic', op: Op.INVOKE_AGENT }, function* gen(topic: unknown) { yield topic; });
+    expect([...wrapped('weather')]).toEqual(['weather']);
+    expect([...wrapped(7)]).toEqual([7]);
+    expect(getFinishedSpans().map(s => s.name)).toEqual(['invoke_agent weather', 'invoke_agent gen']);
+  });
+
+  it('records an async generator failure and rethrows it', async () => {
+    const wrapped = observe(async function* failing() { yield 1; throw new Error('async-gen-boom'); });
+    const gen = wrapped();
+    expect(await gen.next()).toEqual({ value: 1, done: false });
+    await expect(gen.next()).rejects.toThrow('async-gen-boom');
+    const spans = getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status).toEqual({ code: SpanStatusCode.ERROR, message: 'Error: async-gen-boom' });
+  });
+
+  it('ends the span with the collected output when an async generator is returned early', async () => {
+    const wrapped = observe(async function* letters() { yield 'x'; yield 'y'; });
+    const gen = wrapped();
+    await gen.next();
+    expect(await gen.return('done')).toEqual({ value: 'done', done: true });
+    const spans = getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].attributes['gen_ai.output.messages']).toBe('["x"]');
+  });
+
+  it('records the error passed to an async generator throw()', async () => {
+    const wrapped = observe(async function* waits() { yield 1; yield 2; });
+    const gen = wrapped();
+    await gen.next();
+    await expect(gen.throw(new Error('async-injected'))).rejects.toThrow('async-injected');
+    const spans = getFinishedSpans();
+    expect(spans).toHaveLength(1);
+    expect(spans[0].status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  it('names an async generator span from nameFrom, falling back to the function name', async () => {
+    const wrapped = observe({ nameFrom: 'topic' }, async function* agen(topic: unknown) { yield topic; });
+    for await (const _ of wrapped('news')) { /* drain */ }
+    for await (const _ of wrapped(null)) { /* drain */ }
+    expect(getFinishedSpans().map(s => s.name)).toEqual(['news', 'agen']);
+  });
+});
+
+describe('observe - recorded values', () => {
+  it('truncates a long input or output to the attribute limit', () => {
+    const wrapped = observe(function echo(text: string) { return text; });
+    wrapped('x'.repeat(20_000));
+    const attrs = getFinishedSpans()[0].attributes;
+    for (const key of ['gen_ai.input.messages', 'gen_ai.output.messages']) {
+      const value = String(attrs[key]);
+      expect(value).toHaveLength(10_000);
+      expect(value.endsWith('...(truncated)')).toBe(true);
+    }
+  });
+
+  it('records String() of an output JSON cannot serialize', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    observe(function loop() { return circular; })();
+    expect(getFinishedSpans()[0].attributes['gen_ai.output.messages']).toBe('[object Object]');
+  });
+
+  it('keys arguments by position for a function whose source cannot be read', () => {
+    function target(a: number, b: number) { return a + b; }
+    const wrapped = observe({ name: 'bound' }, target.bind(null));
+    expect(wrapped(1, 2)).toBe(3);
+    expect(getFinishedSpans()[0].attributes['gen_ai.input.messages']).toBe('{"arg0":1,"arg1":2}');
+  });
+
+  it('names a span "anonymous" when the function has no name property value', () => {
+    const fn = (): string => 'ok';
+    Object.defineProperty(fn, 'name', { value: undefined });
+    observe(fn)();
+    expect(getFinishedSpans()[0].name).toBe('anonymous');
+  });
+
+  it('still runs the function and records its output when recording the input fails', () => {
+    const real = trace.getTracer('real');
+    const tracer = {
+      startActiveSpan: (name: string, options: unknown, fn: (span: unknown) => unknown) =>
+        real.startActiveSpan(name, options as never, (span) => {
+          const setAttribute = span.setAttribute.bind(span);
+          span.setAttribute = (key: string, value: never) => {
+            if (key === 'gen_ai.input.messages') throw new Error('exporter-side failure');
+            return setAttribute(key, value);
+          };
+          return fn(span);
+        }),
+    };
+    const spy = vi.spyOn(trace, 'getTracer').mockReturnValue(tracer as never);
+    try {
+      expect(observe(function shout(text: string) { return text.toUpperCase(); })('hi')).toBe('HI');
+    } finally {
+      spy.mockRestore();
+    }
+    const attrs = getFinishedSpans()[0].attributes;
+    expect(attrs['gen_ai.input.messages']).toBeUndefined();
+    expect(attrs['gen_ai.output.messages']).toBe('"HI"');
+  });
+});
+
+describe('parseParams - sources the tokenizer must handle', () => {
+  it('skips an escaped quote inside a string default value', () => {
+    const fn = new Function('a = "x\\")"', 'b', 'return a;') as (...args: unknown[]) => unknown;
+    expect(parseParams(fn)).toEqual([{ name: 'a', rest: false }, { name: 'b', rest: false }]);
+  });
+
+  it('skips a line comment inside the parameter list', () => {
+    const fn = new Function('a // first, (not a param)\n', 'b', 'return a;') as (...args: unknown[]) => unknown;
+    expect(parseParams(fn)).toEqual([{ name: 'a', rest: false }, { name: 'b', rest: false }]);
+  });
+
+  it('gives up on a regex default that looks like an unclosed block comment', () => {
+    const fn = new Function('a = /[/*]/', 'return a;') as (...args: unknown[]) => unknown;
+    expect(parseParams(fn)).toBeUndefined();
+    expect(namedArguments(fn, [1])).toEqual({ arg0: 1 });
+  });
+
+  it('gives up on a regex default whose closing bracket ends the list', () => {
+    const fn = new Function('a = /\\]/', 'return a;') as (...args: unknown[]) => unknown;
+    expect(parseParams(fn)).toBeUndefined();
+  });
+
+  it('gives up on a list that is never closed', () => {
+    const fn = new Function('a = /[(]/', 'return a;') as (...args: unknown[]) => unknown;
+    expect(parseParams(fn)).toBeUndefined();
+  });
+
+  it('returns undefined for a value whose source cannot be read, or a class without a constructor', () => {
+    expect(parseParams({} as unknown as () => void)).toBeUndefined();
+    expect(parseParams(class Empty {} as unknown as () => void)).toBeUndefined();
+  });
+
+  it('keys a destructured rest parameter by position', () => {
+    function collect(...[first, second]: unknown[]) { return [first, second]; }
+    expect(namedArguments(collect, [1, 2])).toEqual({ arg0: [1, 2] });
+  });
+});
+
+describe('resolveNameFromArgs', () => {
+  it('reads an object first argument when no parameters were parsed', () => {
+    expect(resolveNameFromArgs('topic', [{ topic: 'sports' }], undefined)).toBe('sports');
+  });
+
+  it('ignores a named argument that is not a string', () => {
+    expect(resolveNameFromArgs('topic', [42], [{ name: 'topic', rest: false }])).toBeUndefined();
   });
 });

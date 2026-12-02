@@ -71,4 +71,9 @@ describe('OTLP env settings', () => {
     });
     expect(resolveHeaders('logs', { 'x-tenant': 'code' })['x-tenant']).toBe('code');
   });
+
+  it('headers: skips an entry whose key is blank and keeps a value that is not valid URL encoding', () => {
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = '  =blank-key,x-raw=100%,x-ok=a%2Cb';
+    expect(resolveHeaders('traces')).toEqual({ 'x-raw': '100%', 'x-ok': 'a,b' });
+  });
 });

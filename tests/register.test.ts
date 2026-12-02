@@ -699,6 +699,29 @@ describe('register - custom span exporter without a logs destination', () => {
     setAgentDefaults(undefined, undefined);
   });
 
+  it('a setGlobal: false side pipeline with its own logExporter chains it to its shutdown, and score() stays on the main one', async () => {
+    const memory = new InMemoryLogRecordExporter();
+    const main = await register({ logExporter: memory, batch: false, autoInstrument: false });
+    const mainLogs = getSdkLoggerProvider();
+    const sideMemory = new InMemoryLogRecordExporter();
+    const sideShutdown = vi.spyOn(sideMemory, 'shutdown');
+    const side = await register({
+      exporter: new InMemorySpanExporter(),
+      logExporter: sideMemory,
+      batch: false,
+      setGlobal: false,
+      autoInstrument: false,
+    });
+    expect(getSdkLoggerProvider()).toBe(mainLogs);
+    score({ name: 'x', value: 1 });
+    expect(memory.getFinishedLogRecords()).toHaveLength(1);
+    expect(sideMemory.getFinishedLogRecords()).toHaveLength(0);
+    await side.shutdown();
+    expect(sideShutdown).toHaveBeenCalledTimes(1);
+    expect(getSdkLoggerProvider()).toBe(mainLogs);
+    await main.shutdown();
+  });
+
   it('score() events then go to the global LoggerProvider', async () => {
     const userExporter = new InMemoryLogRecordExporter();
     const userProvider = new LoggerProvider({
@@ -798,6 +821,26 @@ describe('register - logs pipeline for evaluation events', () => {
     expect(records[0].eventName).toBe('gen_ai.evaluation.result');
     expect(records[0].spanContext?.spanId).toBe('1234567890abcdef');
     expect(records[0].resource.attributes['service.name']).toBe('eval-svc');
+    await provider.shutdown();
+  });
+
+  it('the logs resource lists its attributes and merges another resource over them', async () => {
+    const logExporter = new InMemoryLogRecordExporter();
+    const provider = await register({
+      serviceName: 'eval-svc',
+      exporter: new InMemorySpanExporter(),
+      logExporter,
+      batch: false,
+      setGlobal: false,
+      autoInstrument: false,
+    });
+    score({ name: 'relevance', value: 1 });
+    const resource = logExporter.getFinishedLogRecords()[0].resource;
+    expect(resource.getRawAttributes()).toContainEqual(['service.name', 'eval-svc']);
+    expect(resource.merge(null)).toBe(resource);
+    const merged = resource.merge({ attributes: { 'service.name': 'other', 'deployment.environment': 'ci' } } as never);
+    expect(merged.attributes).toMatchObject({ 'service.name': 'other', 'deployment.environment': 'ci' });
+    expect(resource.attributes['service.name']).toBe('eval-svc');
     await provider.shutdown();
   });
 

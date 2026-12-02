@@ -559,3 +559,174 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('AWSSigV4 exporters: edge cases', () => {
+  const ENDPOINT = 'https://pipe.us-east-1.osis.amazonaws.com/p/v1/traces';
+  const savedBackoff = { ...RETRY_BACKOFF };
+
+  beforeEach(() => {
+    RETRY_BACKOFF.initialMillis = 1;
+    RETRY_BACKOFF.maxMillis = 50;
+    credentialsMock();
+  });
+
+  afterEach(() => {
+    Object.assign(RETRY_BACKOFF, savedBackoff);
+    vi.doUnmock('aws4');
+    vi.doUnmock('@aws-sdk/credential-providers');
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function exportSpan(exporter: AWSSigV4OTLPExporter): Promise<{ code: number; error?: Error }> {
+    const tracer = new BasicTracerProvider().getTracer('t');
+    const parent = trace.setSpanContext(ROOT_CONTEXT, { traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: TraceFlags.SAMPLED });
+    const span = tracer.startSpan('s', {}, parent);
+    span.end();
+    return new Promise(resolve => exporter.export([span as never], resolve));
+  }
+
+  it('exposes the resolved endpoint, service and region', () => {
+    const exporter = new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'eu-central-1', service: 'es' });
+    expect([exporter.endpoint, exporter.service, exporter.region]).toEqual([ENDPOINT, 'es', 'eu-central-1']);
+    expect(new AWSSigV4OTLPLogExporter({ endpoint: 'https://x/v1/logs', region: 'us-east-1' }).endpoint).toBe('https://x/v1/logs');
+  });
+
+  it('waits Retry-After seconds when the server sends a valid one, capped at the max backoff', async () => {
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(fn, 0);
+    }) as typeof setTimeout);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '0.01' } }))
+      .mockResolvedValueOnce(new Response('', { status: 503, headers: { 'retry-after': '3600' } }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+    expect(delays).toEqual([10, 50]);
+  });
+
+  it('ignores a Retry-After that is not a number of seconds', async () => {
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(fn, 0);
+    }) as typeof setTimeout);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 503, headers: { 'retry-after': 'Wed, 21 Oct 2015 07:28:00 GMT' } }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+    // Jittered exponential backoff: initialMillis (1) +/-20%.
+    expect(delays).toHaveLength(1);
+    expect(delays[0]).toBeGreaterThanOrEqual(0.8);
+    expect(delays[0]).toBeLessThanOrEqual(1.2);
+  });
+
+  it('reports a non-Error network failure as an Error after the last attempt', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw 'socket hang up';
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
+    expect(result.code).toBe(1);
+    expect(result.error).toBeInstanceOf(Error);
+    expect(result.error?.message).toBe('socket hang up');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a non-Error credentials failure as a failed export', async () => {
+    vi.doMock('@aws-sdk/credential-providers', () => ({
+      fromNodeProviderChain: () => () => Promise.reject('no credentials'),
+    }));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
+    expect(result.code).toBe(1);
+    expect(result.error).toBeInstanceOf(Error);
+    expect(result.error?.message).toBe('no credentials');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('signs with an aws4 module that has no default export', async () => {
+    const sign = vi.fn(aws4.sign);
+    vi.doMock('aws4', () => ({ default: undefined, sign }));
+    const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+    expect(sign).toHaveBeenCalledTimes(1);
+    const headers = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers.Authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+  });
+
+  it('fails the export, without sending, when the trace serializer returns nothing', async () => {
+    const serializer = transformerRequire('@opentelemetry/otlp-transformer').ProtobufTraceSerializer as {
+      serializeRequest(): Uint8Array | undefined;
+    };
+    vi.spyOn(serializer, 'serializeRequest').mockReturnValue(undefined);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
+    expect(result.code).toBe(1);
+    expect(result.error?.message).toBe('Failed to serialize spans');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('fails the export, without sending, when the logs serializer returns nothing', async () => {
+    const logsRequire = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/exporter-logs-otlp-proto'));
+    const serializer = logsRequire('@opentelemetry/otlp-transformer').ProtobufLogsSerializer as {
+      serializeRequest(): Uint8Array | undefined;
+    };
+    vi.spyOn(serializer, 'serializeRequest').mockReturnValue(undefined);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const exporter = new AWSSigV4OTLPLogExporter({ endpoint: 'https://x/v1/logs', region: 'us-east-1' });
+    const result = await new Promise<{ code: number; error?: Error }>(resolve => exporter.export([], resolve));
+    expect(result.code).toBe(1);
+    expect(result.error?.message).toBe('Failed to serialize log records');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('forceDoubleAttributes and sendScoresAsDouble: malformed input', () => {
+  /** A length-delimited protobuf field (payloads under 128 bytes). */
+  const len = (field: number, payload: number[]): number[] => [(field << 3) | 2, payload.length, ...payload];
+
+  it('throws on a truncated varint or a field running past the end', () => {
+    expect(() => forceDoubleAttributes(new Uint8Array([0x80]))).toThrow('truncated protobuf varint');
+    expect(() => forceDoubleAttributes(new Uint8Array([0x0a, 0x05, 0x01]))).toThrow('truncated protobuf message');
+  });
+
+  it('leaves an attribute without a key as is', () => {
+    // resource_logs { scope_logs { log_records { attributes { value { int_value: 1 } } } } }
+    const kv = len(2, [0x18, 0x01]);
+    const body = new Uint8Array(len(1, len(2, len(2, len(6, kv)))));
+    expect(forceDoubleAttributes(body)).toBe(body);
+  });
+
+  it('passes through a batch the wrapped serializer could not serialize', () => {
+    const exporter = {
+      _delegate: {
+        _serializer: {
+          serializeRequest: (logs: unknown[]): Uint8Array | undefined => (logs.length ? undefined : new Uint8Array(0)),
+        },
+      },
+    };
+    expect(sendScoresAsDouble(exporter)).toBe(true);
+    expect(exporter._delegate._serializer.serializeRequest([{}])).toBeUndefined();
+  });
+
+  it('leaves alone a serializer that throws on an empty batch', () => {
+    const serializeRequest = (): Uint8Array => {
+      throw new Error('cannot serialize');
+    };
+    const exporter = { _delegate: { _serializer: { serializeRequest } } };
+    expect(sendScoresAsDouble(exporter)).toBe(false);
+    expect(exporter._delegate._serializer.serializeRequest).toBe(serializeRequest);
+  });
+});

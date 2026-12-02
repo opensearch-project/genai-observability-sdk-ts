@@ -79,4 +79,8 @@ describe('isNotInstalled()', () => {
     expect(isNotInstalled(err('ERR_REQUIRE_ESM', `require() of ES Module ${PKG} not supported`), PKG)).toBe(false);
     expect(isNotInstalled(new Error(`Cannot find module '${PKG}'`), PKG)).toBe(false);
   });
+
+  it('a resolver error without a message does not name the package', () => {
+    expect(isNotInstalled({ code: 'MODULE_NOT_FOUND' }, PKG)).toBe(false);
+  });
 });

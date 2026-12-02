@@ -170,6 +170,8 @@ class SignedPost {
         );
       }
       throw new Error(`Export failed: ${response.status} ${response.statusText}`);
+      // v8 ignore: every attempt returns, continues or throws, so the loop end is never reached.
+      /* v8 ignore next */
     }
   }
 }

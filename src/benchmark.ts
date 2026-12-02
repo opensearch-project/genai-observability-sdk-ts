@@ -702,12 +702,12 @@ interface CaseIdentity {
   caseName?: string;
   /** `gen_ai.agent.name` / `gen_ai.agent.version` of the agent under test, when known. */
   agent?: Record<string, string>;
-  /** OTel `cicd.pipeline.*` of the CI run, when in CI. */
-  ci?: Record<string, string>;
+  /** OTel `cicd.pipeline.*` of the CI run (empty outside CI). */
+  ci: Record<string, string>;
   /** `opensearch.test.case.expected` (+ `_truncated`), when the case has an expected output. */
   expected?: Record<string, string | boolean>;
-  /** `opensearch.test.suite.run.name` / `.description`, when given. */
-  run?: Record<string, string>;
+  /** `opensearch.test.suite.run.name` / `.description` (empty when not given). */
+  run: Record<string, string>;
 }
 
 function identityAttributes(identity: CaseIdentity): Record<string, string> {
@@ -717,7 +717,7 @@ function identityAttributes(identity: CaseIdentity): Record<string, string> {
     "test.case.id": identity.caseId,
   };
   if (identity.caseName) attrs["test.case.name"] = identity.caseName;
-  return { ...attrs, ...(identity.ci ?? {}), ...(identity.agent ?? {}) };
+  return { ...attrs, ...identity.ci, ...(identity.agent ?? {}) };
 }
 
 /**
@@ -739,7 +739,7 @@ function emitCaseScores(
   // agent identity is passed as score() options, not as extra attributes.
   const { [AGENT_NAME_KEY]: _name, [AGENT_VERSION_KEY]: _version, ...identityAttrs } =
     identityAttributes(identity);
-  const testAttrs = { ...identityAttrs, ...(identity.run ?? {}), ...(identity.expected ?? {}) };
+  const testAttrs = { ...identityAttrs, ...identity.run, ...(identity.expected ?? {}) };
   const errored = extra.errorType !== undefined;
   for (const s of scores) {
     // The log-level evaluator defaults go only on scores of that evaluator (see ownsScore).
@@ -798,7 +798,8 @@ function computeSummary(
   for (const [scoreName, acc] of scoreAcc) {
     setOwn(scores, scoreName, {
       name: scoreName,
-      avg: acc.count > 0 ? acc.sum / acc.count : 0,
+      // Every entry has at least one value.
+      avg: acc.sum / acc.count,
       min: acc.min,
       max: acc.max,
       count: acc.count,
@@ -992,6 +993,7 @@ export class Benchmark {
       caseId,
       caseName,
       ci: this._ci,
+      run: this._run,
     };
     const active: ActiveTestCase = {
       // Root spans get the declared agent (where they name none themselves).

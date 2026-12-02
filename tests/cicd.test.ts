@@ -29,6 +29,14 @@ describe('ciPipelineAttributes', () => {
     });
   });
 
+  it('leaves out the GitHub run URL when its parts are missing', () => {
+    const { GITHUB_SERVER_URL: _omit, ...env } = GITHUB;
+    expect(ciPipelineAttributes(undefined, env)).toEqual({
+      'cicd.pipeline.name': 'agent-evals',
+      'cicd.pipeline.run.id': '120912',
+    });
+  });
+
   it('reads GitLab CI', () => {
     const env = { GITLAB_CI: 'true', CI_PIPELINE_NAME: 'evals', CI_PIPELINE_ID: '7', CI_PIPELINE_URL: 'https://gl/p/7' };
     expect(ciPipelineAttributes(undefined, env)).toEqual({

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { context } from '@opentelemetry/api';
 import {
+  ensureContextManager,
+  hasContextManager,
+  normalizeSpanId,
+  spanAgent,
+  spanAttributes,
   parseHex,
   validateMetadataKeys,
   RESERVED_KEYS,
@@ -123,6 +129,11 @@ describe('expectedAttributes', () => {
     expect(out['opensearch.test.case.expected_truncated']).toBe(true);
   });
 
+  it('falls back to String() when JSON.stringify returns undefined', () => {
+    const fn = function judge() {};
+    expect(expectedAttributes(fn)['opensearch.test.case.expected']).toBe(String(fn));
+  });
+
   it('falls back to String() when JSON.stringify fails', () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
@@ -146,5 +157,60 @@ describe('truncateChars', () => {
   it('cuts by code points, never splitting a surrogate pair', () => {
     expect(truncateChars('abcd', 2)).toEqual({ text: 'ab', truncated: true });
     expect(truncateChars('😀😀😀', 2)).toEqual({ text: '😀😀', truncated: true });
+  });
+});
+
+describe('ensureContextManager', () => {
+  beforeEach(() => context.disable());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    context.disable();
+  });
+
+  it('installs a context manager on Node when none is set', () => {
+    expect(hasContextManager()).toBe(false);
+    ensureContextManager();
+    expect(hasContextManager()).toBe(true);
+  });
+
+  it('installs nothing outside Node', () => {
+    const set = vi.spyOn(context, 'setGlobalContextManager');
+    vi.stubGlobal('process', { versions: {} });
+    ensureContextManager();
+    vi.unstubAllGlobals();
+    expect(set).not.toHaveBeenCalled();
+    expect(hasContextManager()).toBe(false);
+  });
+
+  it('carries on without async context when installing fails', () => {
+    vi.spyOn(context, 'setGlobalContextManager').mockImplementation(() => {
+      throw new Error('async_hooks unavailable');
+    });
+    expect(() => ensureContextManager()).not.toThrow();
+    expect(hasContextManager()).toBe(false);
+  });
+});
+
+describe('normalizeSpanId', () => {
+  it('normalizes a valid id and rejects invalid or all-zero ids', () => {
+    expect(normalizeSpanId('0xABC')).toBe('0000000000000abc');
+    expect(normalizeSpanId('1234567890abcdef')).toBe('1234567890abcdef');
+    expect(normalizeSpanId('xyz')).toBeNull();
+    expect(normalizeSpanId('0000')).toBeNull();
+  });
+});
+
+describe('spanAttributes / spanAgent', () => {
+  it('reads attributes only from spans that expose an attributes object', () => {
+    expect(spanAttributes({ attributes: { a: 1 } })).toEqual({ a: 1 });
+    expect(spanAttributes({ attributes: 'nope' })).toBeUndefined();
+    expect(spanAttributes({ attributes: null })).toBeUndefined();
+    expect(spanAttributes(undefined)).toBeUndefined();
+  });
+
+  it('returns no agent for a span without attributes', () => {
+    expect(spanAgent({})).toEqual([undefined, undefined]);
+    expect(spanAgent({ attributes: { 'gen_ai.agent.name': 'a', 'gen_ai.agent.version': 2 } })).toEqual(['a', '2']);
   });
 });

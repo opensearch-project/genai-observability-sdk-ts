@@ -192,6 +192,15 @@ describe('score', () => {
     expect(onlyRecord().attributes['opensearch.gen_ai.evaluation.level']).toBe('session');
   });
 
+  it('scores at trace level, with a warning, when the spanId is invalid', () => {
+    score({ name: 'task_success', value: 1, traceId: TRACE_ID, spanId: 'not-hex' });
+    const r = onlyRecord();
+    expect(r.spanContext?.traceId).toBe(TRACE_ID);
+    expect(r.spanContext?.spanId).toBe('');
+    expect(r.attributes['opensearch.gen_ai.evaluation.level']).toBe('trace');
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('invalid spanId "not-hex"'));
+  });
+
   it('throws when spanId is given without traceId', () => {
     expect(() => score({ name: 'x', value: 1, spanId: SPAN_ID })).toThrow(/spanId requires traceId/);
   });
