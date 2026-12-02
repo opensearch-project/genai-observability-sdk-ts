@@ -96,7 +96,15 @@ export interface SigV4Stub {
  */
 export async function startSigV4Stub(
   expected: ExpectedSigner,
-  options: { upstream?: string; reply?: (req: ReceivedRequest) => unknown } = {},
+  options: {
+    upstream?: string;
+    reply?: (req: ReceivedRequest) => unknown;
+    /**
+     * Answer a correctly signed request with this status (and headers) instead of forwarding or
+     * replying, when it returns one. `index` counts the requests received so far, from 0.
+     */
+    fail?: (req: ReceivedRequest, index: number) => { status: number; headers?: Record<string, string> } | undefined;
+  } = {},
 ): Promise<SigV4Stub> {
   const received: SigV4Stub['received'] = [];
   const server: Server = createServer(async (req, res) => {
@@ -109,6 +117,12 @@ export async function startSigV4Stub(
       res.end(JSON.stringify({ message: `The request signature we calculated does not match: ${problem}` }));
       return;
     }
+    const failure = options.fail?.(got, received.length - 1);
+    if (failure) {
+      res.writeHead(failure.status, { 'content-type': 'application/json', ...failure.headers });
+      res.end(JSON.stringify({ message: `stub failure ${failure.status}` }));
+      return;
+    }
     if (!options.upstream) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(options.reply ? options.reply(got) : {}));
@@ -119,7 +133,11 @@ export async function startSigV4Stub(
       target,
       {
         method: got.method,
-        headers: { 'content-type': String(req.headers['content-type'] ?? 'application/json'), 'content-length': body.length },
+        headers: {
+          'content-type': String(req.headers['content-type'] ?? 'application/json'),
+          ...(req.headers['content-encoding'] ? { 'content-encoding': String(req.headers['content-encoding']) } : {}),
+          'content-length': body.length,
+        },
       },
       (upstreamRes) => {
         res.writeHead(upstreamRes.statusCode ?? 502, { 'content-type': String(upstreamRes.headers['content-type'] ?? 'application/json') });

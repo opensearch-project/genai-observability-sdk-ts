@@ -1,0 +1,83 @@
+# Backend for the SDK integration tests: OTel Collector -> Data Prepper -> OpenSearch, with the
+# pipelines, routing and index names of opensearch-project/observability-stack.
+#
+#   docker compose -p sdkts-it -f integration/docker-compose.yml up -d --wait
+#   docker compose -p sdkts-it -f integration/docker-compose.yml down -v
+#
+# Host ports (127.0.0.1 only):
+#   39200  OpenSearch REST (http, security plugin off): _search, _plugins/_ppl
+#   39318  OTLP/HTTP (protobuf): /v1/traces, /v1/logs  (register({ endpoint: "http://127.0.0.1:39318" }))
+#   39317  OTLP/gRPC                                   (register({ endpoint: "http://127.0.0.1:39317", protocol: "grpc" }))
+# Override with SDKTS_IT_OPENSEARCH_PORT / SDKTS_IT_OTLP_HTTP_PORT / SDKTS_IT_OTLP_GRPC_PORT.
+
+name: sdkts-it
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.10.0
+    environment:
+      - discovery.type=single-node
+      - cluster.name=sdkts-it
+      - node.name=sdkts-it-node
+      - bootstrap.memory_lock=false
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+      - DISABLE_SECURITY_PLUGIN=true
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+      # CI runners often have less free disk than the default watermarks expect.
+      - cluster.routing.allocation.disk.threshold_enabled=false
+    ports:
+      - "127.0.0.1:${SDKTS_IT_OPENSEARCH_PORT:-39200}:9200"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+      start_period: 120s
+
+  # Creates the evaluation write alias before Data Prepper writes the first result.
+  genai-evaluation-index-init:
+    image: opensearchproject/opensearch:3.10.0
+    entrypoint: ["/bin/bash", "/init/init-indices.sh"]
+    volumes:
+      - ./stack/opensearch:/init:ro
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: "no"
+
+  data-prepper:
+    image: opensearchproject/data-prepper:2.17.1
+    environment:
+      - "JAVA_OPTS=-Xms256m -Xmx512m"
+    volumes:
+      - ./stack/data-prepper/pipelines.yaml:/usr/share/data-prepper/pipelines/pipelines.yaml:ro
+      - ./stack/data-prepper/data-prepper-config.yaml:/usr/share/data-prepper/config/data-prepper-config.yaml:ro
+    depends_on:
+      genai-evaluation-index-init:
+        condition: service_completed_successfully
+    healthcheck:
+      # The core API lists the pipelines once they are built; then the OTLP source port must accept connections.
+      test: ["CMD-SHELL", "curl -sf http://localhost:4900/list >/dev/null && (exec 3<>/dev/tcp/127.0.0.1/21890)"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+      start_period: 60s
+
+  # The SDK exports OTLP/HTTP protobuf to the collector, which forwards OTLP/gRPC to Data Prepper,
+  # as in the observability stack. The image has no shell, so it has no healthcheck; it starts
+  # after Data Prepper is healthy and is ready within a second.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.156.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./stack/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:${SDKTS_IT_OTLP_HTTP_PORT:-39318}:4318"
+      - "127.0.0.1:${SDKTS_IT_OTLP_GRPC_PORT:-39317}:4317"
+    depends_on:
+      data-prepper:
+        condition: service_healthy

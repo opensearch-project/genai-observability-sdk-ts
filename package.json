@@ -24,8 +24,10 @@
   "scripts": {
     "build": "tsup",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:watch": "vitest",
-    "lint": "eslint src/ tests/ examples/",
+    "lint": "eslint src/ tests/ examples/ integration/",
     "typecheck": "tsc --noEmit",
     "typecheck:examples": "tsc -p examples/basics"
   },

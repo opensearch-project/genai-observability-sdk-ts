@@ -12,6 +12,13 @@ export class CtorThrowsNonError {
   }
 }
 
+/** Its constructor throws an Error, as one built for another OTel API version may. */
+export class CtorThrowsError {
+  constructor() {
+    throw new Error('incompatible @opentelemetry/instrumentation');
+  }
+}
+
 /** Its setTracerProvider() throws a value that is not an Error. */
 export class ProviderThrowsNonError {
   setTracerProvider() {

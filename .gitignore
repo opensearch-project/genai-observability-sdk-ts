@@ -4,3 +4,4 @@ dist/
 .env
 coverage/
 PUBLISHING.md
+coverage-integration/
