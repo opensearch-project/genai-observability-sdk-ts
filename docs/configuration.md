@@ -5,6 +5,7 @@ How `register()` finds its endpoints, the environment variables it reads, AWS Si
 - [Environment variables](#environment-variables)
 - [Endpoints: traces and evaluation logs](#endpoints-traces-and-evaluation-logs)
 - [AWS SigV4](#aws-sigv4)
+- [Authentication](#authentication)
 - [Ingestion pipelines](#ingestion-pipelines)
 - [Optional dependencies](#optional-dependencies)
 - [Auto-instrumentation](#auto-instrumentation)
@@ -133,6 +134,30 @@ Before 0.2.0 (`@opensearch-project/genai-observability-sdk-ts@<0.2.0`), `endpoin
 `register({ sigv4: { service, region } })` signs traces and logs with AWS SigV4, for Amazon OpenSearch Ingestion (OSIS, service `osis`, the default) and Amazon OpenSearch Service (service `es`). It works over OTLP/HTTP protobuf only; a signal that resolves to gRPC throws (see [Errors](#errors)). The region comes from `sigv4.region`, else `AWS_DEFAULT_REGION`, else `AWS_REGION`. Signing needs the optional dependencies `@aws-sdk/credential-providers` and `aws4` (see [Optional dependencies](#optional-dependencies)).
 
 `register({ sigv4 })` creates the signing exporters for you. To build them yourself and pass them as `exporter` / `logExporter`, see [`AWSSigV4OTLPExporter`](api-reference.md#awssigv4otlpexporter). For the receiving side, see [Ingestion pipelines](#ingestion-pipelines).
+
+## Authentication
+
+**Reading** (`OpenSearchTraceRetriever`, see the [API reference](api-reference.md#opensearchtraceretriever)):
+
+| Method | Options |
+|---|---|
+| None | `host` only (a local or open cluster) |
+| HTTP basic (internal users, fine-grained access control) | `auth: { username, password }` |
+| AWS SigV4 (Amazon OpenSearch Service and Serverless) | `auth: "awsSigV4"` or `auth: { type: "awsSigV4", region, service, credentials }` |
+| Bearer token: JWT, OIDC access token, API key, a proxy's auth header | `headers: { Authorization: "Bearer <token>" }`, or `headers: async () => ({ Authorization: ... })`, called per request so a short-lived token refreshes |
+| TLS client certificate (mTLS) | `clientCert` and `clientKey` (PEM paths), with `caCerts` for a private CA |
+| Private CA, no client certificate | `caCerts` (PEM path), with any method above |
+
+`headers` with an `Authorization` header cannot be combined with `auth`. `verifyCerts: false` turns off certificate checks (local stacks only) and cannot be combined with `caCerts`.
+
+The option names map to the clients: `headers`, `caCerts`, `clientCert`, `clientKey` and `verifyCerts` are the Python SDK's `headers`, `ca_certs`, `client_cert`, `client_key` and `verify_certs` (opensearch-py's own names); in TypeScript they become `@opensearch-project/opensearch`'s `headers` and `ssl.ca` / `ssl.cert` / `ssl.key` / `ssl.rejectUnauthorized`.
+
+**Writing** (OTLP export from `register()`):
+
+- Headers: `register({ headers })` or `OTEL_EXPORTER_OTLP_HEADERS` (and per signal `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `_LOGS_HEADERS`), for a collector or gateway that takes a bearer token or an API key.
+- AWS SigV4 (OSIS): `register({ sigv4 })`, see [AWS SigV4](#aws-sigv4).
+- Certificates over gRPC: `OTEL_EXPORTER_OTLP_CERTIFICATE` (CA), `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` (mTLS), and their `_TRACES_` / `_LOGS_` forms, read by the OpenTelemetry gRPC exporters.
+- Certificates over HTTP: a private CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (all exporters, SigV4 included). The OTLP/HTTP log exporter also reads the `OTEL_EXPORTER_OTLP_*CERTIFICATE` / `CLIENT_KEY` variables; the trace exporter's version does not, so for mTLS over HTTP pass your own `exporter`.
 
 ## Ingestion pipelines
 

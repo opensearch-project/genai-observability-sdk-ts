@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
+import { readFileSync } from 'node:fs';
 import { AGENT_ROOT_ATTRIBUTE } from './enrich.js';
 import { resolveRegion } from './exporters.js';
 import { EVALUATION_RESULT_EVENT } from './score.js';
@@ -348,7 +349,25 @@ export interface OpenSearchTraceRetrieverOptions {
    * call's limit is reached. A positive integer, at most 10000. Default 1000.
    */
   pageSize?: number;
+  /**
+   * Headers sent with every request, for bearer tokens (JWT, OIDC), API keys or a proxy's
+   * auth header: an object, or a function returning one (or a Promise of one), called for
+   * every request so a short-lived token can be refreshed. An `Authorization` header cannot be
+   * combined with `auth` (basic or SigV4); with SigV4 the other headers are signed too.
+   */
+  headers?: RetrieverHeaders;
+  /** Path of a PEM file of CA certificates that verify the server's certificate (a private CA). */
+  caCerts?: string;
+  /** Path of a PEM client certificate, for TLS client authentication (mTLS). With `clientKey`. */
+  clientCert?: string;
+  /** Path of the PEM private key of `clientCert`. */
+  clientKey?: string;
 }
+
+/** Request headers: an object, or a function returning one per request (see `headers`). */
+export type RetrieverHeaders =
+  | Record<string, string>
+  | (() => Record<string, string> | Promise<Record<string, string>>);
 
 /** @internal Client options the retriever sets itself (see `clientOptions`). */
 export const RESERVED_CLIENT_OPTIONS: readonly string[] = [
@@ -360,6 +379,7 @@ export const RESERVED_CLIENT_OPTIONS: readonly string[] = [
   'maxRetries',
   'Connection',
   'Transport',
+  'headers',
 ];
 
 /** Options that configure the client the retriever builds: not allowed with `client`. */
@@ -371,6 +391,10 @@ const CONNECTION_OPTIONS = [
   'maxRetries',
   'retryOnTimeout',
   'clientOptions',
+  'headers',
+  'caCerts',
+  'clientCert',
+  'clientKey',
 ] as const;
 
 const DEFAULT_HOST = 'https://localhost:9200';
@@ -446,6 +470,10 @@ function checkOptions(options: OpenSearchTraceRetrieverOptions): void {
       );
     }
   }
+  checkTls(options);
+  if (typeof options.headers !== 'function' && options.headers !== undefined) {
+    checkHeaders(options.headers, auth);
+  }
   if (auth !== undefined && typeof auth === 'object' && auth !== null && 'type' in auth) {
     if (auth.type !== 'awsSigV4') {
       throw new Error(`auth.type must be "awsSigV4"; got ${JSON.stringify(auth.type)}`);
@@ -455,6 +483,46 @@ function checkOptions(options: OpenSearchTraceRetrieverOptions): void {
     }
   } else if (auth !== undefined && auth !== 'awsSigV4' && !(typeof auth === 'object' && auth !== null && 'username' in auth)) {
     throw new Error('auth must be { username, password }, "awsSigV4" or { type: "awsSigV4", ... }');
+  }
+}
+
+/** Throw for headers that are not an object of strings, or that set Authorization next to `auth`. */
+function checkHeaders(headers: unknown, auth: OpenSearchTraceRetrieverOptions['auth']): asserts headers is Record<string, string> {
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) {
+    throw new Error('headers must be an object of string values, or a function returning one');
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (typeof value !== 'string') throw new Error(`headers: the value of ${JSON.stringify(name)} must be a string`);
+  }
+  if (auth !== undefined && Object.keys(headers).some((name) => name.toLowerCase() === 'authorization')) {
+    throw new Error(
+      'headers cannot set Authorization together with auth (basic or SigV4): use one authentication method',
+    );
+  }
+}
+
+/** Throw for TLS options that cannot be used together. */
+function checkTls(options: OpenSearchTraceRetrieverOptions): void {
+  for (const key of ['caCerts', 'clientCert', 'clientKey'] as const) {
+    const value = options[key];
+    if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) {
+      throw new Error(`${key} must be the path of a PEM file`);
+    }
+  }
+  if ((options.clientCert === undefined) !== (options.clientKey === undefined)) {
+    throw new Error('clientCert and clientKey must be given together');
+  }
+  if (options.caCerts !== undefined && options.verifyCerts === false) {
+    throw new Error('caCerts cannot be combined with verifyCerts: false (a CA is for verifying the server certificate)');
+  }
+}
+
+/** The contents of a PEM file option, read now, or a clear error. */
+function readPem(option: string, path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    throw new Error(`Cannot read ${option} ${JSON.stringify(path)}: ${(error as Error).message}`, { cause: error });
   }
 }
 
@@ -757,6 +825,9 @@ export class OpenSearchTraceRetriever {
   private _evaluationIndex: string;
   private _queryLanguage: QueryLanguage;
   private _pageSize: number;
+  /** The `headers` function, called per request. */
+  private _headers: (() => Record<string, string> | Promise<Record<string, string>>) | undefined;
+  private _auth: OpenSearchTraceRetrieverOptions['auth'];
   /** With `retryOnTimeout: false`: the retries the SDK makes itself (the client makes none). */
   private _ownRetries: number | undefined;
   /** PPL: per index and field, whether the index maps it (see `_mapped`). */
@@ -775,10 +846,18 @@ export class OpenSearchTraceRetriever {
       return;
     }
     const host = options.host ?? DEFAULT_HOST;
+    // Read now, so an unreadable file throws here rather than on the first query.
+    const tls = {
+      ...(options.caCerts !== undefined ? { ca: readPem('caCerts', options.caCerts) } : {}),
+      ...(options.clientCert !== undefined ? { cert: readPem('clientCert', options.clientCert) } : {}),
+      ...(options.clientKey !== undefined ? { key: readPem('clientKey', options.clientKey) } : {}),
+    };
+    this._headers = typeof options.headers === 'function' ? options.headers : undefined;
+    this._auth = options.auth;
     const sigV4 = sigV4Of(options.auth);
     // Resolved now, so a missing region throws here rather than on the first query.
     const region = sigV4 ? resolveRegion(sigV4.region) : undefined;
-    this._clientPromise = this._createClient(host, options, sigV4, region);
+    this._clientPromise = this._createClient(host, options, sigV4, region, tls);
     // Rejections reach the caller of the first query; do not also report them as unhandled.
     this._clientPromise.catch(() => {});
   }
@@ -793,6 +872,7 @@ export class OpenSearchTraceRetriever {
     options: OpenSearchTraceRetrieverOptions,
     sigV4: RetrieverSigV4Auth | undefined,
     region: string | undefined,
+    tls: Record<string, string>,
   ): Promise<unknown> {
     const Client = await loadClientClass();
     const clientOpts: Record<string, unknown> = { ...(options.clientOptions ?? {}), node: host };
@@ -813,8 +893,12 @@ export class OpenSearchTraceRetriever {
       };
     }
 
-    if (options.verifyCerts === false) {
-      clientOpts['ssl'] = { rejectUnauthorized: false };
+    // opensearch-js names these ssl.ca / ssl.cert / ssl.key / ssl.rejectUnauthorized.
+    const ssl: Record<string, unknown> = { ...tls };
+    if (options.verifyCerts === false) ssl['rejectUnauthorized'] = false;
+    if (Object.keys(ssl).length > 0) clientOpts['ssl'] = ssl;
+    if (options.headers !== undefined && typeof options.headers !== 'function') {
+      clientOpts['headers'] = { ...options.headers };
     }
     if (options.requestTimeout !== undefined) clientOpts['requestTimeout'] = options.requestTimeout;
     if (options.maxRetries !== undefined) clientOpts['maxRetries'] = options.maxRetries;
@@ -825,12 +909,25 @@ export class OpenSearchTraceRetriever {
   private async _search(): Promise<{ client: Record<string, unknown>; search: SearchFn }> {
     const client = (await this._clientPromise) as Record<string, unknown>;
     const search = client['search'] as (params: Record<string, unknown>, options?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    return { client, search: (params) => this._send(() => search.call(client, params, ...this._requestOptions())) };
+    return {
+      client,
+      search: (params) => this._send(async () => search.call(client, params, ...(await this._requestOptions()))),
+    };
   }
 
-  /** Per-request client options: with `retryOnTimeout: false` the client does not retry. */
-  private _requestOptions(): Array<Record<string, unknown>> {
-    return this._ownRetries === undefined ? [] : [{ maxRetries: 0 }];
+  /**
+   * Per-request client options: with `retryOnTimeout: false` the client does not retry; with a
+   * `headers` function, its headers of this request.
+   */
+  private async _requestOptions(): Promise<Array<Record<string, unknown>>> {
+    const options: Record<string, unknown> = {};
+    if (this._ownRetries !== undefined) options['maxRetries'] = 0;
+    if (this._headers) {
+      const headers = await this._headers();
+      checkHeaders(headers, this._auth);
+      options['headers'] = { ...headers };
+    }
+    return Object.keys(options).length > 0 ? [options] : [];
   }
 
   /**
@@ -860,8 +957,8 @@ export class OpenSearchTraceRetriever {
     };
     let response: Record<string, unknown>;
     try {
-      response = (await this._send(() =>
-        client.transport.request({ method: 'POST', path: '/_plugins/_ppl', body: { query } }, ...this._requestOptions()),
+      response = (await this._send(async () =>
+        client.transport.request({ method: 'POST', path: '/_plugins/_ppl', body: { query } }, ...(await this._requestOptions())),
       )) as Record<string, unknown>;
     } catch (error) {
       if (isMissingPplError(error)) {

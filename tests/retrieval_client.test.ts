@@ -180,7 +180,7 @@ describe('client options', () => {
 
   it('UT-RET-007 rejects clientOptions keys the retriever sets itself', () => {
     expect(RESERVED_CLIENT_OPTIONS).toEqual([
-      'node', 'nodes', 'ssl', 'auth', 'requestTimeout', 'maxRetries', 'Connection', 'Transport',
+      'node', 'nodes', 'ssl', 'auth', 'requestTimeout', 'maxRetries', 'Connection', 'Transport', 'headers',
     ]);
     for (const key of RESERVED_CLIENT_OPTIONS) {
       expect(() => new OpenSearchTraceRetriever({ clientOptions: { [key]: 1 } })).toThrow(

@@ -488,7 +488,7 @@ const summary = bench.close();
 
 ## `OpenSearchTraceRetriever`
 
-Retrieves GenAI trace spans from OpenSearch. Requires `@opensearch-project/opensearch` package.
+Retrieves GenAI trace spans from OpenSearch. Requires `@opensearch-project/opensearch` package. Every way to authenticate is in [Authentication](configuration.md#authentication).
 
 ```typescript
 import { OpenSearchTraceRetriever } from "@opensearch-project/genai-observability-sdk-ts";
@@ -551,8 +551,11 @@ const mine = await retriever.findEvaluatedTraceIds(["trace-id-1"], { evaluator: 
 | `maxRetries` | `number` | client default (3) | Retries per request on a connection error or timeout; an integer, 0 or more |
 | `retryOnTimeout` | `boolean` | `true` | Retry a request that timed out, up to `maxRetries` times, as the client does. `false` fails at the first timeout, while connection errors are still retried |
 | `pageSize` | `number` | `1000` | Rows per request of a paged read (an integer from 1 to 10000); a PPL page is also bounded by the cluster's `plugins.query.size_limit` |
-| `clientOptions` | `Record<string, unknown>` | none | Other `@opensearch-project/opensearch` `Client` options, passed through (for example `{ compression: "gzip" }`). `node`, `nodes`, `ssl`, `auth`, `requestTimeout`, `maxRetries`, `Connection` and `Transport` are set by the retriever and throw here |
-| `client` | `Client` | none | An `@opensearch-project/opensearch` client to use as is. Combining it with `host`, `auth`, `verifyCerts`, `requestTimeout`, `maxRetries` or `clientOptions` throws: configure those on the client |
+| `headers` | `Record<string, string> \| () => Record<string, string> \| Promise<...>` | none | Headers on every request: a bearer token (JWT, OIDC), an API key, a proxy's auth header. A function is called for every request, so a short-lived token can refresh. An `Authorization` header with `auth` (basic or SigV4) throws; with SigV4 the other headers are signed too |
+| `caCerts` | `string` | none | Path of a PEM bundle of CA certificates that verify the server (a private CA). Read at construction (an unreadable file throws). Not with `verifyCerts: false` |
+| `clientCert` / `clientKey` | `string` | none | Paths of a PEM client certificate and its key, for TLS client authentication (mTLS). Given together; read at construction |
+| `clientOptions` | `Record<string, unknown>` | none | Other `@opensearch-project/opensearch` `Client` options, passed through (for example `{ compression: "gzip" }`). `node`, `nodes`, `ssl`, `auth`, `requestTimeout`, `maxRetries`, `Connection`, `Transport` and `headers` are set by the retriever and throw here |
+| `client` | `Client` | none | An `@opensearch-project/opensearch` client to use as is. Combining it with `host`, `auth`, `verifyCerts`, `requestTimeout`, `maxRetries`, `retryOnTimeout`, `clientOptions`, `headers`, `caCerts`, `clientCert` or `clientKey` throws: configure those on the client |
 | `queryLanguage` | `"ppl" \| "dsl"` | `"ppl"` | `"ppl"` reads through `POST /_plugins/_ppl`; `"dsl"` through `_search`, for a cluster without the SQL/PPL plugin (same results) |
 
 ## `AWSSigV4OTLPExporter`
