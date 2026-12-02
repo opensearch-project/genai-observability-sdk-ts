@@ -24,6 +24,17 @@ const LEGACY_CONVERSATION_FIELDS = ['attributes.conversation_id', 'attributes.ge
 const EVALUATOR_NAME_FIELD = 'attributes.opensearch.gen_ai.evaluation.evaluator.name';
 const EVALUATION_NAME_FIELD = 'attributes.gen_ai.evaluation.name';
 const TRACE_ID_FIELD = 'traceId';
+const SERVICE_FIELD = 'serviceName';
+
+/**
+ * One name or a list of names, without duplicates or blank ones, in order: a list that is
+ * empty then is no filter (the rule of the Python SDK).
+ */
+function namesOf(value: string | string[] | undefined): string[] {
+  if (value === undefined) return [];
+  const items = (Array.isArray(value) ? value : [value]).map(String);
+  return [...new Set(items)].filter((n) => n.trim() !== '');
+}
 
 /** Logged once per process when `listRootSpans()` finds nothing. */
 export const ROOT_RULE_HINT =
@@ -904,7 +915,7 @@ export class OpenSearchTraceRetriever {
    * holds the whole trace (model calls, tools and the agent span) exactly as
    * `getTraces(traceId)` does. If no span has that conversation id, `identifier` is treated as a
    * `traceId`. Spans come earliest first (ties by trace and span id), read in pages of
-   * `pageSize`. `truncated` is `true` when `maxSpans` (default 1000) or `maxTraces` (default
+   * `pageSize`. `truncated` is `true` when `maxSpans` (default 10000) or `maxTraces` (default
    * 1000) was reached; both are positive integers, at most 10000.
    */
   async getTraces(
@@ -912,7 +923,7 @@ export class OpenSearchTraceRetriever {
     maxSpans?: number,
     options?: { maxTraces?: number },
   ): Promise<SessionRecord> {
-    const size = limitOf('maxSpans', maxSpans, 1000);
+    const size = limitOf('maxSpans', maxSpans, MAX_ROWS_PER_CALL);
     const maxTraces = limitOf('maxTraces', options?.maxTraces, DEFAULT_MAX_CONVERSATION_TRACES);
     const { docs, truncated } =
       this._queryLanguage === 'ppl'
@@ -1141,11 +1152,10 @@ export class OpenSearchTraceRetriever {
       throw new Error(`maxResults must be a number; got ${String(maxResults)}`);
     }
     if (maxResults <= 0) return [];
-    const agents = options.agentName === undefined ? [] : [options.agentName].flat();
     const filters = {
-      services: options.services ?? [],
+      services: namesOf(options.services),
       since: options.since,
-      agents,
+      agents: namesOf(options.agentName),
       excludeTestRuns: options.excludeTestRuns ?? true,
       maxResults: Math.min(Math.floor(maxResults), MAX_ROWS_PER_CALL) || 1,
     };
@@ -1219,7 +1229,11 @@ export class OpenSearchTraceRetriever {
     const root = await this._pplRootCondition();
     if (root === undefined) return undefined;
     const conditions = [root];
-    if (f.services.length > 0) conditions.push(pplIn('serviceName', f.services));
+    if (f.services.length > 0) {
+      // No span has a service yet: nothing matches (DSL matches nothing on an unmapped field).
+      if (!(await this._mapped(index, SERVICE_FIELD))) return undefined;
+      conditions.push(pplIn(SERVICE_FIELD, f.services));
+    }
     if (f.agents.length > 0) {
       if (!(await this._mapped(index, AGENT_NAME_FIELD))) return undefined;
       conditions.push(pplIn(AGENT_NAME_FIELD, f.agents));

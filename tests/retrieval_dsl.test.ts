@@ -271,3 +271,29 @@ describe('DSL responses of other shapes', () => {
     expect((await retriever.getTraces('z')).traces[0].spans).toHaveLength(1);
   });
 });
+
+describe('filter names and defaults (parity with the Python SDK)', () => {
+  it('UT-RET-020 drops duplicate and blank names; a list empty then is no filter', async () => {
+    const { retriever, search } = retrieverOver([
+      span({ traceId: 'a', spanId: '1', agent: 'A', start: '2026-01-01T00:00:01Z' }),
+      span({ traceId: 'b', spanId: '2', agent: 'B', start: '2026-01-01T00:00:02Z' }),
+    ]);
+    const roots = await retriever.listRootSpans({ agentName: ['A', ' ', 'A', ''], services: ['svc', 'svc', '  '] });
+    expect(roots.map((r) => r.traceId)).toEqual(['a']);
+    const filter = ((search.calls[0]['body'] as Doc)['query'] as { bool: { filter: Doc[] } }).bool.filter;
+    expect(filter).toContainEqual({ terms: { serviceName: ['svc'] } });
+    expect(filter).toContainEqual({ terms: { 'attributes.gen_ai.agent.name': ['A'] } });
+    // Only blanks: no filter at all.
+    expect((await retriever.listRootSpans({ agentName: ['', ' '], services: [''] })).map((r) => r.traceId)).toEqual(['b', 'a']);
+    expect((await retriever.listRootSpans({ agentName: '  ' })).length).toBe(2);
+  });
+
+  it('UT-RET-025 getTraces reads up to 10000 spans by default, and 1000 traces', async () => {
+    const { retriever, search } = retrieverOver([span({ traceId: 'a', spanId: '1', conversation: 'c' })], 10_000);
+    await retriever.getTraces('c');
+    const [lookup, read] = search.calls.map((c) => c['body'] as Doc);
+    expect((lookup['aggs'] as { by_trace: { terms: { size: number } } }).by_trace.terms.size).toBe(1000);
+    // 10000 spans, plus one to tell truncation, capped by pageSize.
+    expect(read['size']).toBe(10_000);
+  });
+});

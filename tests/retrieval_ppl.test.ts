@@ -522,3 +522,23 @@ describe('PPL root order', () => {
     expect((await retriever.listRootSpans()).map((r) => r.traceId)).toEqual(['b', 'a']);
   });
 });
+
+describe('PPL service filter', () => {
+  it('UT-RET-028 an index that maps no serviceName has no roots of a service, without a data query', async () => {
+    const { retriever, data } = pplStub(() => traceIdsResult(['x']), ['attributes.gen_ai.operation.name']);
+    vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+    expect(await retriever.listRootSpans({ services: ['svc'] })).toEqual([]);
+    expect(data()).toEqual([]);
+  });
+
+  it('UT-RET-020 drops duplicate and blank names in PPL too', async () => {
+    const { retriever, data } = pplStub(() => traceIdsResult([]), [
+      'attributes.gen_ai.operation.name',
+      'serviceName',
+      'attributes.gen_ai.agent.name',
+    ]);
+    vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+    await retriever.listRootSpans({ services: ['svc', ' ', 'svc'], agentName: ['A', '', 'A'] });
+    expect(data()[0]).toContain("`serviceName` in ('svc') and `attributes.gen_ai.agent.name` in ('A')");
+  });
+});

@@ -141,6 +141,8 @@ describe.each([
     expect((await retriever.listRootSpans({ services: [SERVICE], agentName: AGENT })).length).toBe(2);
     expect((await retriever.listRootSpans({ services: [SERVICE], agentName: [AGENT, 'support_bot'] })).length).toBe(3);
     expect(await retriever.listRootSpans({ services: [SERVICE], agentName: 'nobody' })).toEqual([]);
+    // Duplicates and blank names are dropped, as in the Python SDK.
+    expect((await retriever.listRootSpans({ services: [SERVICE, SERVICE, ' '], agentName: [AGENT, '', AGENT] })).length).toBe(2);
   });
 
   it('IT-RET-006 skips offline runs by default and lists them with excludeTestRuns: false', async () => {

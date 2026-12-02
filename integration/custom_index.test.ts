@@ -92,4 +92,12 @@ describe.each(['dsl', 'ppl'] as const)('custom span indices (%s)', (queryLanguag
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
     expect(await retriever.listRootSpans({ agentName: 'custom' })).toEqual([]);
   });
+
+  it('an index that maps no serviceName has no roots of a service (needs a scenario id)', async () => {
+    const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: OPS_ONLY, queryLanguage });
+    vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+    expect(await retriever.listRootSpans({ services: ['svc'], excludeTestRuns: false })).toEqual([]);
+    // Blank names only: no service filter.
+    expect(await retriever.listRootSpans({ services: [' ', ''], excludeTestRuns: false })).toHaveLength(1);
+  });
 });
