@@ -536,9 +536,18 @@ function setOwn<T>(target: Record<string, T>, key: string, value: T): void {
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
-function hasFailVerdict(verdicts: Record<string, Verdict>): boolean {
-  return Object.values(verdicts).includes('fail');
+/**
+ * Local status of a case, the rule of OpenSearch Dashboards (Agent Evaluations): `error` when it
+ * errored, else `fail` when a result has a `fail` verdict, else `pass` when one has a `pass`
+ * verdict, else `scored` (results without a verdict, or none).
+ */
+function caseStatus(errored: boolean, verdicts: Record<string, Verdict>): TestCaseStatus {
+  if (errored) return 'error';
+  const values = Object.values(verdicts);
+  if (values.includes('fail')) return 'fail';
+  return values.includes('pass') ? 'pass' : 'scored';
 }
+
 
 export interface ScoreSummary {
   name: string;
@@ -549,11 +558,13 @@ export interface ScoreSummary {
 }
 
 /**
- * Local status of a test case: `error` if the task raised or a result errored,
- * else `fail` if a result has a `fail` verdict, else `pass`.
+ * Local status of a test case, the same rule as OpenSearch Dashboards: `error` if the task
+ * raised or a result errored, else `fail` if a result has a `fail` verdict, else `pass` if one
+ * has a `pass` verdict, else `scored` (scores without a pass/fail verdict: neither passed nor
+ * failed).
  */
-export type TestCaseStatus = "pass" | "fail" | "error";
-const CASE_STATUSES: readonly TestCaseStatus[] = ["pass", "fail", "error"];
+export type TestCaseStatus = "pass" | "fail" | "error" | "scored";
+const CASE_STATUSES: readonly TestCaseStatus[] = ["pass", "fail", "error", "scored"];
 
 export interface BenchmarkSummary {
   benchmarkName: string;
@@ -563,8 +574,17 @@ export interface BenchmarkSummary {
   totalCases: number;
   /** Cases whose task raised or a result errored (status `error`). */
   errorCount: number;
+  /** Cases with a `pass` verdict and no `fail` (status `pass`). */
   passCount: number;
+  /** Cases with a `fail` verdict (status `fail`). */
   failCount: number;
+  /** Cases with scores but no pass/fail verdict (status `scored`): neither passed nor failed. */
+  scoredCount: number;
+  /**
+   * `passCount / (passCount + failCount)`: the share of judged cases that passed. Undefined when
+   * no case has a verdict. `scored` and `error` cases are not counted.
+   */
+  passRate?: number;
   durationMs: number;
   scores: Record<string, ScoreSummary>;
 }
@@ -578,9 +598,9 @@ export interface TestCaseResult {
   /** Result key (see `verdicts`) to score value. */
   scores: Record<string, number>;
   error?: string;
-  /** `"pass"`, or `"fail"` when the case errored or a score failed its verdict. */
+  /** `"pass"` when `resultStatus` is `pass`, else `"fail"` (also for `error` and `scored`). */
   status: string;
-  /** `pass` | `fail` | `error` (see `TestCaseStatus`). */
+  /** `pass` | `fail` | `error` | `scored` (see `TestCaseStatus`). */
   resultStatus: TestCaseStatus;
   /** `error.type` (exception class name) when the case errored. */
   errorType?: string;
@@ -786,14 +806,18 @@ function computeSummary(
     });
   }
 
+  const passCount = cases.filter(c => c.resultStatus === 'pass').length;
+  const failCount = cases.filter(c => c.resultStatus === 'fail').length;
   return {
     benchmarkName: name,
     runId,
     ...(runName ? { runName } : {}),
     totalCases: cases.length,
     errorCount: cases.filter(c => c.resultStatus === 'error').length,
-    passCount: cases.filter(c => c.resultStatus === 'pass').length,
-    failCount: cases.filter(c => c.resultStatus === 'fail').length,
+    passCount,
+    failCount,
+    scoredCount: cases.filter(c => c.resultStatus === 'scored').length,
+    ...(passCount + failCount > 0 ? { passRate: passCount / (passCount + failCount) } : {}),
     durationMs,
     scores,
   };
@@ -805,6 +829,10 @@ function formatSummary(summary: BenchmarkSummary): string {
   lines.push(`Run ID:    ${summary.runId}`);
   if (summary.runName) lines.push(`Run name:  ${summary.runName}`);
   lines.push(`Cases:     ${summary.totalCases} (${summary.errorCount} errors)`);
+  lines.push(
+    `Status:    ${summary.passCount} pass, ${summary.failCount} fail, ${summary.scoredCount} scored (no verdict)`,
+  );
+  if (summary.passRate !== undefined) lines.push(`Pass rate: ${(summary.passRate * 100).toFixed(1)}%`);
   lines.push(`Duration:  ${Math.round(summary.durationMs)}ms`);
 
   const scoreNames = Object.keys(summary.scores);
@@ -941,7 +969,8 @@ export class Benchmark {
     errorType?: string;
     /**
      * Explicit local case status. Default `error` when `error` or `errorType` is
-     * given, else `fail` when a score has a `fail` verdict, else `pass`.
+     * given, else `fail` when a score has a `fail` verdict, else `pass` when one
+     * has a `pass` verdict, else `scored`.
      */
     status?: TestCaseStatus;
     caseId?: string;
@@ -1007,10 +1036,8 @@ export class Benchmark {
     const values: Record<string, number> = {};
     const verdicts: Record<string, Verdict> = {};
     if (!errorType) this._resultKeys.record(evalScores, evaluator, values, verdicts);
-    const failed = hasFailVerdict(verdicts);
     const hasError = options.error !== undefined;
-    const resultStatus: TestCaseStatus =
-      options.status ?? (hasError || errorType ? 'error' : failed ? 'fail' : 'pass');
+    const resultStatus: TestCaseStatus = options.status ?? caseStatus(hasError || !!errorType, verdicts);
     // Same rule as evaluate(): only a passing case has status `pass`.
     const status = resultStatus === 'pass' ? 'pass' : 'fail';
 
@@ -1378,10 +1405,12 @@ export type EvaluateResult<O extends EvaluateOptions = EvaluateOptions> =
  * task throws or rejects, the scorers are not run and every scorer emits such
  * an error result with the task's `error.type`.
  *
- * Local case status: `error` if the task threw or a result errored; else
- * `fail` if any score has a `fail` verdict (a `pass` / `fail` `label` /
- * `passed`, or `threshold` + `direction` from the score or its `defineScorer()`
- * declaration); else `pass`. Scores without a declared rule never fail a case.
+ * Local case status (the rule of OpenSearch Dashboards): `error` if the task
+ * threw or a result errored; else `fail` if any score has a `fail` verdict (a
+ * `pass` / `fail` `label` / `passed`, or `threshold` + `direction` from the
+ * score or its `defineScorer()` declaration); else `pass` if any score has a
+ * `pass` verdict; else `scored`: the case has no verdict, so it is neither
+ * passed nor failed. Scores without a declared rule never fail or pass a case.
  */
 export function evaluate<T extends EvaluateOptions['task'], S extends ScorerFn>(
   options: EvaluateOptionsOf<T, S>,
@@ -1512,8 +1541,7 @@ function* evaluateSteps(options: EvaluateOptions): Generator<PromiseLike<unknown
         scoreGroups.push({ scores: withSpec, spec });
       }
 
-      const failed = hasFailVerdict(verdicts);
-      const resultStatus: TestCaseStatus = errorType ? 'error' : failed ? 'fail' : 'pass';
+      const resultStatus = caseStatus(!!errorType, verdicts);
       const status = resultStatus === 'pass' ? 'pass' : 'fail';
       const root = active.root;
       for (const group of scoreGroups) {

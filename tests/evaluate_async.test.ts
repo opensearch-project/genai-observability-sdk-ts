@@ -114,7 +114,7 @@ describe('evaluate() with an async task', () => {
       scores: [],
     });
     expect(result.cases[0].output).toBe('a:x');
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
   });
 
   it('returns a Promise for an observe()-wrapped async task (a plain function)', async () => {

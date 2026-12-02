@@ -301,7 +301,7 @@ describe('evaluator on EvalScore', () => {
     expect(r.attributes['gen_ai.request.model']).toBeUndefined();
     expect(r.attributes['opensearch.gen_ai.evaluation.evaluator.description']).toBeUndefined();
     expect(r.attributes['opensearch.gen_ai.evaluation.score.threshold']).toBeUndefined();
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
   });
 
   it("a scorer named like another evaluator's metric does not claim its result", () => {
@@ -329,7 +329,7 @@ describe('evaluator on EvalScore', () => {
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [s] });
     const [r] = getFinishedLogRecords();
     expect(r.attributes['opensearch.gen_ai.evaluation.score.threshold']).toBeUndefined();
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
   });
 
   it('an anonymous scorer does not claim a RAGAS result through the "score" fallback name', () => {
@@ -338,7 +338,7 @@ describe('evaluator on EvalScore', () => {
     const [r] = getFinishedLogRecords();
     expect(r.attributes['opensearch.gen_ai.evaluation.evaluator.name']).toBe('ragas');
     expect(r.attributes['opensearch.gen_ai.evaluation.score.threshold']).toBeUndefined();
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
   });
 
   it('a score with evaluator "" is the scorer\'s own', () => {
@@ -620,7 +620,7 @@ describe('a scorer that declares no evaluator', () => {
   it('does not apply it to a score that names an evaluator, whatever its name', () => {
     const rel = defineScorer({ name: 'rel', threshold: 0.7 }, () => ({ name: 'rel', value: 0.1, evaluator: 'my-judge' }));
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [rel] });
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
     const [record] = getFinishedLogRecords();
     expect(record.attributes['opensearch.gen_ai.evaluation.evaluator.name']).toBe('my-judge');
     expect(record.attributes['opensearch.gen_ai.evaluation.score.threshold']).toBeUndefined();
@@ -691,7 +691,7 @@ describe('Benchmark.log() validates scores like evaluate()', () => {
     bm.log({ scores: [JSON.parse('{"name":"rel","value":0.9,"explanation":null,"threshold":null}') as EvalScore] });
     const [r] = getFinishedLogRecords();
     expect(r.attributes['gen_ai.evaluation.score.value']).toBe(0.9);
-    expect(bm.close().passCount).toBe(1);
+    expect(bm.close().scoredCount).toBe(1);
   });
 });
 
@@ -736,7 +736,7 @@ describe('null optional EvalScore fields are unset', () => {
       ) as EvalScore;
     };
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [judge] });
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
     expect(result.cases[0].scores).toEqual({ rel: 0.9 });
     const [r] = getFinishedLogRecords();
     expect(r.attributes['error.type']).toBeUndefined();

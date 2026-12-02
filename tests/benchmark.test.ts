@@ -178,7 +178,9 @@ describe('evaluate', () => {
       scores: [],
     });
 
-    expect(result.cases[0].status).toBe('pass');
+    // No scores: no verdict, so the case is scored (neither passed nor failed).
+    expect(result.cases[0].resultStatus).toBe('scored');
+    expect(result.cases[0].status).toBe('fail');
     expect(result.cases[0].output).toBe('answer: q1');
     expect(result.summary.errorCount).toBe(0);
     logSpy.mockRestore();
@@ -487,7 +489,7 @@ describe('evaluate (default: events, no harness spans)', () => {
       data: [{ input: 'a', expected: 'answer:a' }],
       scores: [exact],
     });
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
     const [s] = eventsNamed('gen_ai.evaluation.result');
     expect(s.spanContext).toBeUndefined();
     expect(result.cases[0].traceId).toBeUndefined();
@@ -666,8 +668,11 @@ describe('Benchmark (default: events, no harness spans)', () => {
     expect(getFinishedLogRecords()).toHaveLength(0);
     expect(summary.totalCases).toBe(4);
     expect(summary.errorCount).toBe(2);
-    expect(summary.passCount).toBe(1);
+    // The case without scores has no verdict: scored, not passed.
+    expect(summary.passCount).toBe(0);
+    expect(summary.scoredCount).toBe(1);
     expect(summary.failCount).toBe(1);
+    expect(summary.passRate).toBe(0);
     spy.mockRestore();
   });
 
@@ -888,11 +893,14 @@ describe('declared scorer rules and verdicts', () => {
     expect(a[LABEL]).toBe('fail');
   });
 
-  it('keeps case status pass when nothing is declared', () => {
+  it('marks a case scored, not passed, when nothing is declared', () => {
     const result = evaluate({ name: 'no-rules', task: x => x, data: [{ input: 'q' }], scores: [() => 0] });
-    expect(result.cases[0].status).toBe('pass');
+    expect(result.cases[0].status).toBe('fail');
     expect(result.cases[0].verdicts).toBeUndefined();
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
+    expect(result.summary.scoredCount).toBe(1);
+    expect(result.summary.passCount).toBe(0);
+    expect(result.summary.passRate).toBeUndefined();
     expect(scoreRecords()[0].attributes[LABEL]).toBeUndefined();
   });
 
@@ -968,7 +976,9 @@ describe('declared scorer rules and verdicts', () => {
     bm.log({ input: 'q', caseId: 'a', scores: { accuracy: 0 } });
     bm.log({ input: 'q', caseId: 'b', scores: [{ name: 'x', value: 0, passed: false }], status: 'pass' });
     const summary = bm.close();
-    expect(summary.passCount).toBe(2);
+    // A dict score has no verdict (scored); the explicit status wins.
+    expect(summary.scoredCount).toBe(1);
+    expect(summary.passCount).toBe(1);
     expect(scoreRecords()[0].attributes[LABEL]).toBeUndefined();
   });
 });
@@ -1302,5 +1312,46 @@ describe('judge trace id from offline scorers', () => {
     expect(fromLog.attributes[JUDGE]).toBe('cd'.repeat(16));
     expect(none.attributes[JUDGE]).toBeUndefined();
     spy.mockRestore();
+  });
+});
+
+describe('scored: a case with scores but no verdict (ts#116)', () => {
+  it('evaluate() counts it neither passed nor failed, like OpenSearch Dashboards', () => {
+    const log = quiet();
+    const relevance = () => 0.42; // no threshold, label or passed: no verdict
+    const result = evaluate({ name: 'no-verdict', task: () => 'answer', data: [{ input: 'q' }], scores: [relevance] });
+    expect(result.cases[0].resultStatus).toBe('scored');
+    expect(result.cases[0].status).toBe('fail');
+    expect(result.summary).toMatchObject({ passCount: 0, failCount: 0, scoredCount: 1, errorCount: 0 });
+    expect(result.summary.passRate).toBeUndefined();
+    // Averages still include the scored case.
+    expect(result.summary.scores['relevance'].avg).toBe(0.42);
+    const printed = log.mock.calls.map(c => String(c[0])).join('\n');
+    expect(printed).toContain('Status:    0 pass, 0 fail, 1 scored (no verdict)');
+    expect(printed).not.toContain('Pass rate');
+    log.mockRestore();
+  });
+
+  it('error > fail > pass > scored, and pass rate is pass / (pass + fail)', () => {
+    const log = quiet();
+    const bm = new Benchmark('mixed');
+    bm.log({ caseId: 'p', scores: [{ name: 'q', value: 1, threshold: 0.5 }, { name: 'r', value: 0.3 }] });
+    bm.log({ caseId: 'f', scores: [{ name: 'q', value: 0, threshold: 0.5 }, { name: 'ok', passed: true }] });
+    bm.log({ caseId: 's', scores: { r: 0.9 } });
+    bm.log({ caseId: 'e', error: 'boom', scores: [{ name: 'q', value: 0, threshold: 0.5 }] });
+    bm.log({ caseId: 'explicit', scores: [{ name: 'q', value: 1, threshold: 0.5 }], status: 'scored' });
+    const cases = bm['_cases'];
+    const summary = bm.close();
+    expect(cases.map(c => c.resultStatus)).toEqual(['pass', 'fail', 'scored', 'error', 'scored']);
+    expect(summary).toMatchObject({ passCount: 1, failCount: 1, scoredCount: 2, errorCount: 1, totalCases: 5 });
+    expect(summary.passRate).toBe(0.5);
+    expect(summary.scores['r'].avg).toBeCloseTo(0.6);
+    expect(log.mock.calls.map(c => String(c[0])).join('\n')).toContain('Pass rate: 50.0%');
+    log.mockRestore();
+  });
+
+  it('rejects an unknown explicit status and names scored among the valid ones', () => {
+    const bm = new Benchmark('bad-status');
+    expect(() => bm.log({ caseId: 'x', status: 'passed' as never })).toThrow(/pass, fail, error, scored/);
   });
 });
