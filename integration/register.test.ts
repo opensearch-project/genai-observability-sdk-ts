@@ -202,6 +202,21 @@ describe('register() from code', () => {
     expect(resolveSignalEndpoint('traces', {})).toEqual({ url: 'https://collector.example:4317', protocol: 'grpc' });
   });
 
+  it('IT-TRN-002 the service name comes from OTEL_SERVICE_NAME', async () => {
+    const service = unique('it-reg-env-service');
+    process.env.OTEL_SERVICE_NAME = service;
+    try {
+      const provider = await start({ endpoint: OTLP_HTTP_URL, batch: false });
+      emitAgentRun('env_service_score');
+      await provider.forceFlush();
+      const span = await spanNamed(service, 'invoke_agent rt_agent');
+      expect((span['resource'] as Record<string, Record<string, unknown>>)['attributes']['service.name']).toBe(service);
+      await resultNamed(service, 'env_service_score');
+    } finally {
+      delete process.env.OTEL_SERVICE_NAME;
+    }
+  });
+
   it('IT-TRN-003 projectName is an alias of serviceName', async () => {
     const service = unique('it-reg-project');
     const provider = await start({ projectName: service, endpoint: OTLP_HTTP_URL, batch: false });
@@ -300,6 +315,9 @@ const REJECTED: Array<[string, RegisterOptions, Record<string, string>, RegExp]>
   ['logsEndpoint alone', { logsEndpoint: `${OTLP_HTTP_URL}/v1/logs` }, {}, /logsEndpoint was passed without tracesEndpoint/],
   ['an invalid compression', { endpoint: OTLP_HTTP_URL, compression: 'brotli' as never }, {}, /compression must be/],
   ['an invalid timeout', { endpoint: OTLP_HTTP_URL, timeoutMillis: -1 }, {}, /timeoutMillis must be a positive number/],
+  ['a protocol that contradicts the URL scheme', { endpoint: 'grpc://127.0.0.1:39317', protocol: 'http' }, {}, /Conflicting protocol: endpoint 'grpc:\/\/127.0.0.1:39317'/],
+  ['sigv4 that is not an object', { endpoint: OTLP_HTTP_URL, sigv4: 'osis' as never }, {}, /sigv4 must be true or an object/],
+  ['unknown sigv4 keys', { endpoint: OTLP_HTTP_URL, sigv4: { region: 'us-east-1', secret: 'x' } as never }, {}, /Unknown sigv4 keys \["secret"\]/],
 ];
 
 describe('register() configuration errors', () => {

@@ -19,6 +19,7 @@ import {
   createLogExporter,
   createSpanExporter,
   resolveSignalEndpoint,
+  sigV4Options,
   grpcMetadata,
   resetRegisterWarnings,
   DEFAULT_BASE_ENDPOINT,
@@ -167,6 +168,30 @@ describe('register', () => {
     const resource = spans[0].resource;
     expect(resource.attributes['service.name']).toBe('my-project');
     await provider.shutdown();
+  });
+
+  it('UT-REG-020 the service name is the option, else the project name, else OTEL_SERVICE_NAME', async () => {
+    const saved = process.env.OTEL_SERVICE_NAME;
+    process.env.OTEL_SERVICE_NAME = 'from-env';
+    try {
+      const nameOf = async (options: Record<string, unknown>) => {
+        const exporter = new InMemorySpanExporter();
+        const provider = await register({ ...options, exporter, setGlobal: false, autoInstrument: false, logs: false });
+        provider.getTracer('t').startSpan('s').end();
+        await provider.forceFlush();
+        const name = exporter.getFinishedSpans()[0].resource.attributes['service.name'];
+        await provider.shutdown();
+        return name;
+      };
+      expect(await nameOf({})).toBe('from-env');
+      expect(await nameOf({ projectName: 'project' })).toBe('project');
+      expect(await nameOf({ serviceName: 'service', projectName: 'project' })).toBe('service');
+      delete process.env.OTEL_SERVICE_NAME;
+      expect(await nameOf({})).toBe('unknown_service');
+    } finally {
+      if (saved === undefined) delete process.env.OTEL_SERVICE_NAME;
+      else process.env.OTEL_SERVICE_NAME = saved;
+    }
   });
 
   it('UT-REG-016 sets service version from options', async () => {
@@ -355,11 +380,33 @@ describe('resolveSignalEndpoint', () => {
     expect(resolveSignalEndpoint('traces', options).protocol).toBe('grpc');
     expect(resolveSignalEndpoint('logs', options)).toEqual({ url: 'http://c:4317', protocol: 'grpc' });
     expect(resolveSignalEndpoint('logs', { logsEndpoint: 'grpc://l:4317' }).protocol).toBe('grpc');
-    // The protocol option still wins over the scheme.
-    expect(resolveSignalEndpoint('logs', { ...options, protocol: 'http' })).toEqual({
-      url: 'http://c:4317/v1/logs',
-      protocol: 'http',
-    });
+  });
+
+  it('UT-REG-006 a protocol that contradicts the URL scheme is rejected', () => {
+    expect(() => resolveSignalEndpoint('logs', { endpoint: 'grpc://c:4317', protocol: 'http' })).toThrow(
+      "Conflicting protocol: endpoint 'grpc://c:4317' (scheme 'grpc://') implies gRPC but protocol 'http' was specified. " +
+        "Either use protocol 'grpc' or change the endpoint scheme to 'http://' or 'https://'.",
+    );
+    expect(() => resolveSignalEndpoint('traces', { tracesEndpoint: 'GRPCS://t:4317', logsEndpoint: 'x', protocol: 'http/protobuf' })).toThrow(
+      /scheme 'grpcs:\/\/'\) implies gRPC but protocol 'http\/protobuf'/,
+    );
+    // gRPC agrees with the scheme; an http(s) URL takes either protocol.
+    expect(resolveSignalEndpoint('logs', { endpoint: 'grpc://c:4317', protocol: 'grpc' }).protocol).toBe('grpc');
+    expect(resolveSignalEndpoint('logs', { endpoint: 'http://c:4317', protocol: 'grpc' }).protocol).toBe('grpc');
+  });
+
+  it('UT-REG-014 SigV4 options are checked: true or an object with service and region only', () => {
+    expect(sigV4Options(undefined)).toBeUndefined();
+    expect(sigV4Options(false)).toBeUndefined();
+    expect(sigV4Options(true)).toEqual({});
+    expect(sigV4Options({ service: 'osis', region: 'us-east-1' })).toEqual({ service: 'osis', region: 'us-east-1' });
+    expect(sigV4Options({ region: '' })).toEqual({});
+    expect(() => sigV4Options('osis' as never)).toThrow("sigv4 must be true or an object with 'service' and/or 'region'.");
+    expect(() => sigV4Options(null as never)).toThrow(/sigv4 must be true or an object/);
+    expect(() => sigV4Options([] as never)).toThrow(/sigv4 must be true or an object/);
+    expect(() => sigV4Options({ region: 'r', servce: 'x', a: 1 } as never)).toThrow(
+      `Unknown sigv4 keys ["a","servce"]. Supported keys: 'service', 'region'.`,
+    );
   });
 
   it('UT-REG-026 a grpc:// scheme from an env var does not beat the protocol env vars', () => {

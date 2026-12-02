@@ -123,10 +123,14 @@ export interface RegisterOptions {
    * AWSSigV4OTLPExporter for traces and an AWSSigV4OTLPLogExporter for logs.
    * OTLP/HTTP (protobuf) only, which is all OSIS accepts (it has no gRPC
    * endpoint): register() throws if a signal it builds an exporter for
-   * resolves to gRPC.
+   * resolves to gRPC. `true` signs with the defaults; an object may set
+   * `service` and `region` only (other keys, or a value that is neither,
+   * throw).
    */
-  sigv4?: SigV4Options;
+  sigv4?: SigV4Options | boolean;
+  /** Alias of `serviceName`. */
   projectName?: string;
+  /** `service.name`. Default: `projectName`, else OTEL_SERVICE_NAME, else `"unknown_service"`. */
   serviceName?: string;
   serviceVersion?: string;
   batch?: boolean;
@@ -314,6 +318,29 @@ function protocolOption(value: string | undefined): OtlpProtocol | undefined {
   throw new Error(`register(): protocol must be "http", "http/protobuf" or "grpc"; got "${value}"`);
 }
 
+const SIGV4_KEYS = ["service", "region"];
+
+/**
+ * `sigv4` as exporter options, or undefined for unsigned: `true` is the defaults, `false` or
+ * unset is unsigned, an object may set `service` and `region` only (the Python SDK's rule and
+ * messages).
+ */
+export function sigV4Options(sigv4: RegisterOptions["sigv4"]): SigV4Options | undefined {
+  if (sigv4 === undefined || sigv4 === false) return undefined;
+  if (sigv4 === true) return {};
+  if (sigv4 === null || typeof sigv4 !== "object" || Array.isArray(sigv4)) {
+    throw new Error("sigv4 must be true or an object with 'service' and/or 'region'.");
+  }
+  const unknown = Object.keys(sigv4).filter((k) => !SIGV4_KEYS.includes(k)).sort();
+  if (unknown.length > 0) {
+    throw new Error(`Unknown sigv4 keys ${JSON.stringify(unknown)}. Supported keys: 'service', 'region'.`);
+  }
+  const out: SigV4Options = {};
+  if (sigv4.service) out.service = String(sigv4.service);
+  if (sigv4.region) out.region = String(sigv4.region);
+  return out;
+}
+
 function schemeProtocol(url: string): OtlpProtocol {
   return /^grpcs?:\/\//i.test(url.trim()) ? "grpc" : "http";
 }
@@ -337,6 +364,14 @@ export function resolveSignalProtocol(
   fromCode = false,
 ): OtlpProtocol {
   const option = protocolOption(options.protocol);
+  if (option === "http" && schemeProtocol(url) === "grpc") {
+    const scheme = /^(\w+):/.exec(url.trim())![1].toLowerCase();
+    throw new Error(
+      `Conflicting protocol: endpoint '${url}' (scheme '${scheme}://') implies gRPC but protocol ` +
+        `'${options.protocol}' was specified. Either use protocol 'grpc' or change the endpoint scheme ` +
+        `to 'http://' or 'https://'.`,
+    );
+  }
   if (option) return option;
   if (fromCode && schemeProtocol(url) === "grpc") return "grpc";
   const signalEnv = `OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_PROTOCOL`;
@@ -502,9 +537,10 @@ export async function createSpanExporter(options: RegisterOptions): Promise<Span
   if (options.exporter) return options.exporter;
   const endpoint = resolveSignalEndpoint("traces", options);
   const transport = transportOptions("traces", options);
-  if (options.sigv4) {
+  const sigv4 = sigV4Options(options.sigv4);
+  if (sigv4) {
     requireHttpForSigV4("traces", endpoint);
-    return new AWSSigV4OTLPExporter({ endpoint: endpoint.url, ...options.sigv4, ...transport, headers: options.headers });
+    return new AWSSigV4OTLPExporter({ endpoint: endpoint.url, ...sigv4, ...transport, headers: options.headers });
   }
   if (endpoint.protocol === "grpc") {
     const { OTLPTraceExporter } = await import("@opentelemetry/exporter-trace-otlp-grpc");
@@ -533,9 +569,10 @@ export async function createLogExporter(options: RegisterOptions): Promise<LogRe
   }
   const endpoint = resolveSignalEndpoint("logs", options);
   const transport = transportOptions("logs", options);
-  if (options.sigv4) {
+  const sigv4 = sigV4Options(options.sigv4);
+  if (sigv4) {
     requireHttpForSigV4("logs", endpoint);
-    return new AWSSigV4OTLPLogExporter({ endpoint: endpoint.url, ...options.sigv4, ...transport, headers: options.headers });
+    return new AWSSigV4OTLPLogExporter({ endpoint: endpoint.url, ...sigv4, ...transport, headers: options.headers });
   }
   if (endpoint.protocol === "grpc") {
     const { OTLPLogExporter } = await import("@opentelemetry/exporter-logs-otlp-grpc");
@@ -894,8 +931,10 @@ export async function register(
   // Only the global pipeline sets the agent defaults: a setGlobal: false side pipeline keeps them.
   if (options.setGlobal ?? true) setAgentDefaults(options.agentName, options.agentVersion);
 
+  // Config errors fail at setup.
+  sigV4Options(options.sigv4);
   const serviceName =
-    options.serviceName ?? options.projectName ?? "unknown_service";
+    options.serviceName ?? options.projectName ?? process.env.OTEL_SERVICE_NAME ?? "unknown_service";
   const resourceAttrs: Record<string, string> = {
     "service.name": serviceName,
   };
