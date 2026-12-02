@@ -48,6 +48,7 @@ describe('SigV4 auth', () => {
     const retriever = new OpenSearchTraceRetriever({
       host: stub.url,
       auth: { type: 'awsSigV4', region: 'us-west-2', service: 'aoss', credentials: CREDS },
+      queryLanguage: 'dsl',
     });
     expect((await retriever.findEvaluatedTraceIds(['t1'])).size).toBe(0);
     expect(stub.received).toHaveLength(1);
@@ -74,6 +75,7 @@ describe('SigV4 auth', () => {
     const retriever = new OpenSearchTraceRetriever({
       host: stub.url,
       auth: { type: 'awsSigV4', region: 'us-east-1', credentials: provider },
+      queryLanguage: 'dsl',
     });
     await retriever.findEvaluatedTraceIds(['t1']);
     await retriever.findEvaluatedTraceIds(['t2']);
@@ -186,7 +188,7 @@ describe('client options', () => {
   it('uses a given client as is', async () => {
     const search = vi.fn(async () => ({ body: {} }));
     const client = { search };
-    const retriever = new OpenSearchTraceRetriever({ client, index: 'spans-*', evaluationIndex: 'evals-*' });
+    const retriever = new OpenSearchTraceRetriever({ client, index: 'spans-*', evaluationIndex: 'evals-*', queryLanguage: 'dsl' });
     expect(await created(retriever)).toBe(client);
     await retriever.findEvaluatedTraceIds(['t1']);
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ index: 'evals-*' }));
@@ -213,8 +215,9 @@ describe('client options', () => {
   });
 
   it('validates queryLanguage', () => {
-    expect(new OpenSearchTraceRetriever().queryLanguage).toBe('dsl');
-    expect(new OpenSearchTraceRetriever({ queryLanguage: 'ppl' }).queryLanguage).toBe('ppl');
+    // PPL is the default (ts#114); DSL stays available.
+    expect(new OpenSearchTraceRetriever().queryLanguage).toBe('ppl');
+    expect(new OpenSearchTraceRetriever({ queryLanguage: 'dsl' }).queryLanguage).toBe('dsl');
     expect(() => new OpenSearchTraceRetriever({ queryLanguage: 'sql' as never })).toThrow(/queryLanguage must be one of dsl, ppl/);
   });
 });

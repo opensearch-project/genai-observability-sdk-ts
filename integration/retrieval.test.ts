@@ -30,8 +30,9 @@ const AGENT = 'travel_planner';
 const CONVERSATION = unique('conv');
 
 let provider: BasicTracerProvider;
-const dsl = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL });
-const ppl = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage: 'ppl' });
+const dsl = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage: 'dsl' });
+// PPL is the default.
+const ppl = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL });
 
 const lookup = observe({ name: 'lookup_weather', op: Op.EXECUTE_TOOL }, (city: string) => `sunny in ${city}`);
 const chat = observe({ name: 'mock-model', op: Op.CHAT }, async (prompt: string) => {

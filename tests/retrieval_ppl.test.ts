@@ -440,3 +440,57 @@ describe('PPL row edge cases', () => {
     expect((await roots.retriever.listRootSpans()).map((r) => r.spanId)).toEqual(['r']);
   });
 });
+
+describe('the default query language', () => {
+  it('is PPL', async () => {
+    const request = vi.fn(async () => result([{ name: 'traceId' }], []));
+    const search = vi.fn();
+    const retriever = new OpenSearchTraceRetriever({ client: { transport: { request }, search } });
+    expect(retriever.queryLanguage).toBe('ppl');
+    await retriever.findEvaluatedTraceIds(['t1']);
+    expect(request).toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+  });
+});
+
+describe('a cluster without the SQL/PPL plugin', () => {
+  const failing = (status: number, body: unknown) =>
+    new OpenSearchTraceRetriever({
+      client: {
+        transport: {
+          request: async () => {
+            throw Object.assign(new Error('Response Error'), { meta: { statusCode: status, body } });
+          },
+        },
+      },
+    });
+
+  it.each([
+    [400, { error: 'no handler found for uri [/_plugins/_ppl] and method [POST]' }],
+    [405, 'no handler found for uri [/_plugins/_ppl] and method [POST]'],
+    [404, { message: 'Not Found' }],
+  ])('points to queryLanguage: dsl (%s)', async (status, body) => {
+    const error = await failing(status, body).listRootSpans().catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toMatch(/no PPL endpoint/);
+    expect(error.message).toContain("queryLanguage: 'dsl'");
+    expect((error.cause as { meta: { statusCode: number } }).meta.statusCode).toBe(status);
+  });
+
+  it('other errors are not mistaken for it', async () => {
+    for (const [status, body] of [
+      [400, { error: { reason: 'syntax error' } }],
+      [403, 'no handler found for uri'],
+      [500, 'boom'],
+    ] as const) {
+      await expect(failing(status, body).listRootSpans()).rejects.toMatchObject({ meta: { statusCode: status } });
+    }
+    // A missing index is still an empty answer.
+    const missing = failing(404, { error: { type: 'IndexNotFoundException', reason: 'no such index [x]' } });
+    expect((await missing.findEvaluatedTraceIds(['t1'])).size).toBe(0);
+    const noStatus = new OpenSearchTraceRetriever({
+      client: { transport: { request: async () => { throw new Error('socket hang up'); } } },
+    });
+    await expect(noStatus.listRootSpans()).rejects.toThrow('socket hang up');
+  });
+});

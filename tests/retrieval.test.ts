@@ -222,7 +222,7 @@ describe('mapSpanDoc', () => {
 
 describe('findEvaluatedTraceIds', () => {
   function withClient(search: (opts: Record<string, unknown>) => Promise<unknown>, evaluationIndex?: string) {
-    const retriever = new OpenSearchTraceRetriever({ evaluationIndex });
+    const retriever = new OpenSearchTraceRetriever({ evaluationIndex, queryLanguage: 'dsl' });
     // Swap the real client (an optional dependency) for a stub.
     (retriever as unknown as { _clientPromise: Promise<unknown> })._clientPromise = Promise.resolve({ search });
     return retriever;
@@ -300,7 +300,7 @@ const traceBuckets = (ids: string[], other = 0) => ({
 });
 
 function stub(...responses: unknown[]) {
-  const retriever = new OpenSearchTraceRetriever();
+  const retriever = new OpenSearchTraceRetriever({ queryLanguage: 'dsl' });
   const search = vi.fn();
   for (const r of responses) search.mockResolvedValueOnce(r);
   (retriever as unknown as { _clientPromise: Promise<unknown> })._clientPromise = Promise.resolve({ search });

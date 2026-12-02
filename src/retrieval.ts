@@ -283,7 +283,7 @@ export interface RetrieverSigV4Auth {
   credentials?: AwsCredentials | (() => Promise<AwsCredentials>);
 }
 
-/** `"dsl"`: the `_search` API. `"ppl"`: `POST /_plugins/_ppl`, for backends that only serve PPL. */
+/** `"ppl"` (default): `POST /_plugins/_ppl`. `"dsl"`: the `_search` API, for clusters without the SQL/PPL plugin. */
 export type QueryLanguage = 'dsl' | 'ppl';
 const QUERY_LANGUAGES: readonly QueryLanguage[] = ['dsl', 'ppl'];
 
@@ -325,9 +325,10 @@ export interface OpenSearchTraceRetrieverOptions {
    */
   client?: unknown;
   /**
-   * How the retriever reads: `"dsl"` (default) through `_search`, or `"ppl"` through
-   * `POST /_plugins/_ppl`, for backends that serve trace data through PPL only (such as
-   * OpenSearch domains on the optimized engine). Both return the same records.
+   * How the retriever reads: `"ppl"` (default) through `POST /_plugins/_ppl`, the query
+   * language of the Agent Traces and Evaluations pages, which every backend serves (also
+   * OpenSearch domains on the optimized engine); or `"dsl"` through `_search`, for a cluster
+   * without the SQL/PPL plugin. Both return the same records.
    */
   queryLanguage?: QueryLanguage;
 }
@@ -604,6 +605,19 @@ function isMissingIndexError(error: unknown): boolean {
   return /index_not_found|no such index|IndexNotFoundException/i.test(errorText(error));
 }
 
+/**
+ * The cluster has no PPL endpoint: OpenSearch answers `no handler found for uri
+ * [/_plugins/_ppl]` (400 or 405), a proxy or a service without the route answers 404.
+ */
+function isMissingPplError(error: unknown): boolean {
+  const status = statusOf(error);
+  if (status === undefined || ![400, 404, 405].includes(status)) return false;
+  const text = errorText(error);
+  if (/no handler found for uri/i.test(text)) return true;
+  // A 404 that is not about an index (a missing index is an empty answer).
+  return status === 404 && !isMissingIndexError(error);
+}
+
 /** PPL rejected a query that names a field the index does not map. */
 function isUnknownFieldError(error: unknown): boolean {
   return (
@@ -647,7 +661,7 @@ export class OpenSearchTraceRetriever {
     checkOptions(options);
     this._index = options.index ?? 'otel-v1-apm-span-*';
     this._evaluationIndex = options.evaluationIndex ?? 'otel-v1-genai-evaluation*';
-    this._queryLanguage = options.queryLanguage ?? 'dsl';
+    this._queryLanguage = options.queryLanguage ?? 'ppl';
 
     if (options.client !== undefined) {
       this._clientPromise = Promise.resolve(options.client);
@@ -706,14 +720,29 @@ export class OpenSearchTraceRetriever {
     return { client, search: client['search'] as SearchFn };
   }
 
-  /** Run a PPL query (`POST /_plugins/_ppl`). */
+  /**
+   * Run a PPL query (`POST /_plugins/_ppl`). A cluster without the SQL/PPL plugin has no such
+   * endpoint: that error is thrown with a hint to read with `queryLanguage: 'dsl'`.
+   */
   private async _ppl(query: string): Promise<PplResult> {
     const client = (await this._clientPromise) as { transport: { request: (p: Record<string, unknown>) => Promise<unknown> } };
-    const response = (await client.transport.request({
-      method: 'POST',
-      path: '/_plugins/_ppl',
-      body: { query },
-    })) as Record<string, unknown>;
+    let response: Record<string, unknown>;
+    try {
+      response = (await client.transport.request({
+        method: 'POST',
+        path: '/_plugins/_ppl',
+        body: { query },
+      })) as Record<string, unknown>;
+    } catch (error) {
+      if (isMissingPplError(error)) {
+        throw new Error(
+          `This OpenSearch has no PPL endpoint (POST /_plugins/_ppl): the SQL/PPL plugin is not installed or ` +
+            `not enabled. Install it, or read with new OpenSearchTraceRetriever({ queryLanguage: 'dsl', ... }).`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     return responseBody(response) as unknown as PplResult;
   }
 

@@ -185,3 +185,23 @@ describe('the case root', () => {
     expect(result.cases[0].spanId).toBe(agentSpanId);
   });
 });
+
+describe('agent identity on the case root', () => {
+  it("the agent's own name on its span wins over the declared one", async () => {
+    let name: unknown;
+    await evaluate({
+      name: 'own-name',
+      agentName: 'declared',
+      agentVersion: '9',
+      task: () =>
+        trace.getTracer('it').startActiveSpan('invoke_agent own', { attributes: { 'gen_ai.agent.name': 'own' } }, (span) => {
+          span.end();
+          name = (span as unknown as { attributes: Record<string, unknown> }).attributes;
+          return 'ok';
+        }),
+      data: [{ input: 'q' }],
+      scores: [],
+    });
+    expect(name).toMatchObject({ 'gen_ai.agent.name': 'own', 'gen_ai.agent.version': '9', 'test.suite.name': 'own-name' });
+  });
+});

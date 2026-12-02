@@ -7,9 +7,10 @@
  * SDK versions, and the option checks.
  */
 
+import { createServer, request as httpRequest } from 'node:http';
 import { Client } from '@opensearch-project/opensearch';
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
-import { trace } from '@opentelemetry/api';
+import { context, trace } from '@opentelemetry/api';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { enrich, observe, Op, OpenSearchTraceRetriever, register } from '../src/index.js';
 import { optionalModules, sigV4ServiceForHost } from '../src/retrieval.js';
@@ -17,6 +18,10 @@ import { OPENSEARCH_URL, OTLP_HTTP_URL, spansOf, unique, waitFor } from './helpe
 
 const SERVICE = unique('it-retrieval-options');
 const LEGACY_CONVERSATION = unique('legacy-conv');
+/** A second service, for a trace whose marked span starts before its parentless root. */
+const LATE_SERVICE = unique('it-late-root');
+let lateProvider: BasicTracerProvider;
+let lateRootSpanId = '';
 let provider: BasicTracerProvider;
 
 beforeAll(async () => {
@@ -48,10 +53,55 @@ beforeAll(async () => {
   await odd();
   await provider.forceFlush();
   await waitFor(() => spansOf(SERVICE), (s) => s.length >= 2, { what: 'the agent spans' });
+
+  // A parentless agent root that starts after a marked span of its trace, at a whole second,
+  // with message attributes that are not message JSON.
+  lateProvider = (await register({
+    endpoint: OTLP_HTTP_URL,
+    serviceName: LATE_SERVICE,
+    autoInstrument: false,
+    setGlobal: false,
+  })) as unknown as BasicTracerProvider;
+  const tracer = lateProvider.getTracer('it-late');
+  const second = Math.floor(Date.now() / 1000) * 1000;
+  const root = tracer.startSpan('invoke_agent late', {
+    startTime: new Date(second + 1000),
+    attributes: { 'gen_ai.operation.name': 'invoke_agent', 'gen_ai.input.messages': '', 'gen_ai.output.messages': 'not json' },
+  });
+  lateRootSpanId = root.spanContext().spanId;
+  const marked = tracer.startSpan(
+    'planner',
+    { startTime: new Date(second), attributes: { 'derived.gen_ai.is_root': true } },
+    trace.setSpan(context.active(), root),
+  );
+  marked.end(new Date(second + 500));
+  root.end(new Date(second + 2000));
+  await lateProvider.forceFlush();
+  await waitFor(() => spansOf(LATE_SERVICE), (s) => s.length >= 2, { what: 'the late root spans' });
 }, 120_000);
 
 afterAll(async () => {
   await provider?.shutdown();
+  await lateProvider?.shutdown();
+});
+
+describe.each(['dsl', 'ppl'] as const)('root picking and edge inputs (%s)', (queryLanguage) => {
+  const retriever = () => new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
+
+  it('lists a trace by its parentless agent root, also when a marked span started earlier', async () => {
+    const [root] = await retriever().listRootSpans({ services: [LATE_SERVICE] });
+    expect(root.spanId).toBe(lateRootSpanId);
+    // A whole-second start time has no fraction.
+    expect(root.startTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    // Message attributes that are empty or not JSON give no messages.
+    expect(root.inputMessages).toEqual([]);
+    expect(root.outputMessages).toEqual([]);
+  });
+
+  it('answers empty requests without a query', async () => {
+    expect(await retriever().listRootSpans({ services: [LATE_SERVICE], maxResults: 0 })).toEqual([]);
+    expect((await retriever().findEvaluatedTraceIds([])).size).toBe(0);
+  });
 });
 
 describe.each(['dsl', 'ppl'] as const)('span events and older attributes (%s)', (queryLanguage) => {
@@ -180,5 +230,36 @@ describe('other indices', () => {
   it('infers the SigV4 service from the host', () => {
     expect(sigV4ServiceForHost('https://abc.us-east-1.aoss.amazonaws.com')).toBe('aoss');
     expect(sigV4ServiceForHost('search-d.us-east-1.es.amazonaws.com')).toBe('es');
+  });
+});
+
+describe('a cluster without the SQL/PPL plugin', () => {
+  it('the PPL default fails with a hint to use DSL, which still works there', async () => {
+    // A proxy that sends PPL requests to a path OpenSearch has no handler for, as on a cluster
+    // without the plugin, so the real OpenSearch answers with its real error.
+    const target = new URL(OPENSEARCH_URL);
+    const proxy = createServer((req, res) => {
+      const path = (req.url ?? '/').replace('/_plugins/_ppl', '/_plugins/_ppl_not_installed');
+      const upstream = httpRequest(
+        { host: target.hostname, port: target.port, method: req.method, path, headers: { ...req.headers, host: target.host } },
+        (r) => {
+          res.writeHead(r.statusCode ?? 502, r.headers);
+          r.pipe(res);
+        },
+      );
+      req.pipe(upstream);
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const host = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+    try {
+      const error = await new OpenSearchTraceRetriever({ host, maxRetries: 0 }).listRootSpans().catch((e: Error) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain("queryLanguage: 'dsl'");
+      expect(((error as Error).cause as { meta: { statusCode: number } }).meta.statusCode).toBe(400);
+      const dsl = new OpenSearchTraceRetriever({ host, queryLanguage: 'dsl' });
+      expect(await dsl.listRootSpans({ services: [SERVICE] })).toHaveLength(2);
+    } finally {
+      await new Promise((resolve) => proxy.close(resolve));
+    }
   });
 });
