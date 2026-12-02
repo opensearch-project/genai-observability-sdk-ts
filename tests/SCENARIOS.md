@@ -75,7 +75,7 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 |---|---|
 | UT-AUTO-001 | an instrumentor whose library is installed is activated |
 | UT-AUTO-002 | an instrumentor whose library is not installed is skipped quietly |
-| UT-AUTO-003 | a library at an unsupported version warns, naming the library and version |
+| UT-AUTO-003 | an instrumentor that is installed but cannot be used warns, naming the library and the supported versions |
 | UT-AUTO-004 | an instrumentation that is already active is not enabled again |
 | UT-AUTO-005 | with no instrumentor installed one warning is logged |
 | UT-AUTO-006 | an instrumentor that fails is skipped |
@@ -85,7 +85,7 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 | ID | Scenario |
 |---|---|
 | UT-BEN-012 | an empty run id is rejected |
-| UT-BEN-013 | a trace id and a span id are given together |
+| UT-BEN-013 | a span id needs a trace id; a trace id alone gives a trace-level result |
 | UT-BEN-014 | log after close throws |
 | UT-BEN-015 | close is idempotent |
 | UT-BEN-016 | an error type sends every score as an error result |
@@ -165,7 +165,7 @@ Public-API unit behaviors the Python SDK tested without an id. Same rules as abo
 | UT-RET-038 | a conversation is found by the attribute older SDK versions wrote |
 | UT-RET-039 | PPL values are quoted so ids and names cannot change the query |
 | UT-RET-040 | an unknown auth value or SigV4 service is rejected |
-| UT-RET-041 | an index without span ids or start times has no spans |
+| UT-RET-041 | an index without start times has no spans |
 
 ### UT-SCO
 
@@ -253,7 +253,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-BEN-035 | log sends one result per score, with the suite, run and case identity |
 | UT-BEN-036 | evaluation results use the SDK instrumentation scope, without scope attributes |
 | UT-BEN-037 | close returns a summary with the average, min, max and count of each score |
-| UT-BEN-038 | closing twice throws |
+| UT-BEN-038 | a second close returns the same summary without printing it again |
 | UT-BEN-039 | the case id is the given one, else a 16-character hash of the input |
 | UT-BEN-040 | offline runs emit only evaluation result events |
 | UT-BEN-041 | score metadata wins over case metadata, which wins over run metadata |
@@ -361,7 +361,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 |---|---|
 | UT-REG-018 | register returns a tracer provider that exports through the span exporter given |
 | UT-REG-019 | a custom span or log exporter is used as given, with no endpoint, protocol or SigV4 derivation |
-| UT-REG-020 | the service name is the option, else the project name |
+| UT-REG-020 | the service name is the option, else the project name, else OTEL_SERVICE_NAME |
 | UT-REG-021 | spans are batched by default and exported at once with batching off |
 | UT-REG-022 | the default endpoint is localhost:4318 over HTTP and localhost:4317 over gRPC |
 | UT-REG-023 | the base URL in code beats every OTel endpoint env var; a per-signal env var beats the general one |

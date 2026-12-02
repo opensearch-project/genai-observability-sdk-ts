@@ -32,11 +32,17 @@ function idsInTests(file) {
   return [...titles].flatMap((m) => m[2].match(ID) ?? []);
 }
 
-/** Ids this SDK does not implement, with the reason (scripts/scenario-exemptions.json). */
+/** This SDK in scripts/scenario-exemptions.json. */
+const LANGUAGE = 'ts';
+
+/**
+ * Ids this SDK does not implement: those whose `languages` (in scripts/scenario-exemptions.json,
+ * shared with the Python SDK) do not name this SDK.
+ */
 const exempt = new Map(
-  Object.entries(JSON.parse(readFileSync(join(root, 'scripts/scenario-exemptions.json'), 'utf8'))).filter(
-    ([id]) => !id.startsWith('_'),
-  ),
+  Object.entries(JSON.parse(readFileSync(join(root, 'scripts/scenario-exemptions.json'), 'utf8')))
+    .filter(([id, entry]) => !id.startsWith('_') && !entry.languages.includes(LANGUAGE))
+    .map(([id, entry]) => [id, entry.reason]),
 );
 
 let failed = false;

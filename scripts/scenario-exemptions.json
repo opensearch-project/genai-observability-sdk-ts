@@ -1,9 +1,19 @@
 {
-  "_comment": "Shared scenario ids this SDK does not implement, with the reason. scripts/check-scenarios.mjs accepts them without a test and fails if one gets a test (then remove it here).",
-  "UT-AUTO-005": "No instrumentor discovery in TypeScript: a library that is not installed is skipped quietly (UT-AUTO-002), nothing to warn about.",
-  "UT-BEN-015": "Behavior differs: a second Benchmark.close() throws in TypeScript (UT-BEN-038). Pending a decision on which SDK changes.",
-  "UT-REG-006": "Behavior differs: the protocol option wins over the URL scheme in TypeScript; no rejection. Pending a decision.",
-  "UT-REG-014": "Behavior differs: TypeScript checks only a missing SigV4 region (it fails at construction). Pending a decision.",
-  "UT-SCO-007": "Behavior differs: TypeScript score() does not default the level to session from a conversation id. Pending a decision.",
-  "IT-TRN-002": "Not supported: TypeScript register() does not read OTEL_SERVICE_NAME (the service name is serviceName, else projectName, else unknown_service). Pending a decision on a src change."
+  "_comment": "Scenario ids that only some SDKs implement. languages: the SDKs that implement the scenario (ts, py); reason: why the others do not. Shared by both repos: check-scenarios accepts a listed id without a test in an SDK not named in languages, and fails if that SDK gets a test for it.",
+  "UT-AUTO-005": {
+    "languages": ["py"],
+    "reason": "The TypeScript SDK has no instrumentor discovery: a library that is not installed is skipped quietly (UT-AUTO-002), so there is nothing to warn about."
+  },
+  "UT-EVL-012": {
+    "languages": ["ts"],
+    "reason": "TypeScript types only: the declared return type of evaluate() says when the run may be asynchronous."
+  },
+  "UT-EXP-015": {
+    "languages": ["ts"],
+    "reason": "JavaScript module interop only: the signing library (aws4) is loaded as an ES module or a CommonJS default export."
+  },
+  "UT-RET-063": {
+    "languages": ["ts"],
+    "reason": "An implementation detail of the TypeScript PPL reader: field checks are cached, and an unmapped field is checked again after a minute."
+  }
 }

@@ -69,8 +69,8 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 
 | ID | Scenario |
 |---|---|
-| IT-AUTO-002 | a second register() does not enable an instrumentation that is already active |
-| IT-AUTO-003 | discovery activates a working instrumentor and skips a missing library, an unsupported version, a failing load, constructor or instrument call, and one that does not activate |
+| IT-AUTO-002 | a second setup does not enable an instrumentation that is already active |
+| IT-AUTO-003 | auto-instrumentation skips a missing library, and warns for one that fails to load |
 | IT-AUTO-004 | auto-instrumentation with nothing to instrument still traces |
 
 ### IT-CFG
@@ -79,14 +79,14 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 |---|---|
 | IT-CFG-001 | register rejects a base URL with a signal path, a lone signal URL, invalid SigV4 options, an unknown compression or protocol, a protocol that contradicts the URL scheme, and SigV4 over gRPC |
 | IT-CFG-002 | an OTLP base URL environment variable that ends in a signal path is rejected |
-| IT-CFG-003 | SigV4 export without a region or without credentials fails at setup |
+| IT-CFG-003 | SigV4 export without a region fails at setup; without credentials it fails before anything is sent, with a clear error |
 | IT-CFG-004 | a custom span exporter without a logs destination warns |
 | IT-CFG-005 | a LoggerProvider the application set globally is kept |
 | IT-CFG-006 | the retriever rejects an unknown query language, a timeout of 0, negative retries and client options it sets itself |
 | IT-CFG-007 | client options, timeout, retries, basic auth and TLS verification reach the client the retriever builds, and reads work |
 | IT-CFG-008 | a missing optional OpenSearch client package is explained |
 | IT-CFG-009 | an invalid scorer declaration (direction, evaluator type, non-numeric threshold) is rejected |
-| IT-CFG-010 | Benchmark rejects an empty run id, a trace id without a span id, an unknown status, an empty case id, and use after close |
+| IT-CFG-010 | Benchmark rejects an empty run id, a span id without a trace id, an unknown status, an empty case id, and use after close |
 
 ### IT-EDGE
 
@@ -189,7 +189,7 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | IT-CFG-011 | a Benchmark log rejects invalid scores and evaluator defaults before anything is sent |
-| IT-CFG-012 | an online score with a span id but no trace id is rejected |
+| IT-CFG-012 | an online score with a span id but no trace id is stored without trace context, with a warning |
 | IT-CFG-013 | a run name that is not a string is rejected before the run starts |
 | IT-CFG-014 | the SigV4 exporter takes its region from the option, else AWS_DEFAULT_REGION, else AWS_REGION, and fails without one |
 
