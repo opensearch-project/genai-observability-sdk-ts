@@ -384,22 +384,23 @@ describe('getTraces', () => {
   });
 });
 
+const AGENT_OPS = { terms: { 'attributes.gen_ai.operation.name': ['invoke_agent', 'invoke_workflow', 'create_agent'] } };
 const AGENT_ROOT_QUERY = {
   bool: {
     should: [
-      { term: { 'attributes.derived.gen_ai.is_root': true } },
+      { bool: { filter: [{ term: { parentSpanId: '' } }, AGENT_OPS] } },
       {
         bool: {
-          filter: [
-            { term: { parentSpanId: '' } },
-            { terms: { 'attributes.gen_ai.operation.name': ['invoke_agent', 'create_agent'] } },
-          ],
+          filter: [{ term: { 'attributes.derived.gen_ai.is_root': true } }],
+          should: [AGENT_OPS, { bool: { must_not: [{ exists: { field: 'attributes.gen_ai.operation.name' } }] } }],
+          minimum_should_match: 1,
         },
       },
     ],
     minimum_should_match: 1,
   },
 };
+const NOT_A_TEST_RUN = [{ exists: { field: 'attributes.test.suite.run.id' } }];
 
 describe('listRootSpans', () => {
   beforeEach(() => resetRootHint());
@@ -423,6 +424,8 @@ describe('listRootSpans', () => {
       { range: { startTime: { gte: since.toISOString() } } },
       { terms: { serviceName: ['observability-assistant'] } },
     ]);
+    // Offline runs are left out by default, on the server.
+    expect(traces.query.bool.must_not).toEqual(NOT_A_TEST_RUN);
 
     const rootsBody = search.mock.calls[1][0].body;
     expect(rootsBody.size).toBe(2);
@@ -435,14 +438,16 @@ describe('listRootSpans', () => {
       { terms: { serviceName: ['observability-assistant'] } },
     ]);
     expect(rootsBody.query.bool.should).toEqual([{ constant_score: { filter: { term: { parentSpanId: '' } } } }]);
+    expect(rootsBody.query.bool.must_not).toEqual(NOT_A_TEST_RUN);
   });
 
-  it('a parentless root counts only for agent operations, not a judge\'s chat span', async () => {
+  it('lists agent operations only, not a judge\'s chat span, also when it is marked', async () => {
     const { retriever, search } = stub(hits([]));
     await retriever.listRootSpans();
     const filter = search.mock.calls[0][0].body.query.bool.filter[0];
-    expect(JSON.stringify(filter)).not.toContain('exists');
+    // Parentless: agent operations. Marked: agent operations, or spans with no operation.
     expect(filter).toEqual(AGENT_ROOT_QUERY);
+    expect(JSON.stringify(filter)).not.toContain('chat');
   });
 
   it('returns the marked agent span behind an HTTP root, with agent and messages', async () => {
@@ -469,6 +474,28 @@ describe('listRootSpans', () => {
     } finally {
       info.mockRestore();
     }
+  });
+
+  it('filters on the agent name and keeps test runs when asked, on the server', async () => {
+    const { retriever, search } = stub(hits([{ traceId: 't1' }]), hits([spanDoc({ traceId: 't1' })]));
+    await retriever.listRootSpans({ agentName: 'travel', excludeTestRuns: false });
+    const [traces, roots] = search.mock.calls.map((c) => c[0].body);
+    for (const body of [traces, roots]) {
+      expect(body.query.bool.filter).toContainEqual({ terms: { 'attributes.gen_ai.agent.name': ['travel'] } });
+      expect(body.query.bool.must_not).toBeUndefined();
+    }
+    const many = stub(hits([]));
+    vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+    await many.retriever.listRootSpans({ agentName: ['a', 'b'], services: [] });
+    const filter = many.search.mock.calls[0][0].body.query.bool.filter;
+    expect(filter).toEqual([AGENT_ROOT_QUERY, { terms: { 'attributes.gen_ai.agent.name': ['a', 'b'] } }]);
+  });
+
+  it('caps maxResults at 10000 and ignores hits without a trace id', async () => {
+    const { retriever, search } = stub(hits([{ traceId: 't1' }, {}]), hits([spanDoc({ traceId: 't1' }), {}]));
+    const roots = await retriever.listRootSpans({ maxResults: 50000 });
+    expect(roots).toHaveLength(1);
+    expect(search.mock.calls[0][0].body.size).toBe(10000);
   });
 
   it('returns nothing, without a query, for maxResults <= 0', async () => {
@@ -509,5 +536,34 @@ describe('findEvaluatedTraceIds filters', () => {
     const both = search.mock.calls[1][0].body.query.bool.filter;
     expect(both).toContainEqual({ term: { 'attributes.opensearch.gen_ai.evaluation.evaluator.name': 'j' } });
     expect(both).toContainEqual({ term: { 'attributes.gen_ai.evaluation.name': 'q' } });
+  });
+});
+
+describe('response and document edge cases', () => {
+  it('reads a response without a body wrapper and hits without _source', async () => {
+    const { retriever } = stub(
+      { hits: { hits: [{ traceId: 't1' }] } },
+      { hits: { hits: [spanDoc({ traceId: 't1', spanId: 'bare' })] } },
+    );
+    const [root] = await retriever.listRootSpans();
+    expect(root.spanId).toBe('bare');
+    const empty = stub({ body: { hits: {} } });
+    vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+    expect(await empty.retriever.listRootSpans()).toEqual([]);
+  });
+
+  it('reads a total without a value as 0', async () => {
+    const { retriever } = stub(traceBuckets(['t1']), { body: { hits: { total: {}, hits: [{ _source: spanDoc() }] } } });
+    expect((await retriever.getTraces('c', 1)).truncated).toBe(false);
+  });
+
+  it('parses messages from empty strings, parts without content and odd events', () => {
+    expect(parseMessages('')).toEqual([]);
+    expect(parseMessages([{ role: 'user', parts: [{ type: 'text' }] }])).toEqual([{ role: 'user', content: '' }]);
+    const doc = {
+      events: [null, 'x', { name: 'no attributes' }, { attributes: { 'gen_ai.output.messages': [{ role: 'assistant', content: 'ok' }] } }],
+      attributes: {},
+    };
+    expect(extractMessagesFromDoc(doc).outputMessages).toEqual([{ role: 'assistant', content: 'ok' }]);
   });
 });

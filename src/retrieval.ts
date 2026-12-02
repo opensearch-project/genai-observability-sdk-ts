@@ -2,26 +2,34 @@
 // Copyright OpenSearch Contributors
 
 import { AGENT_ROOT_ATTRIBUTE } from './enrich.js';
+import { resolveRegion } from './exporters.js';
 import { EVALUATION_RESULT_EVENT } from './score.js';
 
 /**
- * `listRootSpans()` lists a trace by its agent root: a span marked `derived.gen_ai.is_root` (by
- * Data Prepper, an SDK or the user), for example the agent span below an HTTP server span, or a
- * trace root (no parent) that is an agent operation. A judge's own parentless chat span is not an
- * agent root.
+ * `listRootSpans()` lists a trace by its agent root: a parentless span of an agent operation
+ * (`invoke_agent`, `invoke_workflow`, `create_agent`), or a span marked `derived.gen_ai.is_root`
+ * (by Data Prepper, an SDK or the user) that is an agent operation or has no operation, for
+ * example the agent span below an HTTP server span. A judge's own `chat` span is never an agent
+ * root, also when Data Prepper marks it.
  */
 const AI_ROOT_FIELD = `attributes.${AGENT_ROOT_ATTRIBUTE}`;
 const OPERATION_FIELD = 'attributes.gen_ai.operation.name';
-const AGENT_OPERATIONS = ['invoke_agent', 'create_agent'];
+const AGENT_NAME_FIELD = 'attributes.gen_ai.agent.name';
+/** `test.suite.run.id`, stamped on the agent root spans of `evaluate()` and `Benchmark.case()`. */
+const TEST_RUN_FIELD = 'attributes.test.suite.run.id';
+const AGENT_OPERATIONS = ['invoke_agent', 'invoke_workflow', 'create_agent'];
 const CONVERSATION_FIELD = 'attributes.gen_ai.conversation.id';
+/** Conversation id attribute names written by older SDK versions. */
+const LEGACY_CONVERSATION_FIELDS = ['attributes.conversation_id', 'attributes.gen_ai.conversation_id'];
 const EVALUATOR_NAME_FIELD = 'attributes.opensearch.gen_ai.evaluation.evaluator.name';
 const EVALUATION_NAME_FIELD = 'attributes.gen_ai.evaluation.name';
 const TRACE_ID_FIELD = 'traceId';
 
 /** Logged once per process when `listRootSpans()` finds nothing. */
 export const ROOT_RULE_HINT =
-  'listRootSpans() found no agent roots. A root is a span marked derived.gen_ai.is_root, ' +
-  'or a span without a parent whose gen_ai.operation.name is invoke_agent or create_agent. ' +
+  'listRootSpans() found no agent roots. A root is a span without a parent whose ' +
+  'gen_ai.operation.name is invoke_agent, invoke_workflow or create_agent, or a span marked ' +
+  'derived.gen_ai.is_root that is not an LLM or tool call. ' +
   "Call markAgentRoot() in the agent's span, or trace the agent with observe({ op: Op.INVOKE_AGENT }).";
 let rootHintLogged = false;
 
@@ -36,18 +44,30 @@ export function resetRootHint(): void {
   rootHintLogged = false;
 }
 
-/** A marked span, or a parentless span of an agent operation. */
+/**
+ * A parentless span of an agent operation, or a marked span that is an agent operation or has
+ * no operation (not a marked `chat`, tool or other model call).
+ */
 function agentRootQuery(): Record<string, unknown> {
   return {
     bool: {
       should: [
-        { term: { [AI_ROOT_FIELD]: true } },
         {
           bool: {
             filter: [
               { term: { parentSpanId: '' } },
               { terms: { [OPERATION_FIELD]: AGENT_OPERATIONS } },
             ],
+          },
+        },
+        {
+          bool: {
+            filter: [{ term: { [AI_ROOT_FIELD]: true } }],
+            should: [
+              { terms: { [OPERATION_FIELD]: AGENT_OPERATIONS } },
+              { bool: { must_not: [{ exists: { field: OPERATION_FIELD } }] } },
+            ],
+            minimum_should_match: 1,
           },
         },
       ],
@@ -231,7 +251,44 @@ export function mapSpanDoc(doc: Record<string, unknown>): SpanRecord {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Options and client
+// ---------------------------------------------------------------------------
+
+/** AWS credentials for SigV4 signing (the shape `@aws-sdk/credential-providers` returns). */
+export interface AwsCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  /** When the credentials expire; the signer fetches new ones before then. */
+  expiration?: Date;
+}
+
+/** SigV4 signing of the retriever's requests, for Amazon OpenSearch Service and Serverless. */
+export interface RetrieverSigV4Auth {
+  type: 'awsSigV4';
+  /** AWS region. Default: AWS_DEFAULT_REGION, else AWS_REGION. */
+  region?: string;
+  /**
+   * Service to sign for: `aoss` for OpenSearch Serverless, `es` for OpenSearch Service.
+   * Default: `aoss` when the host ends in `.aoss.amazonaws.com`, else `es`.
+   */
+  service?: 'es' | 'aoss';
+  /**
+   * Credentials, or a function returning them (called again when they expire). Default: the
+   * AWS SDK's default chain, `fromNodeProviderChain()` from `@aws-sdk/credential-providers`
+   * (environment, shared config and SSO, web identity, ECS and EC2 roles).
+   */
+  credentials?: AwsCredentials | (() => Promise<AwsCredentials>);
+}
+
+/** `"dsl"`: the `_search` API. `"ppl"`: `POST /_plugins/_ppl`, for backends that only serve PPL. */
+export type QueryLanguage = 'dsl' | 'ppl';
+const QUERY_LANGUAGES: readonly QueryLanguage[] = ['dsl', 'ppl'];
+
 export interface OpenSearchTraceRetrieverOptions {
+  /** OpenSearch URL. Default `https://localhost:9200`. */
   host?: string;
   /** Index pattern for span data. Default `otel-v1-apm-span-*`. */
   index?: string;
@@ -240,58 +297,406 @@ export interface OpenSearchTraceRetrieverOptions {
    * routed by Data Prepper). Default `otel-v1-genai-evaluation*`.
    */
   evaluationIndex?: string;
-  auth?: { username: string; password: string } | 'awsSigV4';
+  /**
+   * Basic auth (`{ username, password }`), or SigV4: `'awsSigV4'` with the defaults of
+   * `RetrieverSigV4Auth`, or a `RetrieverSigV4Auth` to set the region, service or credentials.
+   */
+  auth?: { username: string; password: string } | 'awsSigV4' | RetrieverSigV4Auth;
+  /** Verify the server's TLS certificate. Default true. */
   verifyCerts?: boolean;
+  /**
+   * Milliseconds to wait for each request (the client's `requestTimeout`). Must be greater
+   * than 0. Default: the client's, 30000. Raise it for a backend that can be slow to answer,
+   * such as an OpenSearch Serverless collection that is scaling up.
+   */
+  requestTimeout?: number;
+  /** Retries per request on a connection error or timeout. 0 or more. Default: the client's, 3. */
+  maxRetries?: number;
+  /**
+   * Other options of the `@opensearch-project/opensearch` `Client`, for example
+   * `{ compression: 'gzip' }`. `node`, `nodes`, `ssl`, `auth`, `requestTimeout`, `maxRetries`,
+   * `Connection` and `Transport` are set from the options above and cannot be given here.
+   */
+  clientOptions?: Record<string, unknown>;
+  /**
+   * An `@opensearch-project/opensearch` `Client` to use as is, for full control. When given,
+   * `host`, `auth`, `verifyCerts`, `requestTimeout`, `maxRetries` and `clientOptions` cannot be
+   * set: configure them on the client.
+   */
+  client?: unknown;
+  /**
+   * How the retriever reads: `"dsl"` (default) through `_search`, or `"ppl"` through
+   * `POST /_plugins/_ppl`, for backends that serve trace data through PPL only (such as
+   * OpenSearch domains on the optimized engine). Both return the same records.
+   */
+  queryLanguage?: QueryLanguage;
 }
+
+/** Client options the retriever sets itself (see `clientOptions`). */
+export const RESERVED_CLIENT_OPTIONS: readonly string[] = [
+  'node',
+  'nodes',
+  'ssl',
+  'auth',
+  'requestTimeout',
+  'maxRetries',
+  'Connection',
+  'Transport',
+];
+
+/** Options that configure the client the retriever builds: not allowed with `client`. */
+const CONNECTION_OPTIONS = ['host', 'auth', 'verifyCerts', 'requestTimeout', 'maxRetries', 'clientOptions'] as const;
+
+const DEFAULT_HOST = 'https://localhost:9200';
+
+/** The SigV4 service of a host: `aoss` for OpenSearch Serverless, else `es`. */
+export function sigV4ServiceForHost(host: string): 'es' | 'aoss' {
+  let hostname: string;
+  try {
+    hostname = new URL(host).hostname;
+  } catch {
+    hostname = host;
+  }
+  return /\.aoss\.amazonaws\.com\.?$/i.test(hostname) ? 'aoss' : 'es';
+}
+
+function sigV4Of(auth: OpenSearchTraceRetrieverOptions['auth']): RetrieverSigV4Auth | undefined {
+  if (auth === 'awsSigV4') return { type: 'awsSigV4' };
+  if (auth && typeof auth === 'object' && 'type' in auth && auth.type === 'awsSigV4') return auth;
+  return undefined;
+}
+
+/** Throw for options that cannot be used, before anything is created. */
+function checkOptions(options: OpenSearchTraceRetrieverOptions): void {
+  const language = options.queryLanguage;
+  if (language !== undefined && !QUERY_LANGUAGES.includes(language)) {
+    throw new Error(`queryLanguage must be one of ${QUERY_LANGUAGES.join(', ')}; got ${JSON.stringify(language)}`);
+  }
+  if (options.client !== undefined) {
+    const conflicts = CONNECTION_OPTIONS.filter((key) => options[key] !== undefined);
+    if (conflicts.length > 0) {
+      throw new Error(
+        `OpenSearchTraceRetriever({ client }) uses the client as is; set ${conflicts.join(', ')} on the client instead`,
+      );
+    }
+    if (options.client === null || typeof options.client !== 'object') {
+      throw new Error('client must be an @opensearch-project/opensearch Client');
+    }
+    return;
+  }
+  const { requestTimeout, maxRetries, clientOptions, auth } = options;
+  if (requestTimeout !== undefined && !(typeof requestTimeout === 'number' && requestTimeout > 0 && requestTimeout !== Infinity)) {
+    throw new Error(`requestTimeout must be a number of milliseconds greater than 0; got ${String(requestTimeout)}`);
+  }
+  if (maxRetries !== undefined && !(Number.isInteger(maxRetries) && maxRetries >= 0)) {
+    throw new Error(`maxRetries must be an integer, 0 or more; got ${String(maxRetries)}`);
+  }
+  if (clientOptions !== undefined) {
+    if (clientOptions === null || typeof clientOptions !== 'object' || Array.isArray(clientOptions)) {
+      throw new Error('clientOptions must be an object');
+    }
+    const reserved = Object.keys(clientOptions).filter((key) => RESERVED_CLIENT_OPTIONS.includes(key));
+    if (reserved.length > 0) {
+      throw new Error(
+        `clientOptions cannot set ${reserved.join(', ')}; use the OpenSearchTraceRetriever option of the same purpose instead`,
+      );
+    }
+  }
+  if (auth !== undefined && typeof auth === 'object' && auth !== null && 'type' in auth) {
+    if (auth.type !== 'awsSigV4') {
+      throw new Error(`auth.type must be "awsSigV4"; got ${JSON.stringify(auth.type)}`);
+    }
+    if (auth.service !== undefined && auth.service !== 'es' && auth.service !== 'aoss') {
+      throw new Error(`auth.service must be "es" or "aoss"; got ${JSON.stringify(auth.service)}`);
+    }
+  } else if (auth !== undefined && auth !== 'awsSigV4' && !(typeof auth === 'object' && auth !== null && 'username' in auth)) {
+    throw new Error('auth must be { username, password }, "awsSigV4" or { type: "awsSigV4", ... }');
+  }
+}
+
+type ClientConstructor = new (opts: Record<string, unknown>) => unknown;
+type SignerFactory = (opts: {
+  region: string;
+  service: 'es' | 'aoss';
+  getCredentials: () => Promise<AwsCredentials>;
+}) => Record<string, unknown>;
+
+/**
+ * @internal The optional dependencies, imported on first use. Replaced in tests to simulate a
+ * missing package or another module shape.
+ */
+export const optionalModules = {
+  opensearch: (): Promise<unknown> => import('@opensearch-project/opensearch'),
+  opensearchAws: (): Promise<unknown> => import('@opensearch-project/opensearch/aws'),
+  credentialProviders: (): Promise<unknown> => import('@aws-sdk/credential-providers'),
+};
+
+async function loadClientClass(): Promise<ClientConstructor> {
+  try {
+    const mod = (await optionalModules.opensearch()) as Record<string, unknown>;
+    return mod['Client'] as ClientConstructor;
+  } catch {
+    throw new Error(
+      "Package '@opensearch-project/opensearch' is required for OpenSearchTraceRetriever. " +
+        'Install it with: npm install @opensearch-project/opensearch',
+    );
+  }
+}
+
+async function loadSigner(): Promise<SignerFactory> {
+  const mod = (await optionalModules.opensearchAws()) as Record<string, unknown>;
+  const signer = mod['AwsSigv4Signer'] ?? (mod['default'] as Record<string, unknown> | undefined)?.['AwsSigv4Signer'];
+  return signer as SignerFactory;
+}
+
+/** The credentials function of a SigV4 config: the given ones, else the AWS SDK's default chain. */
+async function credentialsFunction(sigV4: RetrieverSigV4Auth): Promise<() => Promise<AwsCredentials>> {
+  const given = sigV4.credentials;
+  if (typeof given === 'function') return given;
+  if (given) return () => Promise.resolve(given);
+  let mod: Record<string, unknown>;
+  try {
+    mod = (await optionalModules.credentialProviders()) as Record<string, unknown>;
+  } catch {
+    throw new Error(
+      "Package '@aws-sdk/credential-providers' is required for SigV4 auth in OpenSearchTraceRetriever " +
+        "(or pass auth.credentials). Install it with: npm install @aws-sdk/credential-providers",
+    );
+  }
+  const fromNodeProviderChain = mod['fromNodeProviderChain'] as () => () => Promise<AwsCredentials>;
+  return fromNodeProviderChain();
+}
+
+// ---------------------------------------------------------------------------
+// PPL
+// ---------------------------------------------------------------------------
+
+/** A PPL field name, back-quoted. */
+const fld = (field: string) => `\`${field}\``;
+
+/** A PPL string literal. */
+export function pplQuote(value: string): string {
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+const pplIn = (field: string, values: string[]) => `${fld(field)} in (${values.map(pplQuote).join(', ')})`;
+
+/** A PPL timestamp literal (UTC, no zone) for a Date. */
+function pplTimestamp(date: Date): string {
+  return pplQuote(date.toISOString().replace('T', ' ').replace('Z', ''));
+}
+
+/** Upper bound of the rows one PPL query returns (`head`). */
+const PPL_MAX_ROWS = 10000;
+
+/** Attribute maps of a span document: their keys are attribute names, kept flat as in `_source`. */
+const ATTRIBUTE_MAPS = ['attributes', 'resource.attributes', 'instrumentationScope.attributes'];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
+}
+
+/** Nested objects as flat dotted keys (`{ gen_ai: { agent: { name } } }` to `gen_ai.agent.name`). */
+function flattenInto(target: Record<string, unknown>, value: Record<string, unknown>, prefix = ''): void {
+  for (const [key, v] of Object.entries(value)) {
+    if (v === null || v === undefined) continue;
+    if (isPlainObject(v)) flattenInto(target, v, `${prefix}${key}.`);
+    else target[`${prefix}${key}`] = v;
+  }
+}
+
+function objectAt(doc: Record<string, unknown>, path: string[]): Record<string, unknown> {
+  let current = doc;
+  for (const part of path) {
+    const next = current[part];
+    if (isPlainObject(next)) {
+      current = next;
+    } else {
+      const created: Record<string, unknown> = {};
+      current[part] = created;
+      current = created;
+    }
+  }
+  return current;
+}
+
+/** A PPL timestamp (`2026-10-30 23:27:07.09215`, UTC) as the ISO form of `_source`. */
+export function pplTimeToIso(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/.exec(value);
+  if (!m) return value;
+  // PPL trims trailing zeros (`.87`); `_source` has 3, 6 or 9 digits (`.870`), as Data Prepper writes them.
+  const fraction = m[3] ? `.${m[3].padEnd(Math.ceil(m[3].length / 3) * 3, '0')}` : '';
+  return `${m[1]}T${m[2]}${fraction}Z`;
+}
+
+/** Span event attributes as flat keys, like `_source`. */
+function normalizeEvents(events: unknown): unknown {
+  if (!Array.isArray(events)) return events;
+  return events.map((event) => {
+    if (!isPlainObject(event) || !isPlainObject(event['attributes'])) return event;
+    const attributes: Record<string, unknown> = {};
+    flattenInto(attributes, event['attributes']);
+    return { ...event, attributes };
+  });
+}
+
+/** Set one PPL column on a document (see `pplRowToDoc`). */
+function setColumn(doc: Record<string, unknown>, path: string, value: unknown): void {
+  if (value === null || value === undefined) return;
+  const map = ATTRIBUTE_MAPS.find((m) => path === m || path.startsWith(`${m}.`));
+  if (map) {
+    const target = objectAt(doc, map.split('.'));
+    const key = path === map ? '' : `${path.slice(map.length + 1)}`;
+    if (isPlainObject(value)) flattenInto(target, value, key ? `${key}.` : '');
+    else if (key) target[key] = value;
+    return;
+  }
+  // A struct holding an attribute map (`resource`): its members are set one by one.
+  if (isPlainObject(value) && ATTRIBUTE_MAPS.some((m) => m.startsWith(`${path}.`))) {
+    for (const [key, v] of Object.entries(value)) setColumn(doc, `${path}.${key}`, v);
+    return;
+  }
+  const parts = path.split('.');
+  const leaf = parts.pop() as string;
+  objectAt(doc, parts)[leaf] = path === 'events' ? normalizeEvents(value) : value;
+}
+
+/**
+ * A PPL result row as a span document of the same shape as its `_source`: attribute maps keep
+ * flat keys (`attributes['gen_ai.agent.name']`, `resource.attributes['service.name']`), other
+ * dotted columns nest, null columns (fields the document does not have) are left out, and
+ * timestamps are ISO strings.
+ */
+export function pplRowToDoc(
+  schema: Array<{ name: string; type?: string }>,
+  row: unknown[],
+): Record<string, unknown> {
+  const doc: Record<string, unknown> = {};
+  schema.forEach(({ name, type }, i) => {
+    setColumn(doc, name, type === 'timestamp' ? pplTimeToIso(row[i]) : row[i]);
+  });
+  return doc;
+}
+
+interface PplResult {
+  schema: Array<{ name: string; type?: string }>;
+  datarows: unknown[][];
+}
+
+function pplRows(result: PplResult): Record<string, unknown>[] {
+  return (result.datarows ?? []).map((row) => pplRowToDoc(result.schema ?? [], row));
+}
+
+/** Text of an error and of the response body it carries, for classifying PPL errors. */
+function errorText(error: unknown): string {
+  const e = error as { message?: unknown; meta?: { body?: unknown } };
+  const body = e?.meta?.body;
+  return `${String(e?.message ?? error)} ${typeof body === 'string' ? body : JSON.stringify(body ?? '')}`;
+}
+
+function statusOf(error: unknown): number | undefined {
+  return (error as { meta?: { statusCode?: number } })?.meta?.statusCode;
+}
+
+/** The index (pattern) does not exist, or matches no index. */
+function isMissingIndexError(error: unknown): boolean {
+  return /index_not_found|no such index|IndexNotFoundException/i.test(errorText(error));
+}
+
+/** PPL rejected a query that names a field the index does not map. */
+function isUnknownFieldError(error: unknown): boolean {
+  return (
+    statusOf(error) === 400 &&
+    /FIELD_NOT_FOUND|can't resolve symbol|field \[[^\]]*\] not found/i.test(errorText(error))
+  );
+}
+
+/** How long a field found unmapped is remembered before it is checked again. */
+const UNMAPPED_RECHECK_MS = 60_000;
+
+// ---------------------------------------------------------------------------
+// Retriever
+// ---------------------------------------------------------------------------
+
+type ListRootSpansOptions = {
+  /** Only spans of these services (the span index's `serviceName`). */
+  services?: string[];
+  /** Only traces with an agent root started at or after this time. */
+  since?: Date;
+  /** Maximum number of traces (root spans) to return. Default 50. */
+  maxResults?: number;
+  /** Only roots of this agent, or of these agents (`gen_ai.agent.name` of the root span). */
+  agentName?: string | string[];
+  /**
+   * Leave out roots that carry `test.suite.run.id`: the agent runs of offline evaluations
+   * (`evaluate()`, `Benchmark.case()`). Default true. Pass false to list them too.
+   */
+  excludeTestRuns?: boolean;
+};
 
 export class OpenSearchTraceRetriever {
   private _clientPromise: Promise<unknown>;
   private _index: string;
   private _evaluationIndex: string;
+  private _queryLanguage: QueryLanguage;
+  /** PPL: per index and field, whether the index maps it (see `_mapped`). */
+  private _fieldChecks = new Map<string, { present: Promise<boolean>; checkedAt: number }>();
 
-  constructor(options?: OpenSearchTraceRetrieverOptions) {
-    const host = options?.host ?? 'https://localhost:9200';
-    this._index = options?.index ?? 'otel-v1-apm-span-*';
-    this._evaluationIndex = options?.evaluationIndex ?? 'otel-v1-genai-evaluation*';
+  constructor(options: OpenSearchTraceRetrieverOptions = {}) {
+    checkOptions(options);
+    this._index = options.index ?? 'otel-v1-apm-span-*';
+    this._evaluationIndex = options.evaluationIndex ?? 'otel-v1-genai-evaluation*';
+    this._queryLanguage = options.queryLanguage ?? 'dsl';
 
-    this._clientPromise = this._createClient(host, options);
+    if (options.client !== undefined) {
+      this._clientPromise = Promise.resolve(options.client);
+      return;
+    }
+    const host = options.host ?? DEFAULT_HOST;
+    const sigV4 = sigV4Of(options.auth);
+    // Resolved now, so a missing region throws here rather than on the first query.
+    const region = sigV4 ? resolveRegion(sigV4.region) : undefined;
+    this._clientPromise = this._createClient(host, options, sigV4, region);
+    // Rejections reach the caller of the first query; do not also report them as unhandled.
+    this._clientPromise.catch(() => {});
+  }
+
+  /** `"dsl"` or `"ppl"`: how this retriever reads. */
+  get queryLanguage(): QueryLanguage {
+    return this._queryLanguage;
   }
 
   private async _createClient(
     host: string,
-    options?: OpenSearchTraceRetrieverOptions,
+    options: OpenSearchTraceRetrieverOptions,
+    sigV4: RetrieverSigV4Auth | undefined,
+    region: string | undefined,
   ): Promise<unknown> {
-    let Client: new (opts: Record<string, unknown>) => unknown;
-    try {
-      const mod = await import('@opensearch-project/opensearch');
-      Client = (mod as Record<string, unknown>)['Client'] as typeof Client;
-    } catch {
-      throw new Error(
-        "Package '@opensearch-project/opensearch' is required for OpenSearchTraceRetriever. " +
-          'Install it with: npm install @opensearch-project/opensearch',
-      );
-    }
+    const Client = await loadClientClass();
+    const clientOpts: Record<string, unknown> = { ...(options.clientOptions ?? {}), node: host };
 
-    const clientOpts: Record<string, unknown> = { node: host };
-
-    if (options?.auth === 'awsSigV4') {
-      // AWS SigV4 auth would be configured via opensearch connection class
-      // For now, pass node only — users should use the AwsSigv4Signer from
-      // @opensearch-project/opensearch/aws
-    } else if (
-      options?.auth &&
-      typeof options.auth === 'object' &&
-      'username' in options.auth
-    ) {
+    if (sigV4) {
+      const AwsSigv4Signer = await loadSigner();
+      const signer = AwsSigv4Signer({
+        region: region as string,
+        service: sigV4.service ?? sigV4ServiceForHost(host),
+        getCredentials: await credentialsFunction(sigV4),
+      });
+      clientOpts['Connection'] = signer['Connection'];
+      clientOpts['Transport'] = signer['Transport'];
+    } else if (options.auth && typeof options.auth === 'object' && 'username' in options.auth) {
       clientOpts['auth'] = {
         username: options.auth.username,
         password: options.auth.password,
       };
     }
 
-    if (options?.verifyCerts === false) {
+    if (options.verifyCerts === false) {
       clientOpts['ssl'] = { rejectUnauthorized: false };
     }
+    if (options.requestTimeout !== undefined) clientOpts['requestTimeout'] = options.requestTimeout;
+    if (options.maxRetries !== undefined) clientOpts['maxRetries'] = options.maxRetries;
 
     return new Client(clientOpts);
   }
@@ -299,6 +704,51 @@ export class OpenSearchTraceRetriever {
   private async _search(): Promise<{ client: Record<string, unknown>; search: SearchFn }> {
     const client = (await this._clientPromise) as Record<string, unknown>;
     return { client, search: client['search'] as SearchFn };
+  }
+
+  /** Run a PPL query (`POST /_plugins/_ppl`). */
+  private async _ppl(query: string): Promise<PplResult> {
+    const client = (await this._clientPromise) as { transport: { request: (p: Record<string, unknown>) => Promise<unknown> } };
+    const response = (await client.transport.request({
+      method: 'POST',
+      path: '/_plugins/_ppl',
+      body: { query },
+    })) as Record<string, unknown>;
+    return responseBody(response) as unknown as PplResult;
+  }
+
+  /**
+   * Whether `index` maps `field`. PPL rejects a query that names an unmapped field (DSL matches
+   * nothing), so optional fields (the root marker, the test run id) are checked first: a
+   * one-row query on the field fails while it is unmapped. A mapped field is remembered; an
+   * unmapped one is checked again after a minute. A missing index maps nothing. Other errors
+   * (auth, connection) are thrown.
+   */
+  private async _mapped(index: string, field: string): Promise<boolean> {
+    const key = JSON.stringify([index, field]);
+    const known = this._fieldChecks.get(key);
+    if (known && Date.now() - known.checkedAt < UNMAPPED_RECHECK_MS) return known.present;
+    if (known && (await known.present)) return true;
+    const present = this._ppl(`source=${index} | fields ${fld(field)} | head 1`).then(
+      () => true,
+      (error: unknown) => {
+        if (isUnknownFieldError(error) || isMissingIndexError(error)) return false;
+        throw error;
+      },
+    );
+    this._fieldChecks.set(key, { present, checkedAt: Date.now() });
+    try {
+      return await present;
+    } catch (error) {
+      this._fieldChecks.delete(key);
+      throw error;
+    }
+  }
+
+  /** The fields of `fields` that `index` maps. */
+  private async _mappedFields(index: string, fields: string[]): Promise<Set<string>> {
+    const present = await Promise.all(fields.map((f) => this._mapped(index, f)));
+    return new Set(fields.filter((_, i) => present[i]));
   }
 
   /**
@@ -315,22 +765,46 @@ export class OpenSearchTraceRetriever {
     maxSpans?: number,
     options?: { maxTraces?: number },
   ): Promise<SessionRecord> {
-    const { client, search } = await this._search();
     const size = maxSpans ?? 1000;
     const maxTraces = options?.maxTraces ?? DEFAULT_MAX_CONVERSATION_TRACES;
+    const { docs, truncated } =
+      this._queryLanguage === 'ppl'
+        ? await this._getTraceDocsPpl(identifier, size, maxTraces)
+        : await this._getTraceDocsDsl(identifier, size, maxTraces);
 
+    // Group spans by traceId, traces in order of their first span.
+    const traceMap = new Map<string, SpanRecord[]>();
+    for (const doc of docs) {
+      const span = mapSpanDoc(doc);
+      const existing = traceMap.get(span.traceId);
+      if (existing) {
+        existing.push(span);
+      } else {
+        traceMap.set(span.traceId, [span]);
+      }
+    }
+    const traces: TraceRecord[] = [];
+    for (const [traceId, spans] of traceMap) {
+      traces.push({ traceId, spans });
+    }
+    return { sessionId: identifier, traces, truncated: docs.length > 0 && truncated };
+  }
+
+  private async _getTraceDocsDsl(
+    identifier: string,
+    size: number,
+    maxTraces: number,
+  ): Promise<{ docs: Record<string, unknown>[]; truncated: boolean }> {
+    const { client, search } = await this._search();
     const lookup = await search.call(client, {
       index: this._index,
       body: {
         size: 0,
         query: {
           bool: {
-            should: [
-              { term: { [CONVERSATION_FIELD]: identifier } },
-              // Attribute names written by older SDK versions.
-              { term: { 'attributes.conversation_id': identifier } },
-              { term: { 'attributes.gen_ai.conversation_id': identifier } },
-            ],
+            should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({
+              term: { [field]: identifier },
+            })),
             minimum_should_match: 1,
           },
         },
@@ -360,44 +834,54 @@ export class OpenSearchTraceRetriever {
       },
     });
     const docs = sourcesOf(response);
-
-    // Group spans by traceId, traces in order of their first span.
-    const traceMap = new Map<string, SpanRecord[]>();
-    for (const doc of docs) {
-      const span = mapSpanDoc(doc);
-      const existing = traceMap.get(span.traceId);
-      if (existing) {
-        existing.push(span);
-      } else {
-        traceMap.set(span.traceId, [span]);
-      }
-    }
-    const traces: TraceRecord[] = [];
-    for (const [traceId, spans] of traceMap) {
-      traces.push({ traceId, spans });
-    }
-
     const hits = responseBody(response)['hits'] as Record<string, unknown> | undefined;
     const totalHits =
       typeof hits?.['total'] === 'object'
         ? Number((hits['total'] as Record<string, unknown>)['value'] ?? 0)
         : Number(hits?.['total'] ?? 0);
+    return { docs, truncated: moreTraces || totalHits > size };
+  }
 
-    return {
-      sessionId: identifier,
-      traces,
-      truncated: docs.length > 0 && (moreTraces || totalHits > size),
-    };
+  private async _getTraceDocsPpl(
+    identifier: string,
+    size: number,
+    maxTraces: number,
+  ): Promise<{ docs: Record<string, unknown>[]; truncated: boolean }> {
+    const index = this._index;
+    const conversationFields = [
+      ...(await this._mappedFields(index, [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS])),
+    ];
+    let traceIds: string[] = [];
+    let moreTraces = false;
+    if (conversationFields.length > 0) {
+      const lookup = await this._ppl(
+        `source=${index} | where ${conversationFields.map((f) => `${fld(f)} = ${pplQuote(identifier)}`).join(' or ')}` +
+          ` | stats min(startTime) as first_start by traceId | sort first_start | head ${maxTraces + 1}`,
+      );
+      traceIds = pplRows(lookup).map((row) => String(row[TRACE_ID_FIELD] ?? '')).filter(Boolean);
+      moreTraces = traceIds.length > maxTraces;
+      traceIds = traceIds.slice(0, maxTraces);
+    }
+    const where =
+      traceIds.length > 0 ? pplIn(TRACE_ID_FIELD, traceIds) : `${fld(TRACE_ID_FIELD)} = ${pplQuote(identifier)}`;
+    const response = await this._ppl(`source=${index} | where ${where} | sort startTime | head ${size + 1}`);
+    const docs = pplRows(response);
+    return { docs: docs.slice(0, size), truncated: moreTraces || docs.length > size };
   }
 
   /**
    * The agent roots of recent traces, newest first, one per trace.
    *
-   * A span is an agent root when it is marked `derived.gen_ai.is_root` (by Data Prepper,
-   * `markAgentRoot()` or the user), or when it has no parent and its `gen_ai.operation.name` is
-   * `invoke_agent` or `create_agent`. Other parentless GenAI spans, such as a traced LLM judge's
-   * own `chat` span, are not listed. For an agent behind an HTTP handler this returns the marked
-   * agent span (with its messages and agent name), not the HTTP server span.
+   * A span is an agent root when it has no parent and its `gen_ai.operation.name` is
+   * `invoke_agent`, `invoke_workflow` or `create_agent`, or when it is marked
+   * `derived.gen_ai.is_root` (by Data Prepper, `markAgentRoot()` or the user) and is one of
+   * those operations or has no operation. A traced LLM judge's own `chat` span is not listed,
+   * also when Data Prepper marks it. For an agent behind an HTTP handler this returns the
+   * marked agent span (with its messages and agent name), not the HTTP server span.
+   *
+   * The filters run on the server, before `maxResults`: `services`, `since`, `agentName`
+   * (`gen_ai.agent.name` of the root) and `excludeTestRuns` (default true: roots carrying
+   * `test.suite.run.id`, the agent runs of `evaluate()` and `Benchmark.case()`, are left out).
    *
    * Each trace is listed once: by its parentless agent root when it has one, else by its
    * earliest marked span (for example when the agents of several services in one trace are
@@ -408,44 +892,53 @@ export class OpenSearchTraceRetriever {
    * marker is not mapped yet (no marked span so far) are fine: the marker condition matches
    * nothing there.
    */
-  async listRootSpans(options?: {
-    /** Only spans of these services (the span index's `serviceName`). */
-    services?: string[];
-    /** Only traces with an agent root started at or after this time. */
-    since?: Date;
-    /** Maximum number of traces (root spans) to return. Default 50. */
-    maxResults?: number;
-  }): Promise<SpanRecord[]> {
-    const maxResults = options?.maxResults ?? 50;
+  async listRootSpans(options: ListRootSpansOptions = {}): Promise<SpanRecord[]> {
+    const maxResults = options.maxResults ?? 50;
     if (maxResults <= 0) return [];
-    const { client, search } = await this._search();
+    const agents = options.agentName === undefined ? [] : [options.agentName].flat();
+    const filters = {
+      services: options.services ?? [],
+      since: options.since,
+      agents,
+      excludeTestRuns: options.excludeTestRuns ?? true,
+      maxResults: Math.min(maxResults, PPL_MAX_ROWS),
+    };
+    const roots =
+      this._queryLanguage === 'ppl' ? await this._listRootDocsPpl(filters) : await this._listRootDocsDsl(filters);
+    if (roots === undefined) {
+      logRootHintOnce();
+      return [];
+    }
+    return roots.map(mapSpanDoc);
+  }
 
-    const serviceFilter: Record<string, unknown>[] =
-      options?.services && options.services.length > 0
-        ? [{ terms: { serviceName: options.services } }]
-        : [];
-    const sinceFilter: Record<string, unknown>[] = options?.since
-      ? [{ range: { startTime: { gte: options.since.toISOString() } } }]
+  /** The roots, in order, or undefined when no trace has one. */
+  private async _listRootDocsDsl(f: RootFilters): Promise<Record<string, unknown>[] | undefined> {
+    const { client, search } = await this._search();
+    const filter: Record<string, unknown>[] = [];
+    if (f.services.length > 0) filter.push({ terms: { serviceName: f.services } });
+    if (f.agents.length > 0) filter.push({ terms: { [AGENT_NAME_FIELD]: f.agents } });
+    const mustNot: Record<string, unknown>[] = f.excludeTestRuns ? [{ exists: { field: TEST_RUN_FIELD } }] : [];
+    const sinceFilter: Record<string, unknown>[] = f.since
+      ? [{ range: { startTime: { gte: f.since.toISOString() } } }]
       : [];
+    const withMustNot = (bool: Record<string, unknown>) => (mustNot.length > 0 ? { ...bool, must_not: mustNot } : bool);
 
     // 1. Up to maxResults distinct traces with an agent root (since `since`), newest first.
     const tracesResponse = await search.call(client, {
       index: this._index,
       body: {
-        size: Math.min(maxResults, 10000),
+        size: f.maxResults,
         _source: [TRACE_ID_FIELD],
         sort: [{ startTime: { order: 'desc' } }],
         collapse: { field: TRACE_ID_FIELD },
-        query: { bool: { filter: [agentRootQuery(), ...sinceFilter, ...serviceFilter] } },
+        query: { bool: withMustNot({ filter: [agentRootQuery(), ...sinceFilter, ...filter] }) },
       },
     });
     const traceIds = [
       ...new Set(sourcesOf(tracesResponse).map((d) => String(d[TRACE_ID_FIELD] ?? ''))),
     ].filter(Boolean);
-    if (traceIds.length === 0) {
-      logRootHintOnce();
-      return [];
-    }
+    if (traceIds.length === 0) return undefined;
 
     // 2. The root of each of those traces, at any time: the parentless agent root (scores 1)
     // first, else the earliest marked span.
@@ -456,15 +949,69 @@ export class OpenSearchTraceRetriever {
         sort: [{ _score: { order: 'desc' } }, { startTime: { order: 'asc' } }],
         collapse: { field: TRACE_ID_FIELD },
         query: {
-          bool: {
-            filter: [agentRootQuery(), { terms: { [TRACE_ID_FIELD]: traceIds } }, ...serviceFilter],
+          bool: withMustNot({
+            filter: [agentRootQuery(), { terms: { [TRACE_ID_FIELD]: traceIds } }, ...filter],
             should: [{ constant_score: { filter: { term: { parentSpanId: '' } } } }],
-          },
+          }),
         },
       },
     });
     const byTrace = new Map(sourcesOf(rootsResponse).map((d) => [String(d[TRACE_ID_FIELD] ?? ''), d]));
-    return traceIds.filter((id) => byTrace.has(id)).map((id) => mapSpanDoc(byTrace.get(id)!));
+    return traceIds.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!);
+  }
+
+  /** The PPL agent root condition, naming only mapped fields; undefined when nothing can match. */
+  private async _pplRootCondition(): Promise<string | undefined> {
+    const mapped = await this._mappedFields(this._index, [OPERATION_FIELD, AI_ROOT_FIELD]);
+    const agentOp = pplIn(OPERATION_FIELD, AGENT_OPERATIONS);
+    const branches: string[] = [];
+    if (mapped.has(OPERATION_FIELD)) branches.push(`(parentSpanId = '' and ${agentOp})`);
+    if (mapped.has(AI_ROOT_FIELD)) {
+      const notAModelCall = mapped.has(OPERATION_FIELD) ? ` and (isnull(${fld(OPERATION_FIELD)}) or ${agentOp})` : '';
+      branches.push(`(${fld(AI_ROOT_FIELD)} = true${notAModelCall})`);
+    }
+    return branches.length > 0 ? `(${branches.join(' or ')})` : undefined;
+  }
+
+  private async _listRootDocsPpl(f: RootFilters): Promise<Record<string, unknown>[] | undefined> {
+    const index = this._index;
+    const root = await this._pplRootCondition();
+    if (root === undefined) return undefined;
+    const conditions = [root];
+    if (f.services.length > 0) conditions.push(pplIn('serviceName', f.services));
+    if (f.agents.length > 0) {
+      if (!(await this._mapped(index, AGENT_NAME_FIELD))) return undefined;
+      conditions.push(pplIn(AGENT_NAME_FIELD, f.agents));
+    }
+    if (f.excludeTestRuns && (await this._mapped(index, TEST_RUN_FIELD))) {
+      conditions.push(`isnull(${fld(TEST_RUN_FIELD)})`);
+    }
+    const where = conditions.join(' and ');
+    const since = f.since ? ` and startTime >= ${pplTimestamp(f.since)}` : '';
+
+    // 1. Up to maxResults distinct traces with an agent root (since `since`), newest first.
+    const traces = await this._ppl(
+      `source=${index} | where ${where}${since} | stats max(startTime) as latest by traceId` +
+        ` | sort - latest | head ${f.maxResults}`,
+    );
+    const traceIds = [...new Set(pplRows(traces).map((row) => String(row[TRACE_ID_FIELD] ?? '')))].filter(Boolean);
+    if (traceIds.length === 0) return undefined;
+
+    // 2. The root of each of those traces, at any time: the parentless agent root first, else
+    // the earliest marked span.
+    const candidates = pplRows(
+      await this._ppl(
+        `source=${index} | where ${where} and ${pplIn(TRACE_ID_FIELD, traceIds)} | sort startTime | head ${PPL_MAX_ROWS}`,
+      ),
+    );
+    const byTrace = new Map<string, Record<string, unknown>>();
+    for (const doc of candidates) {
+      const traceId = String(doc[TRACE_ID_FIELD] ?? '');
+      const picked = byTrace.get(traceId);
+      // Earliest first (sorted): replaced only by a parentless root.
+      if (!picked || (picked['parentSpanId'] && !doc['parentSpanId'])) byTrace.set(traceId, doc);
+    }
+    return traceIds.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!);
   }
 
   /**
@@ -490,14 +1037,25 @@ export class OpenSearchTraceRetriever {
     },
   ): Promise<Set<string>> {
     if (traceIds.length === 0) return new Set();
+    const found =
+      this._queryLanguage === 'ppl'
+        ? await this._evaluatedPpl(traceIds, options ?? {})
+        : await this._evaluatedDsl(traceIds, options ?? {});
+    const wanted = new Set(traceIds);
+    return new Set(found.filter((id) => wanted.has(id)));
+  }
 
+  private async _evaluatedDsl(
+    traceIds: string[],
+    options: { evaluator?: string; evaluationName?: string },
+  ): Promise<string[]> {
     const { client, search } = await this._search();
     const filter: Record<string, unknown>[] = [
       { term: { eventName: EVALUATION_RESULT_EVENT } },
       { terms: { traceId: traceIds } },
     ];
-    if (options?.evaluator) filter.push({ term: { [EVALUATOR_NAME_FIELD]: options.evaluator } });
-    if (options?.evaluationName) {
+    if (options.evaluator) filter.push({ term: { [EVALUATOR_NAME_FIELD]: options.evaluator } });
+    if (options.evaluationName) {
       filter.push({ term: { [EVALUATION_NAME_FIELD]: options.evaluationName } });
     }
 
@@ -518,7 +1076,35 @@ export class OpenSearchTraceRetriever {
     const aggs = responseBody(response)['aggregations'] as Record<string, unknown> | undefined;
     const byTrace = aggs?.['by_trace'] as Record<string, unknown> | undefined;
     const buckets = (byTrace?.['buckets'] as Record<string, unknown>[]) ?? [];
-    const wanted = new Set(traceIds);
-    return new Set(buckets.map((b) => String(b['key'])).filter((id) => wanted.has(id)));
+    return buckets.map((b) => String(b['key']));
   }
+
+  private async _evaluatedPpl(
+    traceIds: string[],
+    options: { evaluator?: string; evaluationName?: string },
+  ): Promise<string[]> {
+    const index = this._evaluationIndex;
+    const filters: Array<[string, string]> = [['eventName', EVALUATION_RESULT_EVENT]];
+    if (options.evaluator) filters.push([EVALUATOR_NAME_FIELD, options.evaluator]);
+    if (options.evaluationName) filters.push([EVALUATION_NAME_FIELD, options.evaluationName]);
+    // A missing index, or one without a filtered field, has no matching result.
+    const mapped = await this._mappedFields(index, [TRACE_ID_FIELD, ...filters.map(([field]) => field)]);
+    if (mapped.size < filters.length + 1) return [];
+    const where = [
+      ...filters.map(([field, value]) => `${fld(field)} = ${pplQuote(value)}`),
+      pplIn(TRACE_ID_FIELD, traceIds),
+    ].join(' and ');
+    const response = await this._ppl(
+      `source=${index} | where ${where} | stats count() as results by traceId | head ${traceIds.length}`,
+    );
+    return pplRows(response).map((row) => String(row[TRACE_ID_FIELD] ?? ''));
+  }
+}
+
+interface RootFilters {
+  services: string[];
+  since?: Date;
+  agents: string[];
+  excludeTestRuns: boolean;
+  maxResults: number;
 }

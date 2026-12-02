@@ -48,7 +48,8 @@ export interface SigV4ExporterOptions {
   timeoutMillis?: number;
 }
 
-function resolveRegion(region?: string): string {
+/** @internal The AWS region: `region`, else AWS_DEFAULT_REGION, else AWS_REGION. Throws when none is set. */
+export function resolveRegion(region?: string): string {
   const resolved =
     region ?? process.env.AWS_DEFAULT_REGION ?? process.env.AWS_REGION ?? '';
   if (!resolved) {

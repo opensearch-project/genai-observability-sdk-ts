@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright OpenSearch Contributors
+
+// The optional dependencies are not installed, or have another module shape.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OpenSearchTraceRetriever, optionalModules } from '../src/retrieval.js';
+import { startSigV4Stub } from './helpers/sigv4.js';
+
+const real = { ...optionalModules };
+afterEach(() => {
+  Object.assign(optionalModules, real);
+  vi.unstubAllEnvs();
+});
+const notInstalled = (name: string) => () => Promise.reject(new Error(`Cannot find package '${name}'`));
+const CREDS = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'test-secret-key', sessionToken: 'tok' };
+
+describe('optional dependencies', () => {
+  it('a missing client rejects the first query with an install hint, and no unhandled rejection', async () => {
+    optionalModules.opensearch = notInstalled('@opensearch-project/opensearch');
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const unused = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1' });
+      const retriever = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1' });
+      await expect(retriever.listRootSpans()).rejects.toThrow(/npm install @opensearch-project\/opensearch/);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unused).toBeDefined();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('a missing @aws-sdk/credential-providers is explained, for SigV4 without credentials', async () => {
+    optionalModules.credentialProviders = notInstalled('@aws-sdk/credential-providers');
+    const retriever = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1', auth: { type: 'awsSigV4', region: 'us-east-1' } });
+    await expect(retriever.listRootSpans()).rejects.toThrow(/'@aws-sdk\/credential-providers' is required/);
+  });
+
+  it("'awsSigV4' signs with fromNodeProviderChain(), in AWS_DEFAULT_REGION, else AWS_REGION", async () => {
+    const chain = vi.fn(() => async () => CREDS);
+    optionalModules.credentialProviders = async () => ({ fromNodeProviderChain: chain });
+    vi.stubEnv('AWS_REGION', 'eu-west-1');
+    vi.stubEnv('AWS_DEFAULT_REGION', 'ap-south-1');
+    const stub = await startSigV4Stub({ ...CREDS, region: 'ap-south-1', service: 'es' }, { reply: () => ({}) });
+    try {
+      await new OpenSearchTraceRetriever({ host: stub.url, auth: 'awsSigV4' }).findEvaluatedTraceIds(['t1']);
+      expect(stub.received[0].problem).toBeUndefined();
+      expect(chain).toHaveBeenCalledTimes(1);
+    } finally {
+      await stub.close();
+    }
+    vi.stubEnv('AWS_DEFAULT_REGION', undefined);
+    const other = await startSigV4Stub({ ...CREDS, region: 'eu-west-1', service: 'es' }, { reply: () => ({}) });
+    try {
+      await new OpenSearchTraceRetriever({ host: other.url, auth: { type: 'awsSigV4' } }).findEvaluatedTraceIds(['t1']);
+      expect(other.received[0].problem).toBeUndefined();
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('the real default chain reads credentials from the environment', async () => {
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'AKIDENVEXAMPLE');
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'env-secret-key');
+    vi.stubEnv('AWS_SESSION_TOKEN', 'env-token');
+    const stub = await startSigV4Stub(
+      { accessKeyId: 'AKIDENVEXAMPLE', secretAccessKey: 'env-secret-key', sessionToken: 'env-token', region: 'us-east-2', service: 'aoss' },
+      { reply: () => ({}) },
+    );
+    try {
+      const retriever = new OpenSearchTraceRetriever({ host: stub.url, auth: { type: 'awsSigV4', region: 'us-east-2', service: 'aoss' } });
+      await retriever.findEvaluatedTraceIds(['t1']);
+      expect(stub.received[0].problem).toBeUndefined();
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it('finds the signer on the default export of a CommonJS interop module', async () => {
+    const aws = (await real.opensearchAws()) as { AwsSigv4Signer: (o: unknown) => unknown };
+    const signer = vi.fn((o: unknown) => aws.AwsSigv4Signer(o));
+    optionalModules.opensearchAws = async () => ({ default: { AwsSigv4Signer: signer } });
+    const retriever = new OpenSearchTraceRetriever({ auth: { type: 'awsSigV4', region: 'us-east-1', credentials: CREDS } });
+    await (retriever as unknown as { _clientPromise: Promise<unknown> })._clientPromise;
+    expect(signer).toHaveBeenCalledWith(expect.objectContaining({ region: 'us-east-1', service: 'es' }));
+  });
+});

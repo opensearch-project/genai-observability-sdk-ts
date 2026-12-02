@@ -75,6 +75,10 @@ export type {
   SpanRecord,
   TraceRecord,
   SessionRecord,
+  OpenSearchTraceRetrieverOptions,
+  RetrieverSigV4Auth,
+  AwsCredentials,
+  QueryLanguage,
 } from './retrieval.js';
 export { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter, sendScoresAsDouble } from './exporters.js';
 export type { SigV4ExporterOptions } from './exporters.js';
