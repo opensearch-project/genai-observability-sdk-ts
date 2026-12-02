@@ -148,9 +148,14 @@ Retrieval (`@opensearch-project/opensearch`) and SigV4 signing (`@aws-sdk/creden
 # OpenSearch trace retrieval
 npm install @opensearch-project/opensearch
 
-# AWS SigV4 authentication
+# AWS SigV4 for register({ sigv4 }) exports
 npm install @aws-sdk/credential-providers aws4
+
+# AWS SigV4 for OpenSearchTraceRetriever({ auth: "awsSigV4" })
+npm install @opensearch-project/opensearch @aws-sdk/credential-providers aws4
 ```
+
+The retriever's SigV4 signer (`@opensearch-project/opensearch/aws`) uses `aws4`; `@aws-sdk/credential-providers` is not needed when you pass `auth.credentials`.
 
 The auto-instrumentation packages are optional peer dependencies: install the ones you want (see [Auto-instrumentation](#auto-instrumentation)).
 
