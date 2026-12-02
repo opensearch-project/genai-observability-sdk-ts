@@ -830,7 +830,7 @@ export class OpenSearchTraceRetriever {
           ? { terms: { traceId: traceIds } }
           : { term: { traceId: identifier } },
         size,
-        sort: [{ startTime: { order: 'asc' } }],
+        sort: [{ startTime: { order: 'asc', unmapped_type: 'date' } }],
       },
     });
     const docs = sourcesOf(response);
@@ -848,6 +848,8 @@ export class OpenSearchTraceRetriever {
     maxTraces: number,
   ): Promise<{ docs: Record<string, unknown>[]; truncated: boolean }> {
     const index = this._index;
+    // Not a span index (or a missing one): no spans, as with DSL.
+    if (!(await this._mapped(index, 'startTime'))) return { docs: [], truncated: false };
     const conversationFields = [
       ...(await this._mappedFields(index, [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS])),
     ];
@@ -930,7 +932,8 @@ export class OpenSearchTraceRetriever {
       body: {
         size: f.maxResults,
         _source: [TRACE_ID_FIELD],
-        sort: [{ startTime: { order: 'desc' } }],
+        // Newest first; ties by trace id, as in PPL, so both return the same order.
+        sort: [{ startTime: { order: 'desc', unmapped_type: 'date' } }, { [TRACE_ID_FIELD]: { order: 'desc' } }],
         collapse: { field: TRACE_ID_FIELD },
         query: { bool: withMustNot({ filter: [agentRootQuery(), ...sinceFilter, ...filter] }) },
       },
@@ -946,7 +949,7 @@ export class OpenSearchTraceRetriever {
       index: this._index,
       body: {
         size: traceIds.length,
-        sort: [{ _score: { order: 'desc' } }, { startTime: { order: 'asc' } }],
+        sort: [{ _score: { order: 'desc' } }, { startTime: { order: 'asc', unmapped_type: 'date' } }, { spanId: { order: 'asc' } }],
         collapse: { field: TRACE_ID_FIELD },
         query: {
           bool: withMustNot({
@@ -992,7 +995,7 @@ export class OpenSearchTraceRetriever {
     // 1. Up to maxResults distinct traces with an agent root (since `since`), newest first.
     const traces = await this._ppl(
       `source=${index} | where ${where}${since} | stats max(startTime) as latest by traceId` +
-        ` | sort - latest | head ${f.maxResults}`,
+        ` | sort - latest, - traceId | head ${f.maxResults}`,
     );
     const traceIds = [...new Set(pplRows(traces).map((row) => String(row[TRACE_ID_FIELD] ?? '')))].filter(Boolean);
     if (traceIds.length === 0) return undefined;
@@ -1001,7 +1004,7 @@ export class OpenSearchTraceRetriever {
     // the earliest marked span.
     const candidates = pplRows(
       await this._ppl(
-        `source=${index} | where ${where} and ${pplIn(TRACE_ID_FIELD, traceIds)} | sort startTime | head ${PPL_MAX_ROWS}`,
+        `source=${index} | where ${where} and ${pplIn(TRACE_ID_FIELD, traceIds)} | sort startTime, spanId | head ${PPL_MAX_ROWS}`,
       ),
     );
     const byTrace = new Map<string, Record<string, unknown>>();

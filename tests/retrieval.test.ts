@@ -343,7 +343,7 @@ describe('getTraces', () => {
     expect(lookup.aggs.by_trace.aggs.first_start).toEqual({ min: { field: 'startTime' } });
     const fetch = search.mock.calls[1][0].body;
     expect(fetch.query).toEqual({ terms: { traceId: ['t1', 't2'] } });
-    expect(fetch.sort).toEqual([{ startTime: { order: 'asc' } }]);
+    expect(fetch.sort).toEqual([{ startTime: { order: 'asc', unmapped_type: 'date' } }]);
   });
 
   it('bounds the conversation lookup and reports truncation', async () => {
@@ -418,7 +418,7 @@ describe('listRootSpans', () => {
     const traces = search.mock.calls[0][0].body;
     expect(traces.size).toBe(5);
     expect(traces.collapse).toEqual({ field: 'traceId' });
-    expect(traces.sort).toEqual([{ startTime: { order: 'desc' } }]);
+    expect(traces.sort).toEqual([{ startTime: { order: 'desc', unmapped_type: 'date' } }, { traceId: { order: 'desc' } }]);
     expect(traces.query.bool.filter).toEqual([
       AGENT_ROOT_QUERY,
       { range: { startTime: { gte: since.toISOString() } } },
@@ -431,7 +431,7 @@ describe('listRootSpans', () => {
     expect(rootsBody.size).toBe(2);
     expect(rootsBody.collapse).toEqual({ field: 'traceId' });
     // The parentless agent root wins, else the earliest marked span.
-    expect(rootsBody.sort).toEqual([{ _score: { order: 'desc' } }, { startTime: { order: 'asc' } }]);
+    expect(rootsBody.sort).toEqual([{ _score: { order: 'desc' } }, { startTime: { order: 'asc', unmapped_type: 'date' } }, { spanId: { order: 'asc' } }]);
     expect(rootsBody.query.bool.filter).toEqual([
       AGENT_ROOT_QUERY,
       { terms: { traceId: ['t2', 't1'] } },

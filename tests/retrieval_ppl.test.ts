@@ -196,7 +196,7 @@ describe('getTraces (PPL)', () => {
   it('falls back to a trace id, and skips conversation fields the index does not map', async () => {
     const { retriever, data } = pplStub(
       (q) => (q.includes('stats') ? result([{ name: 'traceId' }], []) : result(SPAN_SCHEMA, [spanRow({ traceId: 't9', spanId: 'x' })])),
-      ['attributes.gen_ai.conversation.id'],
+      ['startTime', 'attributes.gen_ai.conversation.id'],
     );
     const session = await retriever.getTraces('t9');
     expect(session.traces[0].traceId).toBe('t9');
@@ -204,11 +204,19 @@ describe('getTraces (PPL)', () => {
     expect(data()[1]).toBe("source=otel-v1-apm-span-* | where `traceId` = 't9' | sort startTime | head 1001");
   });
 
-  it('reads by trace id only when no conversation field is mapped, and finds nothing in a missing index', async () => {
-    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), 'missing-index');
+  it('reads by trace id only when no conversation field is mapped', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
     const session = await retriever.getTraces('t1');
     expect(session).toEqual({ sessionId: 't1', traces: [], truncated: false });
     expect(data()).toEqual(["source=otel-v1-apm-span-* | where `traceId` = 't1' | sort startTime | head 1001"]);
+  });
+
+  it('finds nothing, without a data query, in a missing index or one that is not a span index', async () => {
+    for (const mapping of ['missing-index', ['traceId']] as const) {
+      const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), mapping as never);
+      expect(await retriever.getTraces('t1')).toEqual({ sessionId: 't1', traces: [], truncated: false });
+      expect(data()).toEqual([]);
+    }
   });
 
   it('handles a response without rows or schema', async () => {
@@ -254,10 +262,10 @@ describe('listRootSpans (PPL)', () => {
     const [traces, rootsQuery] = data();
     expect(traces).toBe(
       `source=otel-v1-apm-span-* | where ${where} and startTime >= '2026-01-01 00:00:00.000'` +
-        ' | stats max(startTime) as latest by traceId | sort - latest | head 3',
+        ' | stats max(startTime) as latest by traceId | sort - latest, - traceId | head 3',
     );
     expect(rootsQuery).toBe(
-      `source=otel-v1-apm-span-* | where ${where} and \`traceId\` in ('t2', 't1', 'gone') | sort startTime | head 10000`,
+      `source=otel-v1-apm-span-* | where ${where} and \`traceId\` in ('t2', 't1', 'gone') | sort startTime, spanId | head 10000`,
     );
   });
 
@@ -278,7 +286,7 @@ describe('listRootSpans (PPL)', () => {
       expect(await retriever.listRootSpans()).toEqual([]);
       expect(data()[0]).toBe(
         `source=otel-v1-apm-span-* | where ((parentSpanId = '' and ${AGENT_OPS}))` +
-          ' | stats max(startTime) as latest by traceId | sort - latest | head 50',
+          ' | stats max(startTime) as latest by traceId | sort - latest, - traceId | head 50',
       );
       expect(info).toHaveBeenCalledWith(ROOT_RULE_HINT);
     } finally {
