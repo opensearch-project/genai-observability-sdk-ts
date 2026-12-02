@@ -93,7 +93,7 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     await second?.shutdown();
   });
 
-  it('the default turns on OpenAI: a chat call becomes a child span of the agent', async () => {
+  it('IT-AUTO-001 the default turns on OpenAI: a chat call becomes a child span of the agent', async () => {
     first = (await register({ endpoint: OTLP_HTTP_URL, serviceName: firstService })) as unknown as BasicTracerProvider;
     await agentCalling('openai_agent', chat)();
     await first.forceFlush();

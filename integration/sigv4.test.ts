@@ -62,7 +62,7 @@ afterAll(async () => {
 });
 
 describe('register({ sigv4 })', () => {
-  it('signs every trace and log export for osis, and they reach OpenSearch', () => {
+  it('IT-SIG-001 signs every trace and log export for osis, and they reach OpenSearch', () => {
     const paths = new Set(osis.received.map((r) => r.url));
     expect(paths).toEqual(new Set(['/v1/traces', '/v1/logs']));
     expect(osis.received.every((r) => r.problem === undefined)).toBe(true);
@@ -71,7 +71,7 @@ describe('register({ sigv4 })', () => {
 });
 
 describe('OpenSearchTraceRetriever with SigV4', () => {
-  it.each(['dsl', 'ppl'] as const)("auth: 'awsSigV4' signs %s reads for es, with the default chain", async (queryLanguage) => {
+  it.each(['dsl', 'ppl'] as const)("IT-SIG-002 auth: 'awsSigV4' signs %s reads for es, with the default chain", async (queryLanguage) => {
     const retriever = new OpenSearchTraceRetriever({ host: aos.url, auth: 'awsSigV4', queryLanguage });
     const [root] = await retriever.listRootSpans({ services: [SERVICE] });
     expect(root.agentName).toBe('signed_agent');
@@ -81,7 +81,7 @@ describe('OpenSearchTraceRetriever with SigV4', () => {
     expect(aos.received.every((r) => r.problem === undefined)).toBe(true);
   });
 
-  it('signs for aoss with explicit region, service and credentials', async () => {
+  it('IT-SIG-003 signs for aoss with explicit region, service and credentials', async () => {
     const retriever = new OpenSearchTraceRetriever({
       host: aoss.url,
       auth: { type: 'awsSigV4', region: 'eu-central-1', service: 'aoss', credentials: CREDS },
@@ -92,7 +92,7 @@ describe('OpenSearchTraceRetriever with SigV4', () => {
     expect(aoss.received.every((r) => r.problem === undefined && /\/aoss\/aws4_request/.test(String(r.headers['authorization'])))).toBe(true);
   });
 
-  it('is rejected when signed with other credentials', async () => {
+  it('IT-SIG-004 is rejected when signed with other credentials', async () => {
     const before = aos.received.length;
     const retriever = new OpenSearchTraceRetriever({
       host: aos.url,

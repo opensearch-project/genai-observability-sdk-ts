@@ -231,7 +231,7 @@ describe('observe() spans in OpenSearch', () => {
     expect(attrs(doc)).not.toHaveProperty('alsoSkipped');
   });
 
-  it('an agent with nested tool and LLM spans: one trace, parent links, tool attributes, the marked root', () => {
+  it('IT-TRC-001 an agent with nested tool and LLM spans: one trace, parent links, tool attributes, the marked root', () => {
     const root = one('invoke_agent weather_agent');
     const tool = one('execute_tool lookup');
     const llm = one('generate_content think');

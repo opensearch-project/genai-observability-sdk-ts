@@ -97,12 +97,12 @@ const resultOf = (caseId: string, name: string) =>
   results.find((r) => attrs(r)['test.case.id'] === caseId && attrs(r)['gen_ai.evaluation.name'] === name)!;
 
 describe('evaluate()', () => {
-  it('summarizes the run locally: error > fail > pass > scored', () => {
+  it('IT-EVL-007 summarizes the run locally: error > fail > pass > scored', () => {
     expect(evaluated.cases.map((c) => c.resultStatus)).toEqual(['pass', 'fail', 'error']);
     expect(evaluated.summary).toMatchObject({ passCount: 1, failCount: 1, errorCount: 1, scoredCount: 0, passRate: 0.5 });
   });
 
-  it('stamps test.* and cicd.* on the agent root span of each case', () => {
+  it('IT-EVL-001 stamps test.* and cicd.* on the agent root span of each case', () => {
     const root = spans.find((s) => attrs(s)['test.case.id'] === 'pass-case')!;
     expect(root['name']).toBe('invoke_agent qa_agent');
     expect(attrs(root)).toMatchObject({
@@ -117,7 +117,7 @@ describe('evaluate()', () => {
     expect(root['spanId']).toBe(evaluated.cases[0].spanId);
   });
 
-  it('sends one result per scorer, parented to the root span, with the verdict as label', () => {
+  it('IT-EVL-002 sends one result per scorer, parented to the root span, with the verdict as label', () => {
     const pass = resultOf('pass-case', 'exact_match');
     expect(pass['eventName']).toBe('gen_ai.evaluation.result');
     expect(pass['traceId']).toBe(evaluated.cases[0].traceId);
@@ -137,7 +137,7 @@ describe('evaluate()', () => {
     expect(attrs(resultOf('fail-case', 'exact_match'))['gen_ai.evaluation.score.label']).toBe('fail');
   });
 
-  it('sends a no-verdict score without a label, and the judge context of a judge', () => {
+  it('IT-EVL-003 sends a no-verdict score without a label, and the judge context of a judge', () => {
     const scored = resultOf('pass-case', 'relevance');
     expect(attrs(scored)['gen_ai.evaluation.score.value']).toBe(0.42);
     expect(attrs(scored)['gen_ai.evaluation.score.label']).toBeUndefined();
@@ -163,7 +163,7 @@ describe('Benchmark', () => {
     expect(summary).toMatchObject({ passCount: 1, failCount: 0, scoredCount: 1, errorCount: 1, passRate: 1, runName: 'bench run' });
   });
 
-  it('case() stamps the root span and log() parents its results to it', () => {
+  it('IT-EVL-004 case() stamps the root span and log() parents its results to it', () => {
     const root = spans.find((s) => attrs(s)['test.case.id'] === 'b-1')!;
     expect(attrs(root)).toMatchObject({ 'test.suite.name': 'it-bench', 'test.suite.run.id': benchRunId, 'test.case.name': 'bench case' });
     const result = resultOf('b-1', 'accuracy');
@@ -180,7 +180,7 @@ describe('Benchmark', () => {
 });
 
 describe('score()', () => {
-  it('sends a trace-level online result, without test.* attributes', () => {
+  it('IT-EVL-006 sends a trace-level online result, without test.* attributes', () => {
     const online = results.find((r) => attrs(r)['gen_ai.evaluation.name'] === 'session_quality')!;
     expect(online['traceId']).toBe(evaluated.cases[0].traceId);
     expect(attrs(online)['opensearch.gen_ai.evaluation.level']).toBe('trace');

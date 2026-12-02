@@ -27,7 +27,7 @@ afterAll(async () => {
 });
 
 describe('OTLP/gRPC', () => {
-  it('exports spans and evaluation results', async () => {
+  it('IT-OTLP-001 exports spans and evaluation results', async () => {
     const agent = observe({ name: 'grpc_agent', op: Op.INVOKE_AGENT }, (q: string) => `ok:${q}`);
     agent('ping');
     await provider.forceFlush();

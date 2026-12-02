@@ -101,7 +101,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(gunzipSync(request.body).length).toBeGreaterThan(0);
   });
 
-  it('retries a 503, then a 429 after its Retry-After, and succeeds', async () => {
+  it('IT-EXP-001 retries a 503, then a 429 after its Retry-After, and succeeds', async () => {
     const service = unique('it-exp-retry');
     const stub = await osisStub((_req, index) =>
       index === 0 ? { status: 503 } : index === 1 ? { status: 429, headers: { 'retry-after': '0.05' } } : undefined,

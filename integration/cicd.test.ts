@@ -93,7 +93,7 @@ const cicdOf = (doc: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(attrs(doc)).filter(([k]) => k.startsWith('cicd.')));
 
 describe('cicd.pipeline.* from the CI environment', () => {
-  it.each(CASES)('%s: on the agent root span and on the results', (ci, _env, _override, expected) => {
+  it.each(CASES)('IT-CI-001 %s: on the agent root span and on the results', (ci, _env, _override, expected) => {
     const root = spans.find((s) => attrs(s)['test.case.id'] === `${ci}-case`)!;
     expect(root['name']).toBe('invoke_agent ci_agent');
     expect(cicdOf(root)).toEqual(expected);

@@ -1316,7 +1316,7 @@ describe('judge trace id from offline scorers', () => {
 });
 
 describe('scored: a case with scores but no verdict (ts#116)', () => {
-  it('evaluate() counts it neither passed nor failed, like OpenSearch Dashboards', () => {
+  it('UT-BEN-002 evaluate() counts it neither passed nor failed, like OpenSearch Dashboards', () => {
     const log = quiet();
     const relevance = () => 0.42; // no threshold, label or passed: no verdict
     const result = evaluate({ name: 'no-verdict', task: () => 'answer', data: [{ input: 'q' }], scores: [relevance] });
@@ -1332,7 +1332,7 @@ describe('scored: a case with scores but no verdict (ts#116)', () => {
     log.mockRestore();
   });
 
-  it('error > fail > pass > scored, and pass rate is pass / (pass + fail)', () => {
+  it('UT-BEN-001 error > fail > pass > scored, and pass rate is pass / (pass + fail)', () => {
     const log = quiet();
     const bm = new Benchmark('mixed');
     bm.log({ caseId: 'p', scores: [{ name: 'q', value: 1, threshold: 0.5 }, { name: 'r', value: 0.3 }] });
@@ -1350,7 +1350,7 @@ describe('scored: a case with scores but no verdict (ts#116)', () => {
     log.mockRestore();
   });
 
-  it('rejects an unknown explicit status and names scored among the valid ones', () => {
+  it('UT-BEN-003 rejects an unknown explicit status and names scored among the valid ones', () => {
     const bm = new Benchmark('bad-status');
     expect(() => bm.log({ caseId: 'x', status: 'passed' as never })).toThrow(/pass, fail, error, scored/);
   });

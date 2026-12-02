@@ -115,7 +115,7 @@ describe.each([
   ['dsl', dsl],
   ['ppl', ppl],
 ])('OpenSearchTraceRetriever (%s)', (_language, retriever) => {
-  it('lists the agent roots of the service, newest first, with messages, agent and tokens', async () => {
+  it('IT-RET-002 lists the agent roots of the service, newest first, with messages, agent and tokens', async () => {
     const roots = await retriever.listRootSpans({ services: [SERVICE] });
     // The judge's chat span is not an agent root, though Data Prepper marks it; offline runs are skipped.
     expect(roots.map((r) => r.name).sort()).toEqual(
@@ -130,37 +130,37 @@ describe.each([
     expect(online[0].startTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
   });
 
-  it('returns the marked agent span behind an HTTP root, not the server span', async () => {
+  it('IT-RET-003 returns the marked agent span behind an HTTP root, not the server span', async () => {
     const [root] = await retriever.listRootSpans({ services: [SERVICE], agentName: 'support_bot' });
     expect(root.name).toBe('invoke_agent support_bot');
     expect(root.parentSpanId).not.toBe('');
     expect(root.raw['attributes']).toMatchObject({ 'derived.gen_ai.is_root': true });
   });
 
-  it('filters by agent name, one or several, on the server', async () => {
+  it('IT-RET-005 filters by agent name, one or several, on the server', async () => {
     expect((await retriever.listRootSpans({ services: [SERVICE], agentName: AGENT })).length).toBe(2);
     expect((await retriever.listRootSpans({ services: [SERVICE], agentName: [AGENT, 'support_bot'] })).length).toBe(3);
     expect(await retriever.listRootSpans({ services: [SERVICE], agentName: 'nobody' })).toEqual([]);
   });
 
-  it('skips offline runs by default and lists them with excludeTestRuns: false', async () => {
+  it('IT-RET-006 skips offline runs by default and lists them with excludeTestRuns: false', async () => {
     const all = await retriever.listRootSpans({ services: [SERVICE], agentName: AGENT, excludeTestRuns: false });
     expect(all).toHaveLength(4);
     const runIds = all.map((r) => (r.raw['attributes'] as Record<string, unknown>)['test.suite.run.id']).filter(Boolean);
     expect(runIds.sort()).toEqual([offlineRunId, benchRunId].sort());
   });
 
-  it('applies maxResults after the filters', async () => {
+  it('IT-RET-007 applies maxResults after the filters', async () => {
     const [newest] = await retriever.listRootSpans({ services: [SERVICE], agentName: AGENT, maxResults: 1 });
     expect(newest.traceId).toBe(second);
   });
 
-  it('filters by start time', async () => {
+  it('IT-RET-008 filters by start time', async () => {
     expect(await retriever.listRootSpans({ services: [SERVICE], since: new Date(Date.now() + 3600_000) })).toEqual([]);
     expect((await retriever.listRootSpans({ services: [SERVICE], since: new Date(Date.now() - 3600_000) })).length).toBe(3);
   });
 
-  it('gets every span of the conversation, grouped by trace in order', async () => {
+  it('IT-RET-009 gets every span of the conversation, grouped by trace in order', async () => {
     const session = await retriever.getTraces(CONVERSATION);
     expect(session.sessionId).toBe(CONVERSATION);
     // The two online traces and the two offline ones carry the conversation id.
@@ -175,7 +175,7 @@ describe.each([
     expect(session.truncated).toBe(false);
   });
 
-  it('reports truncation by maxSpans and maxTraces', async () => {
+  it('IT-RET-010 reports truncation by maxSpans and maxTraces', async () => {
     expect((await retriever.getTraces(CONVERSATION, 2)).truncated).toBe(true);
     const one = await retriever.getTraces(CONVERSATION, undefined, { maxTraces: 1 });
     expect(one.traces.map((t) => t.traceId)).toEqual([first]);
@@ -194,7 +194,7 @@ describe.each([
 });
 
 describe('DSL and PPL agree', () => {
-  it('on roots and on traces', async () => {
+  it('IT-RET-001 on roots and on traces', async () => {
     const options = { services: [SERVICE], excludeTestRuns: false };
     // Read both until the index has settled (a late span can land between two reads under load).
     const [fromDsl, fromPpl] = await waitFor(
@@ -229,7 +229,7 @@ describe('findEvaluatedTraceIds', () => {
   it.each([
     ['dsl', dsl],
     ['ppl', ppl],
-  ])('finds the traces a job already scored (%s)', async (_language, retriever) => {
+  ])('IT-RET-011 finds the traces a job already scored (%s)', async (_language, retriever) => {
     const ids = [first, second, '0123456789abcdef0123456789abcdef'];
     expect([...(await retriever.findEvaluatedTraceIds(ids, { evaluator: 'it_online_judge' }))]).toEqual([second]);
     expect([...(await retriever.findEvaluatedTraceIds(ids, { evaluationName: 'helpfulness' }))]).toEqual([second]);
@@ -240,7 +240,7 @@ describe('findEvaluatedTraceIds', () => {
   it.each([
     ['dsl', 'otel-v1-no-such-index*'],
     ['ppl', 'otel-v1-no-such-index'],
-  ])('a missing evaluation index means nothing was evaluated (%s)', async (language, evaluationIndex) => {
+  ])('IT-RET-012 a missing evaluation index means nothing was evaluated (%s)', async (language, evaluationIndex) => {
     const retriever = new OpenSearchTraceRetriever({
       host: OPENSEARCH_URL,
       evaluationIndex,
