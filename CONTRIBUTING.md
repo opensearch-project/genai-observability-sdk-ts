@@ -65,6 +65,13 @@ docker compose -p sdkts-it -f integration/docker-compose.yml down -v
 Set `SDKTS_IT_OPENSEARCH_PORT`, `SDKTS_IT_OTLP_HTTP_PORT` or `SDKTS_IT_OTLP_GRPC_PORT` when a port is
 taken (and `SDKTS_IT_OPENSEARCH_URL`, `SDKTS_IT_OTLP_HTTP_URL`, `SDKTS_IT_OTLP_GRPC_URL` for the tests).
 
+### Test scenarios
+
+`tests/SCENARIOS.md` (unit) and `integration/SCENARIOS.md` list the behaviors both SDKs (this one
+and the Python SDK) test, each with a stable id such as `IT-RET-001`. Put the id at the start of
+the test name. `pnpm check:scenarios` (run in CI) fails when a listed id has no test or a test
+names an id that is not listed. Add a scenario to both SDKs, with the same id and wording.
+
 ### Project Structure
 
 ```
