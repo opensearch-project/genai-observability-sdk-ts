@@ -8,6 +8,8 @@
  * retriever's DSL and PPL reads.
  */
 
+import { Client } from '@opensearch-project/opensearch';
+import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws';
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { observe, Op, OpenSearchTraceRetriever, register, score } from '../src/index.js';
@@ -81,6 +83,21 @@ describe('OpenSearchTraceRetriever with SigV4', () => {
     expect(aos.received.every((r) => r.problem === undefined)).toBe(true);
   });
 
+  it.each(['dsl', 'ppl'] as const)("IT-SIG-008 signs %s reads with the client library's own SigV4 signer", async (queryLanguage) => {
+    const before = aos.received.length;
+    const client = new Client({
+      ...AwsSigv4Signer({ region: 'us-west-2', service: 'es', getCredentials: async () => CREDS }),
+      node: aos.url,
+    });
+    const retriever = new OpenSearchTraceRetriever({ client, queryLanguage });
+    const [root] = await retriever.listRootSpans({ services: [SERVICE] });
+    expect((await retriever.getTraces(root.traceId)).traces.map((t) => t.traceId)).toEqual([root.traceId]);
+    expect([...(await retriever.findEvaluatedTraceIds([root.traceId, '0123456789abcdef0123456789abcdef']))]).toEqual([root.traceId]);
+    const reads = aos.received.slice(before);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((r) => r.problem === undefined)).toBe(true);
+  });
+
   it('IT-SIG-003 signs for aoss with explicit region, service and credentials', async () => {
     const retriever = new OpenSearchTraceRetriever({
       host: aoss.url,
@@ -103,7 +120,7 @@ describe('OpenSearchTraceRetriever with SigV4', () => {
     expect(aos.received[before].problem).toBe('signature does not match the request');
   });
 
-  it('an unsigned client is rejected by the signing proxy', async () => {
+  it('IT-SIG-009 an unsigned client is rejected by the signing proxy', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: aos.url, maxRetries: 0 });
     await expect(retriever.listRootSpans()).rejects.toMatchObject({ meta: { statusCode: 403 } });
   });

@@ -9,7 +9,7 @@ import { register } from '../src/register.js';
 import { AWSSigV4OTLPExporter } from '../src/exporters.js';
 
 describe('package entry point', () => {
-  it('re-exports the public API from its modules', () => {
+  it('UT-PKG-002 re-exports the public API from its modules', () => {
     expect(sdk.observe).toBe(observe);
     expect(sdk.score).toBe(score);
     expect(sdk.register).toBe(register);

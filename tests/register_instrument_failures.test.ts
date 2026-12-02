@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 describe('register() instrumentation failures', () => {
-  it('resolves when an instrumentation fails to enable, warning once with the package name', async () => {
+  it('UT-AUTO-009 resolves when an instrumentation fails to enable, warning once with the package name', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(OpenAIInstrumentation.prototype, 'enable').mockImplementation(() => {
       throw new Error('patch failed');
@@ -38,7 +38,7 @@ describe('register() instrumentation failures', () => {
     expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('instrumentation-openai'))).toHaveLength(1);
   });
 
-  it('autoInstrument() skips one whose setTracerProvider throws and enables the rest', async () => {
+  it('UT-AUTO-006 autoInstrument() skips one whose setTracerProvider throws and enables the rest', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     provider = await register({ exporter: new InMemorySpanExporter(), logs: false, setGlobal: false, autoInstrument: false });
     const enabled = await autoInstrument(provider, [

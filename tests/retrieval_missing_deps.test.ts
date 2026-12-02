@@ -16,7 +16,7 @@ const notInstalled = (name: string) => () => Promise.reject(new Error(`Cannot fi
 const CREDS = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'test-secret-key', sessionToken: 'tok' };
 
 describe('optional dependencies', () => {
-  it('a missing client rejects the first query with an install hint, and no unhandled rejection', async () => {
+  it('UT-RET-060 a missing client rejects the first query with an install hint, and no unhandled rejection', async () => {
     optionalModules.opensearch = notInstalled('@opensearch-project/opensearch');
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);
@@ -32,7 +32,7 @@ describe('optional dependencies', () => {
     }
   });
 
-  it('a missing @aws-sdk/credential-providers is explained, for SigV4 without credentials', async () => {
+  it('UT-RET-061 a missing @aws-sdk/credential-providers is explained, for SigV4 without credentials', async () => {
     optionalModules.credentialProviders = notInstalled('@aws-sdk/credential-providers');
     const retriever = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1', auth: { type: 'awsSigV4', region: 'us-east-1' } });
     await expect(retriever.listRootSpans()).rejects.toThrow(/'@aws-sdk\/credential-providers' is required/);
@@ -61,7 +61,7 @@ describe('optional dependencies', () => {
     }
   });
 
-  it('the real default chain reads credentials from the environment', async () => {
+  it('UT-RET-002 the real default chain reads credentials from the environment', async () => {
     vi.stubEnv('AWS_ACCESS_KEY_ID', 'AKIDENVEXAMPLE');
     vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'env-secret-key');
     vi.stubEnv('AWS_SESSION_TOKEN', 'env-token');
@@ -78,7 +78,7 @@ describe('optional dependencies', () => {
     }
   });
 
-  it('finds the signer on the default export of a CommonJS interop module', async () => {
+  it('UT-RET-001 finds the signer on the default export of a CommonJS interop module', async () => {
     const aws = (await real.opensearchAws()) as { AwsSigv4Signer: (o: unknown) => unknown };
     const signer = vi.fn((o: unknown) => aws.AwsSigv4Signer(o));
     optionalModules.opensearchAws = async () => ({ default: { AwsSigv4Signer: signer } });

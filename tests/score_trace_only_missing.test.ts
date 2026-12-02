@@ -13,7 +13,7 @@ logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogReco
 describe('score() without TraceOnlyContextProcessor', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('warns once that trace-level results lose their trace id', () => {
+  it('UT-SCO-030 warns once that trace-level results lose their trace id', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const traceId = 'abcdef1234567890abcdef1234567890';
     score({ name: 'task_success', value: 1, traceId });

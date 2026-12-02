@@ -241,7 +241,7 @@ describe('findEvaluatedTraceIds (DSL)', () => {
 });
 
 describe('DSL responses of other shapes', () => {
-  it('reads responses without a body wrapper, hits without _source, and no aggregations', async () => {
+  it('UT-RET-058 reads responses without a body wrapper, hits without _source, and no aggregations', async () => {
     const docs = [span({ traceId: 'a', spanId: '1' })];
     const inner = fakeSearch(docs);
     // An older client: the response is the body, hits are documents without _source.
@@ -260,7 +260,7 @@ describe('DSL responses of other shapes', () => {
     expect((await empty.getTraces('a')).traces).toEqual([]);
   });
 
-  it('skips hits without a trace id, and keys documents with snake_case ids', async () => {
+  it('UT-RET-059 skips hits without a trace id, and keys documents with snake_case ids', async () => {
     const docs = [
       span({ traceId: 'a', spanId: '1' }),
       { ...span({ traceId: '', spanId: '2' }), traceId: undefined },

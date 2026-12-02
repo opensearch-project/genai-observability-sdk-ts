@@ -4,7 +4,8 @@
 
 /**
  * Checks that every scenario id listed in tests/SCENARIOS.md and integration/SCENARIOS.md has a
- * test whose name carries it, and that tests name only listed ids. Exits 1 otherwise.
+ * test whose name carries it, and that tests name only listed ids. Exits 1 otherwise. Ids this
+ * SDK does not implement are listed, with the reason, in scripts/scenario-exemptions.json.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -31,6 +32,13 @@ function idsInTests(file) {
   return [...titles].flatMap((m) => m[2].match(ID) ?? []);
 }
 
+/** Ids this SDK does not implement, with the reason (scripts/scenario-exemptions.json). */
+const exempt = new Map(
+  Object.entries(JSON.parse(readFileSync(join(root, 'scripts/scenario-exemptions.json'), 'utf8'))).filter(
+    ([id]) => !id.startsWith('_'),
+  ),
+);
+
 let failed = false;
 const fail = (message) => {
   failed = true;
@@ -50,12 +58,17 @@ for (const suite of SUITES) {
   }
   for (const id of listed) {
     if (!id.startsWith(suite.prefix)) fail(`${suite.list}: ${id} does not belong in this list`);
+    if (exempt.has(id)) {
+      if (tested.has(id)) fail(`${id} has a test now: remove it from scripts/scenario-exemptions.json`);
+      continue;
+    }
     if (!tested.has(id)) fail(`${suite.list}: ${id} has no test`);
   }
   for (const [id, files] of tested) {
     if (!listed.has(id)) fail(`${files.join(', ')}: ${id} is not listed in ${suite.list}`);
   }
-  console.log(`${suite.list}: ${listed.size} scenarios, ${tested.size} with tests`);
+  const skipped = [...listed].filter((id) => exempt.has(id)).length;
+  console.log(`${suite.list}: ${listed.size} scenarios, ${tested.size} with tests, ${skipped} not implemented here (see exemptions)`);
 }
 
 process.exit(failed ? 1 : 0);

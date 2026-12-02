@@ -71,20 +71,20 @@ afterAll(async () => {
 });
 
 describe('an OpenAIInstrumentation the app registered first', () => {
-  it('keeps the patch: the chat span goes to the app pipeline, once', async () => {
+  it('IT-AUTO-005 keeps the patch: the chat span goes to the app pipeline, once', async () => {
     const [appChat] = await waitFor(() => spansOf(APP_SERVICE), undefined, { what: 'the app chat span' });
     expect(attrs(appChat)['gen_ai.request.model']).toBe('app-model');
     const sdkSpans = await waitFor(() => spansOf(SDK_SERVICE), undefined, { what: 'the SDK agent span' });
     expect(sdkSpans.map((s) => s['name'])).toEqual(['invoke_agent app_agent']);
   });
 
-  it('warns once, naming the option that turns it off', () => {
+  it('IT-AUTO-006 warns once, naming the option that turns it off', () => {
     const foreign = warnings.filter((m) => m.includes('already instrumented'));
     expect(foreign).toHaveLength(1);
     expect(foreign[0]).toContain('autoInstrument: { openai: false }');
   });
 
-  it('autoInstrument() skips an instrumentation that fails when wired to the provider', async () => {
+  it('IT-AUTO-003 autoInstrument() skips an instrumentation that fails when wired to the provider', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const enabled = await autoInstrument(provider, [
       { packageName: new URL('../tests/fixtures/throwing-instrumentation.mjs', import.meta.url).href, exportName: 'Throwing', supported: '*' },

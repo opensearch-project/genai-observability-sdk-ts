@@ -10,15 +10,15 @@ import {
 } from '../src/retrieval.js';
 
 describe('parseMessages', () => {
-  it('returns empty array for null', () => {
+  it('UT-RET-042 returns empty array for null', () => {
     expect(parseMessages(null)).toEqual([]);
   });
 
-  it('returns empty array for undefined-like null', () => {
+  it('UT-RET-042 returns empty array for undefined-like null', () => {
     expect(parseMessages(null)).toEqual([]);
   });
 
-  it('parses JSON string of messages', () => {
+  it('UT-RET-043 parses JSON string of messages', () => {
     const raw = JSON.stringify([
       { role: 'user', content: 'Hello' },
       { role: 'assistant', content: 'Hi!' },
@@ -31,7 +31,7 @@ describe('parseMessages', () => {
     expect(messages[1].content).toBe('Hi!');
   });
 
-  it('parses array of message objects directly', () => {
+  it('UT-RET-043 parses array of message objects directly', () => {
     const raw = [
       { role: 'user', content: 'test' },
     ];
@@ -41,38 +41,53 @@ describe('parseMessages', () => {
     expect(messages[0].content).toBe('test');
   });
 
-  it('handles invalid JSON string', () => {
+  it('UT-RET-042 handles invalid JSON string', () => {
     const result = parseMessages('not valid json');
     // Invalid JSON returns empty array
     expect(result).toHaveLength(0);
   });
 
-  it('handles single object JSON string', () => {
+  it('UT-RET-043 handles single object JSON string', () => {
     const raw = JSON.stringify({ role: 'system', content: 'You are helpful' });
     const messages = parseMessages(raw);
     expect(messages).toHaveLength(1);
     expect(messages[0].role).toBe('system');
   });
 
-  it('handles empty array', () => {
+  it('UT-RET-042 handles empty array', () => {
     expect(parseMessages([])).toEqual([]);
   });
 
-  it('skips null items in array', () => {
+  it('UT-RET-042 skips null items in array', () => {
     const raw = [null, { role: 'user', content: 'test' }, null];
     const messages = parseMessages(raw);
     expect(messages).toHaveLength(1);
     expect(messages[0].role).toBe('user');
   });
 
-  it('defaults role to unknown when missing', () => {
+  it('UT-RET-033 parses GenAI messages from their text parts, joined by newlines', () => {
+    const raw = JSON.stringify([
+      {
+        role: 'user',
+        parts: [
+          { type: 'text', content: 'first' },
+          { type: 'image', content: 'ignored' },
+          { type: 'text', content: 'second' },
+        ],
+      },
+      { role: 'assistant', parts: [{ type: 'tool_call', name: 'search' }] },
+    ]);
+    expect(parseMessages(raw)).toEqual([{ role: 'user', content: 'first\nsecond' }]);
+  });
+
+  it('UT-RET-044 defaults role to unknown when missing', () => {
     const raw = [{ content: 'no role' }];
     const messages = parseMessages(raw);
     expect(messages).toHaveLength(1);
     expect(messages[0].role).toBe('unknown');
   });
 
-  it('skips items with no content or parts', () => {
+  it('UT-RET-042 skips items with no content or parts', () => {
     const raw = [{ role: 'user' }];
     const messages = parseMessages(raw);
     // Items with neither parts nor content are skipped
@@ -81,7 +96,7 @@ describe('parseMessages', () => {
 });
 
 describe('extractMessagesFromDoc', () => {
-  it('extracts messages from events', () => {
+  it('UT-RET-045 extracts messages from events', () => {
     const doc = {
       attributes: {},
       events: [
@@ -105,7 +120,7 @@ describe('extractMessagesFromDoc', () => {
     expect(result.outputMessages[0].content).toBe('hello');
   });
 
-  it('falls back to span attributes when no events', () => {
+  it('UT-RET-045 falls back to span attributes when no events', () => {
     const doc = {
       attributes: {
         'gen_ai.input.messages': JSON.stringify([{ role: 'user', content: 'from attr' }]),
@@ -120,13 +135,29 @@ describe('extractMessagesFromDoc', () => {
     expect(result.outputMessages[0].content).toBe('response');
   });
 
-  it('returns empty arrays when no messages found', () => {
+  it('UT-RET-034 messages in span events win over span attributes', () => {
+    const doc = {
+      attributes: {
+        'gen_ai.input.messages': JSON.stringify([{ role: 'user', content: 'from attr' }]),
+        'gen_ai.output.messages': JSON.stringify([{ role: 'assistant', content: 'attr answer' }]),
+      },
+      events: [
+        { attributes: { 'gen_ai.input.messages': JSON.stringify([{ role: 'user', content: 'from event' }]) } },
+      ],
+    };
+    const result = extractMessagesFromDoc(doc);
+    expect(result.inputMessages).toEqual([{ role: 'user', content: 'from event' }]);
+    // No output messages in the events: the attribute is used for those.
+    expect(result.outputMessages).toEqual([{ role: 'assistant', content: 'attr answer' }]);
+  });
+
+  it('UT-RET-046 returns empty arrays when no messages found', () => {
     const result = extractMessagesFromDoc({});
     expect(result.inputMessages).toEqual([]);
     expect(result.outputMessages).toEqual([]);
   });
 
-  it('handles doc with no events array', () => {
+  it('UT-RET-046 handles doc with no events array', () => {
     const doc = { attributes: {} };
     const result = extractMessagesFromDoc(doc);
     expect(result.inputMessages).toEqual([]);
@@ -135,7 +166,7 @@ describe('extractMessagesFromDoc', () => {
 });
 
 describe('mapSpanDoc', () => {
-  it('maps a full span document', () => {
+  it('UT-RET-047 maps a full span document', () => {
     const doc = {
       traceId: 'trace-1',
       spanId: 'span-1',
@@ -171,7 +202,7 @@ describe('mapSpanDoc', () => {
     expect(span.raw).toBe(doc);
   });
 
-  it('handles missing attributes gracefully', () => {
+  it('UT-RET-048 handles missing attributes gracefully', () => {
     const doc = {};
     const span = mapSpanDoc(doc);
     expect(span.traceId).toBe('');
@@ -186,7 +217,7 @@ describe('mapSpanDoc', () => {
     expect(span.outputTokens).toBe(0);
   });
 
-  it('prefers response model over request model', () => {
+  it('UT-RET-049 prefers response model over request model', () => {
     const doc = {
       attributes: {
         'gen_ai.request.model': 'gpt-4',
@@ -197,7 +228,7 @@ describe('mapSpanDoc', () => {
     expect(span.model).toBe('gpt-4-turbo');
   });
 
-  it('supports snake_case field names', () => {
+  it('UT-RET-032 supports snake_case field names', () => {
     const doc = {
       trace_id: 'trace-2',
       span_id: 'span-2',
@@ -209,9 +240,11 @@ describe('mapSpanDoc', () => {
     expect(span.traceId).toBe('trace-2');
     expect(span.spanId).toBe('span-2');
     expect(span.parentSpanId).toBe('parent-2');
+    expect(span.startTime).toBe('2024-01-01T00:00:00Z');
+    expect(span.endTime).toBe('2024-01-01T00:00:01Z');
   });
 
-  it('includes raw document reference', () => {
+  it('UT-RET-047 includes raw document reference', () => {
     const doc = { traceId: 'test', custom: 'data' };
     const span = mapSpanDoc(doc);
     expect(span.raw).toBe(doc);
@@ -226,7 +259,7 @@ describe('findEvaluatedTraceIds', () => {
     return retriever;
   }
 
-  it('looks up gen_ai.evaluation.result events in the evaluation index', async () => {
+  it('UT-RET-051 looks up gen_ai.evaluation.result events in the evaluation index', async () => {
     const calls: Record<string, unknown>[] = [];
     const retriever = withClient(async (opts) => {
       calls.push(opts);
@@ -243,7 +276,7 @@ describe('findEvaluatedTraceIds', () => {
     expect(filter).toContainEqual({ terms: { traceId: ['t1', 't2'] } });
   });
 
-  it('uses a custom evaluation index', async () => {
+  it('UT-RET-052 uses a custom evaluation index', async () => {
     let index: unknown;
     const retriever = withClient(async (opts) => {
       index = opts.index;
@@ -253,14 +286,14 @@ describe('findEvaluatedTraceIds', () => {
     expect(index).toBe('my-evals-*');
   });
 
-  it('propagates search errors instead of reporting nothing evaluated', async () => {
+  it('UT-RET-031 propagates search errors instead of reporting nothing evaluated', async () => {
     const retriever = withClient(async () => {
       throw new Error('security_exception: no permissions');
     });
     await expect(retriever.findEvaluatedTraceIds(['t1'])).rejects.toThrow(/security_exception/);
   });
 
-  it('returns an empty set without querying for no trace ids', async () => {
+  it('UT-RET-053 returns an empty set without querying for no trace ids', async () => {
     let called = false;
     const retriever = withClient(async () => {
       called = true;
@@ -280,7 +313,7 @@ function stub(...responses: unknown[]) {
 }
 
 describe('mapSpanDoc agent identity', () => {
-  it('carries agent name and version', () => {
+  it('UT-RET-050 carries agent name and version', () => {
     const span = mapSpanDoc({ attributes: { 'gen_ai.agent.name': 'Weather', 'gen_ai.agent.version': 'v2' } });
     expect(span.agentName).toBe('Weather');
     expect(span.agentVersion).toBe('v2');
@@ -291,7 +324,7 @@ describe('mapSpanDoc agent identity', () => {
 describe('findEvaluatedTraceIds filters', () => {
   const filterOf = (search: ReturnType<typeof vi.fn>) => search.mock.calls[0][0].body.query.bool.filter;
 
-  it('counts any evaluator without a filter', async () => {
+  it('UT-RET-026 counts any evaluator without a filter', async () => {
     const { retriever, search } = stub({ body: {} });
     await retriever.findEvaluatedTraceIds(['t1']);
     expect(filterOf(search)).toEqual([
@@ -300,7 +333,7 @@ describe('findEvaluatedTraceIds filters', () => {
     ]);
   });
 
-  it('filters on the evaluator name', async () => {
+  it('UT-RET-026 filters on the evaluator name', async () => {
     const { retriever, search } = stub({ body: { aggregations: { by_trace: { buckets: [{ key: 't1' }] } } } });
     const found = await retriever.findEvaluatedTraceIds(['t1', 't2'], { evaluator: 'answer_quality_judge' });
     expect([...found]).toEqual(['t1']);
@@ -310,7 +343,7 @@ describe('findEvaluatedTraceIds filters', () => {
     expect(JSON.stringify(filterOf(search))).not.toContain('attributes.gen_ai.evaluation.name');
   });
 
-  it('filters on the evaluation name, or both', async () => {
+  it('UT-RET-026 filters on the evaluation name, or both', async () => {
     const { retriever, search } = stub({ body: {} }, { body: {} });
     await retriever.findEvaluatedTraceIds(['t1'], { evaluationName: 'answer_quality' });
     expect(filterOf(search)).toContainEqual({ term: { 'attributes.gen_ai.evaluation.name': 'answer_quality' } });
@@ -323,7 +356,7 @@ describe('findEvaluatedTraceIds filters', () => {
 });
 
 describe('response and document edge cases', () => {
-  it('parses messages from empty strings, parts without content and odd events', () => {
+  it('UT-RET-042 parses messages from empty strings, parts without content and odd events', () => {
     expect(parseMessages('')).toEqual([]);
     expect(parseMessages([{ role: 'user', parts: [{ type: 'text' }] }])).toEqual([{ role: 'user', content: '' }]);
     const doc = {

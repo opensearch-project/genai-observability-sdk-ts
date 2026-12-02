@@ -104,7 +104,7 @@ describe('cicd.pipeline.* from the CI environment', () => {
     expect(cicdOf(logged)).toEqual(expected);
   });
 
-  it('warns about an unknown override key', () => {
+  it('IT-CI-002 warns about an unknown override key', () => {
     expect(warnings.some((m) => m.includes('ignoring "cicd.bogus"'))).toBe(true);
   });
 });

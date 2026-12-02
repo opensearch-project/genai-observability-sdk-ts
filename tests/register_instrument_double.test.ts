@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe('register() and an OpenAIInstrumentation the app registers itself', () => {
-  it('registered after register(): OpenAI is instrumented once (the app\'s replaces ours)', async () => {
+  it('UT-AUTO-011 registered after register(): OpenAI is instrumented once (the app\'s replaces ours)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const ours = new InMemorySpanExporter();
     const provider = await register({ exporter: ours, batch: false, logs: false, setGlobal: false });

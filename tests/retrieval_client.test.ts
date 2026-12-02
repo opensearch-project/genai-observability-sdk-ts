@@ -59,7 +59,7 @@ describe('SigV4 auth', () => {
     );
   });
 
-  it('a request signed with other credentials is rejected (the check is real)', async () => {
+  it('UT-RET-001 a request signed with other credentials is rejected (the check is real)', async () => {
     stub = await startSigV4Stub({ ...CREDS, secretAccessKey: 'another-secret', region: 'us-west-2', service: 'es' });
     const retriever = new OpenSearchTraceRetriever({
       host: stub.url,
@@ -70,7 +70,7 @@ describe('SigV4 auth', () => {
     expect(stub.received[0].problem).toBe('signature does not match the request');
   });
 
-  it('calls a credentials function, and again when the credentials expire', async () => {
+  it('UT-RET-054 calls a credentials function, and again when the credentials expire', async () => {
     stub = await startSigV4Stub({ ...CREDS, region: 'us-east-1', service: 'es' }, { reply: () => ({}) });
     const provider = vi.fn(async () => ({ ...CREDS, expiration: new Date(Date.now() - 1000) }));
     const retriever = new OpenSearchTraceRetriever({
@@ -84,7 +84,7 @@ describe('SigV4 auth', () => {
     expect(stub.received.every((r) => r.problem === undefined)).toBe(true);
   });
 
-  it('signs PPL requests too', async () => {
+  it('UT-RET-001 signs PPL requests too', async () => {
     stub = await startSigV4Stub(
       { ...CREDS, region: 'us-east-1', service: 'es' },
       { reply: () => ({ schema: [{ name: 'traceId', type: 'string' }], datarows: [] }) },
@@ -105,7 +105,7 @@ describe('SigV4 auth', () => {
     );
   });
 
-  it('rejects an unknown auth type or service', () => {
+  it('UT-RET-040 rejects an unknown auth type or service', () => {
     expect(() => new OpenSearchTraceRetriever({ auth: { type: 'basic' } as never })).toThrow(/auth.type must be "awsSigV4"/);
     expect(
       () => new OpenSearchTraceRetriever({ auth: { type: 'awsSigV4', region: 'r', service: 's3' as never } }),
@@ -117,7 +117,7 @@ describe('SigV4 auth', () => {
 describe('sigV4Problem (the test reference check)', () => {
   const base = { method: 'GET', url: '/', body: Buffer.alloc(0) };
   const expected = { ...CREDS, region: 'us-east-1', service: 'es' };
-  it('names what is wrong', () => {
+  it('UT-RET-001 names what is wrong', () => {
     expect(sigV4Problem({ ...base, headers: {} }, expected)).toMatch(/malformed/);
     const auth = (key: string, region = 'us-east-1', service = 'es') =>
       `AWS4-HMAC-SHA256 Credential=${key}/20260101/${region}/${service}/aws4_request, SignedHeaders=host;x-amz-date, Signature=${'0'.repeat(64)}`;
@@ -146,7 +146,7 @@ describe('client options', () => {
     expect(transport['compression']).toBe('gzip');
   });
 
-  it('sets basic auth and skips certificate checks when asked', async () => {
+  it('UT-RET-055 sets basic auth and skips certificate checks when asked', async () => {
     const retriever = new OpenSearchTraceRetriever({
       host: 'https://127.0.0.1:1',
       auth: { username: 'admin', password: 'pw' },
@@ -158,20 +158,24 @@ describe('client options', () => {
     expect(pool.connections[0].headers['authorization']).toBe(`Basic ${Buffer.from('admin:pw').toString('base64')}`);
   });
 
-  it('keeps the client defaults when nothing is set', async () => {
+  it('UT-RET-056 keeps the client defaults when nothing is set', async () => {
     const transport = await transportOf(new OpenSearchTraceRetriever());
     expect(transport['requestTimeout']).toBe(30000);
     expect(transport['maxRetries']).toBe(3);
   });
 
-  it('validates requestTimeout and maxRetries', () => {
+  it('UT-RET-035 requestTimeout must be a finite number greater than 0', () => {
     for (const requestTimeout of [0, -1, NaN, Infinity, '5' as never]) {
       expect(() => new OpenSearchTraceRetriever({ requestTimeout })).toThrow(/requestTimeout must be/);
     }
+    expect(() => new OpenSearchTraceRetriever({ requestTimeout: 0.5 })).not.toThrow();
+  });
+
+  it('UT-RET-036 maxRetries must be an integer of 0 or more', () => {
     for (const maxRetries of [-1, 1.5, NaN, '2' as never]) {
       expect(() => new OpenSearchTraceRetriever({ maxRetries })).toThrow(/maxRetries must be/);
     }
-    expect(() => new OpenSearchTraceRetriever({ requestTimeout: 0.5, maxRetries: 0 })).not.toThrow();
+    expect(() => new OpenSearchTraceRetriever({ maxRetries: 0 })).not.toThrow();
   });
 
   it('UT-RET-007 rejects clientOptions keys the retriever sets itself', () => {
@@ -188,7 +192,7 @@ describe('client options', () => {
     expect(() => new OpenSearchTraceRetriever({ clientOptions: null as never })).toThrow(/clientOptions must be an object/);
   });
 
-  it('uses a given client as is', async () => {
+  it('UT-RET-008 uses a given client as is', async () => {
     const search = vi.fn(async () => ({ body: {} }));
     const client = { search };
     const retriever = new OpenSearchTraceRetriever({ client, index: 'spans-*', evaluationIndex: 'evals-*', queryLanguage: 'dsl' });
@@ -217,7 +221,7 @@ describe('client options', () => {
     expect(() => new OpenSearchTraceRetriever({ client: null })).toThrow(/client must be/);
   });
 
-  it('validates queryLanguage', () => {
+  it('UT-RET-057 validates queryLanguage', () => {
     // PPL is the default (ts#114); DSL stays available.
     expect(new OpenSearchTraceRetriever().queryLanguage).toBe('ppl');
     expect(new OpenSearchTraceRetriever({ queryLanguage: 'dsl' }).queryLanguage).toBe('dsl');
@@ -291,7 +295,7 @@ describe('retryOnTimeout', () => {
     }
   });
 
-  it('is a boolean, and a connection option', () => {
+  it('UT-RET-037 is a boolean, and a connection option', () => {
     expect(() => new OpenSearchTraceRetriever({ retryOnTimeout: 'no' as never })).toThrow(/retryOnTimeout must be a boolean/);
     expect(() => new OpenSearchTraceRetriever({ client: {}, retryOnTimeout: false })).toThrow(/set retryOnTimeout on the client/);
   });

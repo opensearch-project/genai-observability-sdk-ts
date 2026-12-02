@@ -17,10 +17,11 @@ import {
   Op,
   register,
   score,
+  OpenSearchTraceRetriever,
   type BenchmarkResult,
   type BenchmarkSummary,
 } from '../src/index.js';
-import { attrs, EVALUATION_INDEX, LOGS_INDEX, OTLP_HTTP_URL, resultsOf, search, spansOf, unique, waitFor } from './helpers.js';
+import { attrs, EVALUATION_INDEX, LOGS_INDEX, OPENSEARCH_URL, OTLP_HTTP_URL, resultsOf, search, spansOf, unique, waitFor } from './helpers.js';
 
 const SERVICE = unique('it-evals');
 let provider: BasicTracerProvider;
@@ -151,7 +152,7 @@ describe('evaluate()', () => {
     });
   });
 
-  it('sends an error result for every scorer when the task throws', () => {
+  it('IT-EVL-019 sends an error result for every scorer when the task throws', () => {
     const errored = attrs(resultOf('error-case', 'exact_match'));
     expect(errored['error.type']).toBe('RangeError');
     expect(errored['gen_ai.evaluation.score.value']).toBeUndefined();
@@ -159,7 +160,7 @@ describe('evaluate()', () => {
 });
 
 describe('Benchmark', () => {
-  it('summarizes: a dict score with no verdict is scored, not passed', () => {
+  it('IT-EVL-007 summarizes: a dict score with no verdict is scored, not passed', () => {
     expect(summary).toMatchObject({ passCount: 1, failCount: 0, scoredCount: 1, errorCount: 1, passRate: 1, runName: 'bench run' });
   });
 
@@ -172,7 +173,7 @@ describe('Benchmark', () => {
     expect(attrs(result)).toMatchObject({ 'test.case.name': 'bench case', harness: 'custom', 'gen_ai.evaluation.score.label': 'pass' });
   });
 
-  it('log() without case() sends results without trace context, and errors as error results', () => {
+  it('IT-EVL-009 log() without case() sends results without trace context, and errors as error results', () => {
     expect(resultOf('b-2', 'latency_ms')['traceId']).toBe('');
     const errored = attrs(resultOf('b-3', 'accuracy'));
     expect(errored).toMatchObject({ 'error.type': 'TimeoutError', 'opensearch.gen_ai.evaluation.evaluator.name': 'deepeval' });
@@ -189,9 +190,32 @@ describe('score()', () => {
     expect(attrs(online)['gen_ai.evaluation.score.value']).toBe(5);
   });
 
-  it('routes evaluation results only to the evaluation index, not to the logs index', async () => {
+  it('IT-EVL-008 every result of a run carries the suite, run name, CI and run metadata, and goes to the evaluation index only', async () => {
+    const run = results.filter((r) => attrs(r)['test.suite.run.id'] === evaluated.summary.runId);
+    expect(run).toHaveLength(9);
+    for (const r of run) {
+      expect(r['eventName']).toBe('gen_ai.evaluation.result');
+      expect(attrs(r)).toMatchObject({
+        'test.suite.name': 'it-offline',
+        'opensearch.test.suite.run.name': 'integration run',
+        'cicd.pipeline.name': 'it',
+        'cicd.pipeline.run.id': '7',
+        dataset: 'it',
+      });
+    }
     const inLogs = await search(LOGS_INDEX, { term: { 'resource.attributes.service.name': SERVICE } });
     expect(inLogs).toEqual([]);
     expect(await search(EVALUATION_INDEX, { term: { eventName: 'gen_ai.evaluation.result' } }, 1)).toHaveLength(1);
+  });
+});
+
+describe('offline runs and traffic', () => {
+  it.each(['dsl', 'ppl'] as const)('IT-RET-026 offline runs in a service are not listed as its traffic, and are listed on request (%s)', async (queryLanguage) => {
+    const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
+    // Every agent run of the service is an evaluate() or Benchmark case.
+    expect(await retriever.listRootSpans({ services: [SERVICE] })).toEqual([]);
+    const all = await retriever.listRootSpans({ services: [SERVICE], excludeTestRuns: false });
+    const runIds = all.map((r) => attrs(r.raw)['test.suite.run.id']);
+    expect(runIds.sort()).toEqual([benchRunId, ...Array(3).fill(evaluated.summary.runId)].sort());
   });
 });

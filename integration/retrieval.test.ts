@@ -184,14 +184,18 @@ describe.each([
     expect(one.truncated).toBe(true);
   });
 
-  it('gets one trace by its id', async () => {
+  it('IT-RET-031 gets one trace by its id', async () => {
     const session = await retriever.getTraces(second);
     expect(session.traces.map((t) => t.traceId)).toEqual([second]);
     expect(session.traces[0].spans).toHaveLength(3);
   });
 
-  it('returns nothing for an unknown id', async () => {
+  it('IT-RET-032 returns nothing for an unknown id', async () => {
     expect((await retriever.getTraces('0123456789abcdef0123456789abcdef')).traces).toEqual([]);
+  });
+
+  it('IT-RET-033 a service filter that matches nothing returns no roots', async () => {
+    expect(await retriever.listRootSpans({ services: [`${SERVICE}-other`] })).toEqual([]);
   });
 });
 
@@ -253,9 +257,10 @@ describe('findEvaluatedTraceIds', () => {
 });
 
 describe('an index without GenAI spans', () => {
-  it.each(['dsl', 'ppl'] as const)('has no roots, and the evaluation index has no spans (%s)', async (queryLanguage) => {
+  it.each(['dsl', 'ppl'] as const)('IT-RET-025 has no roots and no traces, read on the evaluation index (%s)', async (queryLanguage) => {
     // The evaluation index maps none of the span fields the root rule names.
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: 'otel-v1-genai-evaluation*', queryLanguage });
     expect(await retriever.listRootSpans()).toEqual([]);
+    expect((await retriever.getTraces('missing')).traces).toEqual([]);
   });
 });

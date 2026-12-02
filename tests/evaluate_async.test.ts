@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 describe('evaluate() with an async task', () => {
-  it('returns a Promise, and each case is its own trace with test.* ids on the agent root span', async () => {
+  it('UT-EVL-018 returns a Promise, and each case is its own trace with test.* ids on the agent root span', async () => {
     const pending = evaluate({
       name: 'async-suite',
       runId: 'run_async_1',
@@ -87,7 +87,7 @@ describe('evaluate() with an async task', () => {
     expect(records.map(r => r.spanContext?.spanId)).toEqual(roots.map(r => r.spanContext().spanId));
   });
 
-  it('a rejected task gives every scorer an error result and does not call the scorers', async () => {
+  it('UT-EVL-023 a rejected task gives every scorer an error result and does not call the scorers', async () => {
     const scorer = vi.fn(() => 1);
     const result = await evaluate({
       name: 'async-reject',
@@ -106,7 +106,7 @@ describe('evaluate() with an async task', () => {
     expect(record.attributes['error.type']).toBe('RangeError');
   });
 
-  it('awaits a Promise returned by a non-async task', async () => {
+  it('UT-EVL-018 awaits a Promise returned by a non-async task', async () => {
     const result = await evaluate({
       name: 'promise-task',
       task: (q: unknown) => Promise.resolve(`a:${String(q)}`),
@@ -117,7 +117,7 @@ describe('evaluate() with an async task', () => {
     expect(result.cases[0].resultStatus).toBe('scored');
   });
 
-  it('returns a Promise for an observe()-wrapped async task (a plain function)', async () => {
+  it('UT-EVL-018 returns a Promise for an observe()-wrapped async task (a plain function)', async () => {
     const task = observe({ op: Op.INVOKE_AGENT }, async (q: unknown) => {
       await tick();
       return q;
@@ -127,13 +127,13 @@ describe('evaluate() with an async task', () => {
     expect((await pending).cases[0].output).toBe('q');
   });
 
-  it('with no case run, returns the result directly; await works either way', async () => {
+  it('UT-EVL-019 with no case run, returns the result directly; await works either way', async () => {
     const result = evaluate({ name: 'empty', task: async (q: unknown) => q, data: [], scores: [] });
     expect(result).not.toBeInstanceOf(Promise);
     expect((await result).summary.totalCases).toBe(0);
   });
 
-  it('throws invalid options synchronously, also for an async task', () => {
+  it('UT-EVL-020 throws invalid options synchronously, also for an async task', () => {
     expect(() => evaluate({ name: 'bad', runId: '', task: async (q: unknown) => q, data: [], scores: [] })).toThrow(
       'runId must be a non-empty string',
     );
@@ -141,7 +141,7 @@ describe('evaluate() with an async task', () => {
 });
 
 describe('evaluate() with async scorers', () => {
-  it('awaits an async LLM judge; its spans are its own trace and not stamped', async () => {
+  it('UT-EVL-033 awaits an async LLM judge; its spans are its own trace and not stamped', async () => {
     const judge = defineScorer(
       { name: 'plan_quality', evaluator: 'travel_plan_judge', evaluatorType: 'llm_judge', threshold: 0.5 },
       async (_input, output): Promise<EvalScore> =>
@@ -174,7 +174,7 @@ describe('evaluate() with async scorers', () => {
     expect(record.spanContext?.spanId).toBe(agentSpan.spanContext().spanId);
   });
 
-  it('runs judges as their own trace, also when evaluate() runs inside a span', async () => {
+  it('UT-EVL-033 runs judges as their own trace, also when evaluate() runs inside a span', async () => {
     const judge = defineScorer({ name: 'q', evaluatorType: 'llm_judge' }, async (): Promise<EvalScore> =>
       withObserve('judge', { op: Op.CHAT }, async (span) => {
         await tick();
@@ -196,7 +196,7 @@ describe('evaluate() with async scorers', () => {
     }
   });
 
-  it('an async judge that throws becomes an error result', async () => {
+  it('UT-EVL-022 an async judge that throws becomes an error result', async () => {
     const judge = defineScorer({ name: 'faithfulness', evaluatorType: 'llm_judge' }, async () => {
       await tick();
       throw new TypeError('judge returned malformed JSON');
@@ -215,7 +215,7 @@ describe('evaluate() with async scorers', () => {
     expect(JSON.stringify(records[0].attributes)).not.toContain('malformed');
   });
 
-  it('an async scorer resolving to an unusable value is an error result', async () => {
+  it('UT-EVL-008 an async scorer resolving to an unusable value is an error result', async () => {
     const result = await evaluate({
       name: 'async-bad-value',
       task: (q: unknown) => q,
@@ -227,7 +227,7 @@ describe('evaluate() with async scorers', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/scorer "judge" returned/));
   });
 
-  it('mixes sync and async scorers and an async task, keeping scorer order', async () => {
+  it('UT-EVL-034 mixes sync and async scorers and an async task, keeping scorer order', async () => {
     const result = await evaluate({
       name: 'mixed',
       task: async (q: unknown) => {
@@ -253,7 +253,7 @@ describe('evaluate() with async scorers', () => {
 });
 
 describe('evaluate() stays synchronous for sync callers', () => {
-  it('returns the result directly when the task and scorers are synchronous', () => {
+  it('UT-EVL-019 returns the result directly when the task and scorers are synchronous', () => {
     const result = evaluate({
       name: 'sync',
       task: (q: unknown) => `answer: ${String(q)}`,
@@ -269,7 +269,7 @@ describe('evaluate() keeps each case to its own spans with async tasks', () => {
   const stamped = (name: string) =>
     getFinishedSpans().filter(s => s.name === name && s.attributes['test.case.id'] !== undefined);
 
-  it('does not leave a case active after overlapping runs', async () => {
+  it('UT-BEN-011 does not leave a case active after overlapping runs', async () => {
     const slow = async (q: unknown) => {
       await tick();
       return agent(q);
@@ -286,7 +286,7 @@ describe('evaluate() keeps each case to its own spans with async tasks', () => {
     expect(stamped('unrelated')).toHaveLength(0);
   });
 
-  it('keeps the agent trace when a background span starts while the task awaits', async () => {
+  it('UT-EVL-035 keeps the agent trace when a background span starts while the task awaits', async () => {
     let fire!: () => void;
     const fired = new Promise<void>(resolve => (fire = resolve));
     const tracer = trace.getTracer('background');
@@ -320,7 +320,7 @@ describe('evaluate() keeps each case to its own spans with async tasks', () => {
     expect(result.cases[0].traceId).toBe(root.spanContext().traceId);
   });
 
-  it('where no context manager can be installed, stamps a lone run and no overlapping run', async () => {
+  it('UT-EVL-036 where no context manager can be installed, stamps a lone run and no overlapping run', async () => {
     context.disable();
     // Not Node: evaluate() cannot install AsyncLocalStorageContextManager.
     const versions = Object.getOwnPropertyDescriptor(process, 'versions')!;
@@ -379,7 +379,7 @@ describe('evaluate() links an agent root started in a fresh context to the only 
       .filter(s => s.name === name)
       .map(s => s.attributes['test.case.id']);
 
-  it('stamps a root started under context.with(ROOT_CONTEXT) and takes it as the case trace', async () => {
+  it('UT-EVL-035 stamps a root started under context.with(ROOT_CONTEXT) and takes it as the case trace', async () => {
     const tracer = trace.getTracer('server');
     const result = await evaluate({
       name: 'fresh',
@@ -404,7 +404,7 @@ describe('evaluate() links an agent root started in a fresh context to the only 
     expect(scoreRecords()[0].spanContext?.traceId).toBe(server.spanContext().traceId);
   });
 
-  it('stamps a root whose parent was extracted from incoming headers (a remote parent)', async () => {
+  it('UT-EVL-035 stamps a root whose parent was extracted from incoming headers (a remote parent)', async () => {
     propagation.setGlobalPropagator(traceparentPropagator);
     try {
       const remoteTrace = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -429,7 +429,7 @@ describe('evaluate() links an agent root started in a fresh context to the only 
     }
   });
 
-  it('prefers a root started in the task context over one attached as the only running case', async () => {
+  it('UT-EVL-035 prefers a root started in the task context over one attached as the only running case', async () => {
     const tracer = trace.getTracer('mixed');
     const result = await evaluate({
       name: 'prefer',
@@ -444,7 +444,7 @@ describe('evaluate() links an agent root started in a fresh context to the only 
     expect(result.cases[0].traceId).toBe(root.spanContext().traceId);
   });
 
-  it("does not attach one run's judge spans to another run's case", async () => {
+  it("UT-EVL-036 does not attach one run's judge spans to another run's case", async () => {
     const tracer = trace.getTracer('judge');
     const judge = async () => {
       tracer.startSpan('chat judge-model').end();
@@ -463,7 +463,7 @@ describe('evaluate() links an agent root started in a fresh context to the only 
     expect(judgeSpan.attributes['test.case.id']).toBeUndefined();
   });
 
-  it('does not guess with overlapping cases: a fresh-context root is not stamped', async () => {
+  it('UT-EVL-036 does not guess with overlapping cases: a fresh-context root is not stamped', async () => {
     const tracer = trace.getTracer('overlap');
     const fresh = async (q: unknown) => {
       await tick();

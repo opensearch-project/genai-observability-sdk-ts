@@ -42,20 +42,20 @@ afterEach(async () => {
 });
 
 describe('autoInstrument() with thrown values that are not Errors', () => {
-  it('warns with the value when the package throws one at import', async () => {
+  it('UT-AUTO-006 warns with the value when the package throws one at import', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     expect(await autoInstrument(p, [spec(THROWS_NON_ERROR, 'X')])).toEqual([]);
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]).toContain('instrumentation module exploded');
   });
 
-  it('warns with the value when the constructor throws one', async () => {
+  it('UT-AUTO-006 warns with the value when the constructor throws one', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     expect(await autoInstrument(p, [spec(EDGE, 'CtorThrowsNonError')])).toEqual([]);
     expect(warnings()[0]).toContain('cannot construct');
   });
 
-  it('warns with the value when setTracerProvider() throws one', async () => {
+  it('UT-AUTO-006 warns with the value when setTracerProvider() throws one', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     expect(await autoInstrument(p, [spec(EDGE, 'ProviderThrowsNonError')])).toEqual([]);
     expect(warnings()[0]).toContain('provider rejected');
@@ -63,7 +63,7 @@ describe('autoInstrument() with thrown values that are not Errors', () => {
 });
 
 describe('autoInstrument()', () => {
-  it('warns once for a package that fails to load in two concurrent calls', async () => {
+  it('UT-AUTO-009 warns once for a package that fails to load in two concurrent calls', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     const results = await Promise.all([
       autoInstrument(p, [spec(THROWS_NON_ERROR, 'X')]),
@@ -73,7 +73,7 @@ describe('autoInstrument()', () => {
     expect(warnings()).toHaveLength(1);
   });
 
-  it('does not enable an instrumentation that is already enabled', async () => {
+  it('UT-AUTO-004 does not enable an instrumentation that is already enabled', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     const before = edgeState()?.enableCalls ?? 0;
     expect(await autoInstrument(p, [spec(EDGE, 'AlreadyEnabled')])).toEqual([EDGE]);
@@ -82,7 +82,7 @@ describe('autoInstrument()', () => {
 });
 
 describe('autoInstrument() leaves functions wrapped by another instrumentation alone', () => {
-  it('wraps only its own targets, warns once, and unwraps only its own wraps', async () => {
+  it('UT-AUTO-010 wraps only its own targets, warns once, and unwraps only its own wraps', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     const { targets } = (await import(/* @vite-ignore */ EDGE)) as {
       targets: Record<'foreignA' | 'foreignB' | 'plain', { create: () => string }>;
@@ -104,7 +104,7 @@ describe('autoInstrument() leaves functions wrapped by another instrumentation a
   it.each([
     ['@opentelemetry/instrumentation-openai', 'OpenAIInstrumentation', 'autoInstrument: { openai: false }'],
     ['@opentelemetry/instrumentation-aws-sdk', 'AwsInstrumentation', 'autoInstrument: { awsSdk: false }'],
-  ])('names the option that turns %s off', async (packageName, exportName, option) => {
+  ])('UT-AUTO-010 names the option that turns %s off', async (packageName, exportName, option) => {
     const { WrapsTargets } = (await import(/* @vite-ignore */ EDGE)) as { WrapsTargets: new () => unknown };
     vi.doMock(packageName, () => ({ [exportName]: WrapsTargets }));
     const { autoInstrument, provider: p } = await freshRegister();
@@ -118,7 +118,7 @@ describe('register() guards itself against auto-instrumentation failures', () =>
   it.each([
     ['an Error', new Error('export getter failed'), 'export getter failed'],
     ['a value that is not an Error', 'export getter failed (string)', 'export getter failed (string)'],
-  ])('resolves and warns when loading throws %s', async (_kind, thrown, message) => {
+  ])('UT-AUTO-006 resolves and warns when loading throws %s', async (_kind, thrown, message) => {
     // A module whose default export throws on access: loadInstrumentation does not guard that read.
     vi.doMock('@opentelemetry/instrumentation-openai', () => ({
       OpenAIInstrumentation: undefined,

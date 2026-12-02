@@ -63,7 +63,7 @@ const agent = (name: string) =>
   });
 
 describe('a provider the application set up', () => {
-  it('evaluate() adds the TestCaseSpanProcessor and stamps overlapping runs apart', async () => {
+  it('IT-RUN-004 IT-RUN-005 evaluate() adds the TestCaseSpanProcessor and stamps overlapping runs apart', async () => {
     const [a, b] = await Promise.all([
       evaluate({ name: 'suite-a', task: (q) => agent('agent_a')(String(q)), data: [{ input: 'qa', caseId: 'a1' }], scores: [() => 1], agentName: 'declared' }),
       evaluate({ name: 'suite-b', task: (q) => agent('agent_b')(String(q)), data: [{ input: 'qb', caseId: 'b1' }], scores: [() => 1] }),
@@ -91,7 +91,7 @@ describe('a provider the application set up', () => {
     expect(attrs(forA)['gen_ai.agent.name']).toBe('declared');
   });
 
-  it('a provider the app built with a TestCaseSpanProcessor is used as is', async () => {
+  it('IT-RUN-006 a provider the app built with a TestCaseSpanProcessor is used as is', async () => {
     const own = new BasicTracerProvider({ resource: new Resource({ 'service.name': SERVICE }) });
     own.addSpanProcessor(new TestCaseSpanProcessor());
     own.addSpanProcessor(new BatchSpanProcessor(new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` })));
@@ -137,8 +137,23 @@ describe('a provider the application set up', () => {
   });
 });
 
+describe('no tracer provider', () => {
+  it('IT-EDGE-005 an offline run without a tracer provider still returns local results', async () => {
+    trace.disable();
+    try {
+      const result = await evaluate({ name: 'no-provider-local', task: (q) => `echo:${String(q)}`, data: [{ input: 'q', caseId: 'local-1' }], scores: [() => 1] });
+      expect(result.cases[0]).toMatchObject({ caseId: 'local-1', output: 'echo:q', resultStatus: 'scored', scores: { score: 1 } });
+      expect(result.cases[0].traceId).toBeUndefined();
+      expect(result.summary).toMatchObject({ totalCases: 1, scoredCount: 1 });
+    } finally {
+      trace.disable();
+      tracerProvider.register();
+    }
+  });
+});
+
 describe('a LoggerProvider without TraceOnlyContextProcessor', () => {
-  it('warns once that a trace-level result lost its trace id', async () => {
+  it('IT-EVL-023 warns once that a trace-level result lost its trace id', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const bare = new LoggerProvider({ processors: [] });
     logs.disable();
@@ -158,7 +173,7 @@ describe('a LoggerProvider without TraceOnlyContextProcessor', () => {
 });
 
 describe('the case root', () => {
-  it('a root started in the task context replaces one attached as the only running case', async () => {
+  it('IT-RUN-007 a root started in the task context replaces one attached as the only running case', async () => {
     const remote = trace.setSpanContext(ROOT_CONTEXT, {
       traceId: '1'.repeat(32),
       spanId: '2'.repeat(16),
@@ -187,7 +202,7 @@ describe('the case root', () => {
 });
 
 describe('agent identity on the case root', () => {
-  it("the agent's own name on its span wins over the declared one", async () => {
+  it("IT-RUN-008 the agent's own name on its span wins over the declared one", async () => {
     let name: unknown;
     await evaluate({
       name: 'own-name',

@@ -92,7 +92,7 @@ afterAll(async () => {
 });
 
 describe('Benchmark.case()', () => {
-  it('stamps a synchronous agent, and a failing one, whose case is still logged', () => {
+  it('IT-EVL-012 stamps a synchronous agent, and a failing one, whose case is still logged', () => {
     expect(bench.name).toBe('it-bench-flows');
     const sync = spans.find((s) => s['name'] === 'invoke_agent sync_agent' && attrs(s)['test.case.id'] === 'sync')!;
     const failed = spans.find((s) => s['name'] === 'invoke_agent failing_agent')!;
@@ -104,11 +104,11 @@ describe('Benchmark.case()', () => {
     expect(okResult['spanId']).toBe(sync['spanId']);
   });
 
-  it('a fail verdict of a name is not replaced by a later pass', () => {
+  it('IT-EVL-013 a fail verdict of a name is not replaced by a later pass', () => {
     expect(summary).toMatchObject({ failCount: 1, errorCount: 1, scoredCount: 1 });
   });
 
-  it('checks its arguments and the run state', () => {
+  it('IT-CFG-010 checks its arguments and the run state', () => {
     const b = new Benchmark('checks');
     expect(() => b.case({ caseId: '' }, () => 1)).toThrow(/caseId/);
     expect(() => b.case(null as never, () => 1)).toThrow(/caseId/);
@@ -127,14 +127,14 @@ describe('Benchmark.case()', () => {
 });
 
 describe('local result keys', () => {
-  it('give each evaluator of a shared name its own key, and its own result in the index', () => {
+  it('IT-EDGE-003 give each evaluator of a shared name its own key, and its own result in the index', () => {
     const shared = results.filter((r) => attrs(r)['test.case.id'] === 'shared-name');
     expect(shared.map((r) => attrs(r)['opensearch.gen_ai.evaluation.evaluator.name'] ?? null).sort()).toEqual(
       ['deepeval', 'ragas', null, null].sort(),
     );
   });
 
-  it('keep the failing value, and name an anonymous scorer "score"', () => {
+  it('IT-EVL-013 IT-EVL-014 keep the failing value, and name an anonymous scorer "score"', () => {
     expect(keyed.cases[0].scores['accuracy']).toBe(0.2);
     expect(keyed.cases[0].verdicts?.['accuracy']).toBe('fail');
     expect(keyed.cases[0].verdicts?.['score']).toBe('fail');
@@ -142,14 +142,14 @@ describe('local result keys', () => {
     expect(names).toEqual(expect.arrayContaining(['accuracy', 'note', 'score', 'x']));
   });
 
-  it('warn about a declaration that reached no result, also for a scorer without an evaluator', () => {
+  it('IT-EDGE-003 warn about a declaration that reached no result, also for a scorer without an evaluator', () => {
     const text = warn.mock.calls.map((c) => String(c[0])).join('\n');
     expect(text).toMatch(/\(evaluator none\) declares threshold/);
   });
 });
 
 describe('warnings and odd errors', () => {
-  it('names the evaluator a declaration belongs to, and warns once per process', async () => {
+  it('IT-EVL-015 names the evaluator a declaration belongs to, and warns once per process', async () => {
     const other = () => ({ name: 'm', value: 1, evaluator: 'ragas' });
     const byFunctionName = defineScorer({ threshold: 1 }, function wrapperMetric() {
       return other();
@@ -169,7 +169,7 @@ describe('warnings and odd errors', () => {
     expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('(evaluator unset) applied to no score'))).toHaveLength(1);
   });
 
-  it('records the type of thrown non-Errors, and ignores ids that are not hex', async () => {
+  it('IT-EVL-016 records the type of thrown non-Errors, and ignores ids that are not hex', async () => {
     const stripped = new Error('no constructor name');
     Object.defineProperty(stripped, 'constructor', { value: undefined });
     stripped.name = '';
@@ -210,5 +210,29 @@ describe('the BenchmarkCase handle', () => {
     );
     expect([result['traceId'], result['spanId']]).toEqual(ids);
     expect(attrs(result)).toMatchObject({ 'test.case.id': 'h-1', 'test.case.name': 'handle' });
+  });
+
+  it('IT-EVL-009 log() inside case() is parented to the case root; an error result outside a case has no trace context', async () => {
+    const b = new Benchmark('it-log-inside');
+    let ids: [string | undefined, string | undefined] = [undefined, undefined];
+    await b.case({ caseId: 'inside-1' }, async (c) => {
+      await Promise.resolve(syncAgent('i'));
+      ids = [c.traceId, c.spanId];
+      b.log({ scores: [{ name: 'inside_relevance', value: 0.42 }], evaluator: 'external-judge' });
+    });
+    b.log({ caseId: 'outside-1', error: 'timeout', errorType: 'TimeoutError', scores: [{ name: 'outside_accuracy' }] });
+    b.close();
+    await provider.forceFlush();
+    const docs = await waitFor(
+      async () => (await resultsOf(SERVICE)).filter((r) => attrs(r)['test.suite.name'] === 'it-log-inside'),
+      (d) => d.length >= 2,
+      { what: 'the log() results' },
+    );
+    const inside = docs.find((d) => attrs(d)['gen_ai.evaluation.name'] === 'inside_relevance')!;
+    expect([inside['traceId'], inside['spanId']]).toEqual(ids);
+    expect(attrs(inside)).toMatchObject({ 'test.case.id': 'inside-1', 'opensearch.gen_ai.evaluation.evaluator.name': 'external-judge' });
+    const outside = docs.find((d) => attrs(d)['gen_ai.evaluation.name'] === 'outside_accuracy')!;
+    expect(attrs(outside)['error.type']).toBe('TimeoutError');
+    expect([outside['traceId'], outside['spanId']]).toEqual(['', '']);
   });
 });

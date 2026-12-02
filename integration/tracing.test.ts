@@ -89,7 +89,8 @@ async function runFlows(): Promise<number> {
   // Errors: sync throw and async rejection.
   await swallow(() => observe(function failsSync() { throw new TypeError('sync failure'); })());
   await swallow(() => observe(async function failsAsync() { throw new Error('async failure'); })());
-  count += 2;
+  await swallow(() => observe({ name: 'flaky_tool', op: Op.EXECUTE_TOOL }, () => { throw new Error('tool failed'); })());
+  count += 3;
 
   // Generators: drained, returned early, thrown into, failing.
   traced([...observe(function* counter() { yield 1; yield 2; })()]);
@@ -195,7 +196,7 @@ afterAll(async () => {
 });
 
 describe('observe() spans in OpenSearch', () => {
-  it('a plain function: its name, its input by parameter name, its output, no GenAI attributes', () => {
+  it('IT-TRC-003 a plain function: its name, its input by parameter name, its output, no GenAI attributes', () => {
     const doc = one('greet');
     expect(doc['kind']).toBe('SPAN_KIND_INTERNAL');
     expect((doc['resource'] as Doc)['attributes']).toMatchObject({ 'service.name': SERVICE, 'service.version': '9.9.9' });
@@ -204,7 +205,7 @@ describe('observe() spans in OpenSearch', () => {
     expect(attrs(doc)['gen_ai.operation.name']).toBeUndefined();
   });
 
-  it('enrich() sets every known field, keeps an output set inside, and skips empty values', () => {
+  it('IT-TRC-002 enrich() sets every known field and skips empty values; the service version and a failed tool are stored', () => {
     const doc = one('chat llm_call');
     expect(doc['kind']).toBe('SPAN_KIND_CLIENT');
     expect(attrs(doc)).toMatchObject({
@@ -229,6 +230,11 @@ describe('observe() spans in OpenSearch', () => {
     });
     expect(attrs(doc)).not.toHaveProperty('skipped');
     expect(attrs(doc)).not.toHaveProperty('alsoSkipped');
+    expect((doc['resource'] as Doc)['attributes']).toMatchObject({ 'service.version': '9.9.9' });
+    // A failed tool call: error status on the tool span.
+    const tool = one('execute_tool flaky_tool');
+    expect(status(tool)).toMatchObject({ code: 2, message: 'Error: tool failed' });
+    expect(attrs(tool)['gen_ai.tool.name']).toBe('flaky_tool');
   });
 
   it('IT-TRC-001 an agent with nested tool and LLM spans: one trace, parent links, tool attributes, the marked root', () => {
@@ -259,14 +265,14 @@ describe('observe() spans in OpenSearch', () => {
     ['asyncThrown', 'Error: thrown into async generator', 'Error'],
     ['manual_async_fail', 'Error: manual async failure', 'Error'],
     ['manual_sync_fail', 'Error: manual sync failure', 'Error'],
-  ])('%s: error status and an exception event', (name, message, type) => {
+  ])('IT-EDGE-001 %s: error status and an exception event', (name, message, type) => {
     const doc = one(name);
     expect(status(doc)).toMatchObject({ code: 2, message });
     const exception = events(doc).find((e) => e.name === 'exception');
     expect(exception?.attributes['exception.type']).toBe(type);
   });
 
-  it('generators record what they yielded, also when returned early', () => {
+  it('IT-TRC-004 generators record what they yielded, also when returned early', () => {
     expect(attrs(one('counter'))['gen_ai.output.messages']).toBe('[1,2]');
     expect(attrs(one('earlyReturn'))['gen_ai.output.messages']).toBe('["a"]');
     expect(status(one('earlyReturn')).code).toBe(0);
@@ -278,7 +284,7 @@ describe('observe() spans in OpenSearch', () => {
     expect(attrs(one('asyncEarly'))['gen_ai.output.messages']).toBe('["x"]');
   });
 
-  it('nameFrom names the span from an argument, an object first argument, or falls back', () => {
+  it('IT-EDGE-001 nameFrom names the span from an argument, an object first argument, or falls back', () => {
     expect(attrs(one('invoke_agent billing_agent'))['gen_ai.agent.name']).toBe('billing_agent');
     expect(one('invoke_agent router')).toBeDefined();
     expect(one('support')).toBeDefined();
@@ -291,7 +297,7 @@ describe('observe() spans in OpenSearch', () => {
     expect(one('agen_topic')).toBeDefined();
   });
 
-  it('truncates long values, records String() of unserializable output, and keys unnamed arguments by position', () => {
+  it('IT-EDGE-001 truncates long values, records String() of unserializable output, and keys unnamed arguments by position', () => {
     const long = attrs(one('echoLong'));
     for (const key of ['gen_ai.input.messages', 'gen_ai.output.messages']) {
       expect(String(long[key])).toHaveLength(10_000);
@@ -314,7 +320,7 @@ describe('observe() spans in OpenSearch', () => {
     expect(status(one('NotCallable')).code).toBe(2);
   });
 
-  it('withObserve() spans: name, op, kind and the span handed to the callback', () => {
+  it('IT-TRC-005 withObserve() spans: name, op, kind and the span handed to the callback', () => {
     expect(attrs(one('manual_sync'))['manual']).toBe('yes');
     const tool = one('execute_tool manual_tool');
     expect(tool['kind']).toBe('SPAN_KIND_SERVER');
@@ -322,14 +328,14 @@ describe('observe() spans in OpenSearch', () => {
     expect(status(one('manual_async')).code).toBe(0);
   });
 
-  it('enrich() and markAgentRoot() outside a span record nothing', () => {
+  it('IT-EDGE-001 enrich() and markAgentRoot() outside a span record nothing', () => {
     expect(spans.some((s) => attrs(s)['gen_ai.request.model'] === 'nowhere')).toBe(false);
   });
 });
 
 describe('parameter reading outside a traced call', () => {
   // Not reachable through observe(), which only wraps functions and always passes parsed params.
-  it('parseParams() gives up on a value whose source cannot be read; namedArguments() parses when not given params', () => {
+  it('IT-TRC-006 parseParams() gives up on a value whose source cannot be read; namedArguments() parses when not given params', () => {
     expect(parseParams({} as unknown as () => void)).toBeUndefined();
     expect(namedArguments(function pair(left: number, right: number) { return left + right; }, [1, 2])).toEqual({ left: 1, right: 2 });
   });

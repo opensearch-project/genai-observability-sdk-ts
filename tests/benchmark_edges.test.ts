@@ -21,18 +21,18 @@ afterEach(() => {
 });
 
 describe('error types of thrown values', () => {
-  it('a task that throws a non-Error records its type and text', () => {
+  it('UT-EVL-014 a task that throws a non-Error records its type and text', () => {
     const result = evaluate({ name: 's', task: () => { throw 'plain'; }, data: [{ input: 'q' }], scores: [] });
     expect(result.cases[0]).toMatchObject({ resultStatus: 'error', error: 'plain', errorType: 'string' });
   });
 
-  it('a scorer that throws a non-Error records its type and text', () => {
+  it('UT-EVL-014 a scorer that throws a non-Error records its type and text', () => {
     const result = evaluate({ name: 's', task: (q) => q, data: [{ input: 'q' }], scores: [function judge() { throw 42; }] });
     expect(result.cases[0].scorerErrors).toEqual(['42']);
     expect(results()[0].attributes['error.type']).toBe('number');
   });
 
-  it("an Error without a constructor name uses its name, else 'Error'", () => {
+  it("UT-EVL-014 an Error without a constructor name uses its name, else 'Error'", () => {
     const named = new Error('x');
     Object.defineProperty(named, 'constructor', { value: undefined });
     named.name = 'Custom';
@@ -50,12 +50,12 @@ describe('error types of thrown values', () => {
 });
 
 describe('Benchmark.log() checks', () => {
-  it('spanId requires traceId', () => {
+  it('UT-BEN-013 spanId requires traceId', () => {
     const bench = new Benchmark('s');
     expect(() => bench.log({ spanId: '1234567890abcdef', scores: { a: 1 } })).toThrow('spanId requires traceId');
   });
 
-  it('a traceId alone gives a trace-level result', () => {
+  it('UT-BEN-025 a traceId alone gives a trace-level result', () => {
     const bench = new Benchmark('s');
     bench.log({ traceId: 'abcdef1234567890abcdef1234567890', scores: { a: 1 } });
     const [caseResult] = bench['_cases'];
@@ -64,7 +64,7 @@ describe('Benchmark.log() checks', () => {
     expect(results()[0].spanContext?.traceId).toBe('abcdef1234567890abcdef1234567890');
   });
 
-  it('names what is wrong with a score', () => {
+  it('UT-BEN-026 names what is wrong with a score', () => {
     const bench = new Benchmark('s');
     expect(() => bench.log({ scores: [7 as never] })).toThrow('scores has 7');
     expect(() => bench.log({ scores: [[1] as never] })).toThrow('scores has an array');
@@ -74,7 +74,7 @@ describe('Benchmark.log() checks', () => {
     expect(() => bench.log({ scores: [{ name: 'v', value: {} } as never] })).toThrow('whose value is an object');
   });
 
-  it('ids that are not hex give a result without trace context', () => {
+  it('UT-BEN-027 ids that are not hex give a result without trace context', () => {
     const bench = new Benchmark('s');
     bench.log({ traceId: 'not-hex', spanId: 'nope', scores: { a: 1 } });
     const [caseResult] = bench['_cases'];
@@ -82,7 +82,7 @@ describe('Benchmark.log() checks', () => {
     expect(caseResult.traceId).toBeUndefined();
   });
 
-  it('keeps only string, number and boolean metadata values as attributes', () => {
+  it('UT-BEN-028 keeps only string, number and boolean metadata values as attributes', () => {
     const bench = new Benchmark('s');
     bench.log({ scores: [{ name: 'a', value: 1, metadata: { s: 'x', n: 2, b: false, o: { nested: 1 }, u: undefined } }] });
     bench.close();
@@ -92,7 +92,7 @@ describe('Benchmark.log() checks', () => {
     expect('u' in attrs).toBe(false);
   });
 
-  it('warns about an unused log() evaluatorType once per evaluator and type per process', () => {
+  it('UT-EVL-010 warns about an unused log() evaluatorType once per evaluator and type per process', () => {
     for (const name of ['first', 'second']) {
       const bench = new Benchmark(name);
       bench.log({ evaluator: 'mine', evaluatorType: 'code', scores: [{ name: 'f', value: 1, evaluator: 'ragas' }] });
@@ -104,7 +104,7 @@ describe('Benchmark.log() checks', () => {
 });
 
 describe('a scorer with a hand-made scorerSpec', () => {
-  it('lists its declared fields when the declaration applies to no result', () => {
+  it('UT-EVL-010 lists its declared fields when the declaration applies to no result', () => {
     const scorer = Object.assign(() => ({ name: 'f', value: 1, evaluator: 'ragas' }) as EvalScore, {
       scorerSpec: { name: 'f', threshold: 0.5 },
     }) as unknown as Scorer;

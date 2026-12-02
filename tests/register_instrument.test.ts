@@ -48,7 +48,7 @@ async function chatWithOpenAI(): Promise<void> {
 }
 
 describe('register() auto-instrumentation', () => {
-  it('patches the OpenAI client: a chat call becomes a chat span on its provider', async () => {
+  it('UT-AUTO-001 patches the OpenAI client: a chat call becomes a chat span on its provider', async () => {
     const exporter = new InMemorySpanExporter();
     // setGlobal: false proves the instrumentation uses register()'s provider, not the global one.
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false });
@@ -61,7 +61,7 @@ describe('register() auto-instrumentation', () => {
     expect(chat[0].attributes['gen_ai.usage.input_tokens']).toBe(3);
   });
 
-  it('does not patch twice when register() runs again, and follows the newest global provider', async () => {
+  it('UT-AUTO-008 does not patch twice when register() runs again, and follows the newest global provider', async () => {
     const first = new InMemorySpanExporter();
     const second = new InMemorySpanExporter();
     const p1 = await register({ exporter: first, batch: false, logs: false, setGlobal: false });
@@ -73,7 +73,7 @@ describe('register() auto-instrumentation', () => {
     expect(second.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat')).toHaveLength(1);
   });
 
-  it('a side pipeline (setGlobal: false) does not take the instrumentation from the primary one', async () => {
+  it('UT-AUTO-008 a side pipeline (setGlobal: false) does not take the instrumentation from the primary one', async () => {
     const primary = new InMemorySpanExporter();
     const debug = new InMemorySpanExporter();
     provider = await register({ exporter: primary, batch: false, logs: false });
@@ -87,7 +87,7 @@ describe('register() auto-instrumentation', () => {
     expect(primary.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat')).toHaveLength(1);
   });
 
-  it('patches the AWS SDK with autoInstrument: { awsSdk: true }: a Bedrock Converse call becomes a span', async () => {
+  it('UT-AUTO-001 patches the AWS SDK with autoInstrument: { awsSdk: true }: a Bedrock Converse call becomes a span', async () => {
     const exporter = new InMemorySpanExporter();
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false, autoInstrument: { awsSdk: true } });
     const { BedrockRuntimeClient, ConverseCommand } = require(
@@ -120,7 +120,7 @@ describe('register() auto-instrumentation', () => {
 });
 
 describe('autoInstrument()', () => {
-  it('skips an instrumentation package that is not installed, silently', async () => {
+  it('UT-AUTO-002 skips an instrumentation package that is not installed, silently', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const exporter = new InMemorySpanExporter();
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false, autoInstrument: false });
@@ -131,7 +131,7 @@ describe('autoInstrument()', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('warns, naming the package and the supported versions, when one fails to load', async () => {
+  it('UT-AUTO-003 warns, naming the package and the supported versions, when one fails to load', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const exporter = new InMemorySpanExporter();
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false, autoInstrument: false });

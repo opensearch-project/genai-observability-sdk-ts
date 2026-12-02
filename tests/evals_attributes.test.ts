@@ -37,7 +37,7 @@ function tracedTask(input: unknown): string {
 }
 
 describe('run name and description', () => {
-  it('evaluate() stamps runName / runDescription on every result', () => {
+  it('UT-BEN-048 evaluate() stamps runName / runDescription on every result', () => {
     const result = evaluate({
       name: 'suite',
       runName: 'v5 with shorter prompt',
@@ -56,7 +56,7 @@ describe('run name and description', () => {
     expect(result.summary.runName).toBe('v5 with shorter prompt');
   });
 
-  it('evaluate() stamps them on error results too', () => {
+  it('UT-BEN-048 evaluate() stamps them on error results too', () => {
     evaluate({
       name: 'suite',
       runName: 'r1',
@@ -69,7 +69,7 @@ describe('run name and description', () => {
     expect(r.attributes['opensearch.test.suite.run.name']).toBe('r1');
   });
 
-  it('are absent when not given', () => {
+  it('UT-BEN-048 are absent when not given', () => {
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [() => 1] });
     const [r] = getFinishedLogRecords();
     expect(r.attributes['opensearch.test.suite.run.name']).toBeUndefined();
@@ -77,7 +77,7 @@ describe('run name and description', () => {
     expect(result.summary.runName).toBeUndefined();
   });
 
-  it('truncates the description to 1024 characters', () => {
+  it('UT-BEN-021 truncates the description to 1024 characters', () => {
     const bm = new Benchmark('suite', { runName: 'n', runDescription: 'é'.repeat(2000) });
     bm.log({ scores: { a: 1 }, traceId: TRACE_ID, spanId: SPAN_ID });
     bm.close();
@@ -85,7 +85,7 @@ describe('run name and description', () => {
     expect(Array.from(r.attributes['opensearch.test.suite.run.description'] as string)).toHaveLength(1024);
   });
 
-  it('Benchmark stamps them on every result and exposes runName', () => {
+  it('UT-BEN-048 Benchmark stamps them on every result and exposes runName', () => {
     const bm = new Benchmark('suite', { runName: 'nightly', runDescription: 'desc' });
     expect(bm.runName).toBe('nightly');
     bm.log({ scores: { a: 1, b: 0 }, traceId: TRACE_ID, spanId: SPAN_ID });
@@ -99,7 +99,7 @@ describe('run name and description', () => {
     }
   });
 
-  it('cannot be overridden by run metadata', () => {
+  it('UT-BEN-049 cannot be overridden by run metadata', () => {
     const bm = new Benchmark('suite', {
       runName: 'real',
       metadata: { 'opensearch.test.suite.run.name': 'fake' },
@@ -109,13 +109,13 @@ describe('run name and description', () => {
     expect(getFinishedLogRecords()[0].attributes['opensearch.test.suite.run.name']).toBe('real');
   });
 
-  it('rejects a non-string runName', () => {
+  it('UT-BEN-023 rejects a non-string runName', () => {
     expect(() => new Benchmark('suite', { runName: 5 as unknown as string })).toThrow(/runName/);
   });
 });
 
 describe('judge / evaluator context on score()', () => {
-  it('maps the options to their attributes', () => {
+  it('UT-SCO-013 maps the options to their attributes', () => {
     score({
       name: 'helpfulness',
       value: 4,
@@ -137,7 +137,7 @@ describe('judge / evaluator context on score()', () => {
     expect(r.attributes['opensearch.gen_ai.evaluation.system_instructions_truncated']).toBeUndefined();
   });
 
-  it('ignores a judgeSystemInstructions option: the prompt is not on results', () => {
+  it('UT-SCO-031 ignores a judgeSystemInstructions option: the prompt is not on results', () => {
     // Not part of ScoreOptions; a JS caller passing it gets nothing recorded.
     score({ name: 'x', value: 1, judgeSystemInstructions: 'You are a strict grader.' } as never);
     const [r] = getFinishedLogRecords();
@@ -145,7 +145,7 @@ describe('judge / evaluator context on score()', () => {
     expect(r.attributes['opensearch.gen_ai.evaluation.system_instructions_truncated']).toBeUndefined();
   });
 
-  it('keeps the full prompt on the judge span and name@version on the result', () => {
+  it('UT-SCO-031 keeps the full prompt on the judge span and name@version on the result', () => {
     const judgeTraceId = withObserve('answer_quality_judge', { op: 'chat' }, (span) => {
       enrich({ model: 'judge-model', systemInstructions: 'You are a strict grader.' });
       return span.spanContext().traceId;
@@ -167,7 +167,7 @@ describe('judge / evaluator context on score()', () => {
     expect(judgeSpan?.attributes['gen_ai.system_instructions']).toBe('You are a strict grader.');
   });
 
-  it('lets attributes set the judge keys, drops the system prompt; explicit options win', () => {
+  it('UT-SCO-032 lets attributes set the judge keys, drops the system prompt; explicit options win', () => {
     score({
       name: 'x',
       value: 1,
@@ -207,7 +207,7 @@ describe('judge / evaluator context on defineScorer()', () => {
     function helpfulness() { return 5; },
   );
 
-  it('flows the declaration to every result of evaluate()', () => {
+  it('UT-EVL-037 flows the declaration to every result of evaluate()', () => {
     evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }, { input: 'b' }], scores: [judge] });
     const records = getFinishedLogRecords();
     expect(records).toHaveLength(2);
@@ -223,7 +223,7 @@ describe('judge / evaluator context on defineScorer()', () => {
     }
   });
 
-  it('keeps the declaration on the error result of a scorer that throws', () => {
+  it('UT-EVL-037 keeps the declaration on the error result of a scorer that throws', () => {
     const failing = defineScorer(
       { name: 'q', judgeModel: 'judge-model', evaluatorDescription: 'desc' },
       function q(): number { throw new Error('judge down'); },
@@ -235,7 +235,7 @@ describe('judge / evaluator context on defineScorer()', () => {
     expect(r.attributes['opensearch.gen_ai.evaluation.evaluator.description']).toBe('desc');
   });
 
-  it('a returned EvalScore overrides the declaration', () => {
+  it('UT-EVL-038 a returned EvalScore overrides the declaration', () => {
     const s = defineScorer(
       { name: 'q', judgeModel: 'declared', judgePromptVersion: '1' },
       function q() { return { name: 'q', value: 1, judgeModel: 'actual' }; },
@@ -246,7 +246,7 @@ describe('judge / evaluator context on defineScorer()', () => {
     expect(r.attributes['gen_ai.prompt.version']).toBe('1');
   });
 
-  it('Benchmark.log() carries judge fields on EvalScore', () => {
+  it('UT-BEN-050 Benchmark.log() carries judge fields on EvalScore', () => {
     const bm = new Benchmark('suite', { runName: 'r' });
     bm.log({
       traceId: TRACE_ID,
@@ -263,7 +263,7 @@ describe('judge / evaluator context on defineScorer()', () => {
 });
 
 describe('evaluator on EvalScore', () => {
-  it('Benchmark.log() records evaluator name and type per score', () => {
+  it('UT-BEN-050 Benchmark.log() records evaluator name and type per score', () => {
     const bm = new Benchmark('suite');
     bm.log({
       traceId: TRACE_ID,
@@ -280,7 +280,7 @@ describe('evaluator on EvalScore', () => {
     expect(c.attributes['opensearch.gen_ai.evaluation.evaluator.name']).toBeUndefined();
   });
 
-  it('a returned EvalScore evaluator wins over the declaration, without its type or judge', () => {
+  it('UT-EVL-039 a returned EvalScore evaluator wins over the declaration, without its type or judge', () => {
     // Named like the scorer's evaluation: the name does not make another evaluator's result its own.
     const s = defineScorer(
       {
@@ -304,7 +304,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('scored');
   });
 
-  it("a scorer named like another evaluator's metric does not claim its result", () => {
+  it("UT-EVL-039 a scorer named like another evaluator's metric does not claim its result", () => {
     const s = defineScorer({ evaluator: 'wrapper', threshold: 4, scoreMax: 5 }, function faithfulness() {
       return [
         { name: 'quality', value: 4.5, evaluator: 'wrapper' },
@@ -322,7 +322,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('pass');
   });
 
-  it("a scorer with no evaluator named like another evaluator's metric does not claim it", () => {
+  it("UT-EVL-039 a scorer with no evaluator named like another evaluator's metric does not claim it", () => {
     const s = defineScorer({ threshold: 0.7 }, function faithfulness() {
       return [{ name: 'faithfulness', value: 0.2, evaluator: 'deepeval.faithfulness' }];
     });
@@ -332,7 +332,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('scored');
   });
 
-  it('an anonymous scorer does not claim a RAGAS result through the "score" fallback name', () => {
+  it('UT-EVL-039 an anonymous scorer does not claim a RAGAS result through the "score" fallback name', () => {
     const s = defineScorer({ threshold: 0.7 }, () => [{ name: 'score', value: 0.2, evaluator: 'ragas' }]);
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [s] });
     const [r] = getFinishedLogRecords();
@@ -341,7 +341,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('scored');
   });
 
-  it('a score with evaluator "" is the scorer\'s own', () => {
+  it('UT-EVL-039 a score with evaluator "" is the scorer\'s own', () => {
     const s = defineScorer(
       { name: 'rel', evaluator: 'my-judge', threshold: 0.7 },
       function rel() { return { name: 'relevance', value: 0.1, evaluator: '' }; },
@@ -354,7 +354,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('fail');
   });
 
-  it("with no declared evaluator, a score naming the function's name is the scorer's own", () => {
+  it("UT-EVL-039 with no declared evaluator, a score naming the function's name is the scorer's own", () => {
     const s = defineScorer({ name: 'quality', threshold: 0.7 }, function judge() {
       return [
         { name: 'q2', value: 0.1, evaluator: 'judge' },
@@ -372,7 +372,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('fail');
   });
 
-  it('warns once per scorer when its declared rule applies to no result', () => {
+  it('UT-EVL-010 warns once per scorer when its declared rule applies to no result', () => {
     const s = defineScorer({ threshold: 0.7 }, function deepevalWrap() {
       return [{ name: 'faithfulness', value: 0.2, evaluator: 'deepeval.faithfulness' }];
     });
@@ -387,7 +387,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('pass');
   });
 
-  it("a scorer with no evaluator keeps its declaration off other evaluators' scores", () => {
+  it("UT-EVL-039 a scorer with no evaluator keeps its declaration off other evaluators' scores", () => {
     const s = defineScorer(
       {
         name: 'quality',
@@ -428,7 +428,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('pass');
   });
 
-  it('another evaluator does not inherit the scorer direction', () => {
+  it('UT-EVL-039 another evaluator does not inherit the scorer direction', () => {
     const s = defineScorer(
       { name: 'latency', direction: 'minimize', threshold: 12 },
       function latency() {
@@ -444,7 +444,7 @@ describe('evaluator on EvalScore', () => {
     expect(result.cases[0].resultStatus).toBe('pass');
   });
 
-  it('Benchmark.log() evaluator defaults apply to scores of that evaluator; an EvalScore wins', () => {
+  it('UT-BEN-051 Benchmark.log() evaluator defaults apply to scores of that evaluator; an EvalScore wins', () => {
     const bm = new Benchmark('suite');
     bm.log({
       scores: [
@@ -465,7 +465,7 @@ describe('evaluator on EvalScore', () => {
     expect(c.attributes['opensearch.gen_ai.evaluation.evaluator.type']).toBeUndefined();
   });
 
-  it('Benchmark.log() gives no default type to a score naming a different evaluator', () => {
+  it('UT-BEN-051 Benchmark.log() gives no default type to a score naming a different evaluator', () => {
     const bm = new Benchmark('suite');
     bm.log({
       evaluator: 'ragas',
@@ -487,7 +487,7 @@ describe('evaluator on EvalScore', () => {
     expect(e.attributes['opensearch.gen_ai.evaluation.evaluator.type']).toBeUndefined();
   });
 
-  it('Benchmark.log() error results keep the evaluator', () => {
+  it('UT-BEN-050 Benchmark.log() error results keep the evaluator', () => {
     const bm = new Benchmark('suite');
     bm.log({ scores: [{ name: 'a', evaluator: 'judge_x' }], errorType: 'TimeoutError' });
     bm.close();
@@ -498,7 +498,7 @@ describe('evaluator on EvalScore', () => {
 });
 
 describe('judge context keys in metadata', () => {
-  it('Benchmark run, case and EvalScore metadata can set them, warning-free', () => {
+  it('UT-BEN-052 Benchmark run, case and EvalScore metadata can set them, warning-free', () => {
     const bm = new Benchmark('suite', { metadata: { 'gen_ai.request.model': 'gpt-4o' } });
     bm.log({
       traceId: TRACE_ID,
@@ -519,7 +519,7 @@ describe('judge context keys in metadata', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('evaluate() metadata can set them; a defineScorer() judge wins', () => {
+  it('UT-BEN-052 evaluate() metadata can set them; a defineScorer() judge wins', () => {
     const judged = defineScorer({ name: 'j', judgeModel: 'declared' }, function j() { return 1; });
     evaluate({
       name: 'suite',
@@ -533,7 +533,7 @@ describe('judge context keys in metadata', () => {
     expect(plain.attributes['gen_ai.request.model']).toBe('from-metadata');
   });
 
-  it('a reserved-key warning does not silence the score() dropped-key hint for the same key', () => {
+  it('UT-BEN-053 a reserved-key warning does not silence the score() dropped-key hint for the same key', () => {
     new Benchmark('suite', { metadata: { 'error.type': 'x' } }).close();
     score({ name: 'a', value: 1, attributes: { 'error.type': 'y' } });
     const messages = warnSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('error.type'));
@@ -542,7 +542,7 @@ describe('judge context keys in metadata', () => {
     expect(messages[1]).toContain('use the score() options');
   });
 
-  it('a dropped key is warned about once, not once per score', () => {
+  it('UT-BEN-018 a dropped key is warned about once, not once per score', () => {
     const bm = new Benchmark('suite');
     for (let i = 0; i < 5; i++) {
       bm.log({ input: i, scores: [{ name: 'a', value: 1, metadata: { 'gen_ai.evaluation.name': 'x' } }] });
@@ -565,7 +565,7 @@ describe('scorer judge fields apply only to its own evaluator', () => {
     },
   );
 
-  it('stamps them on unset or matching evaluators only', () => {
+  it('UT-EVL-039 stamps them on unset or matching evaluators only', () => {
     evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [multi] });
     const byName = Object.fromEntries(getFinishedLogRecords().map((r) => [r.attributes['gen_ai.evaluation.name'], r]));
     for (const n of ['own', 'same']) {
@@ -582,7 +582,7 @@ describe('scorer judge fields apply only to its own evaluator', () => {
 });
 
 describe('a scorer declaration applies only to its own evaluator', () => {
-  it('keeps evaluatorType, threshold, direction and bounds off another evaluator\'s results', () => {
+  it('UT-EVL-039 keeps evaluatorType, threshold, direction and bounds off another evaluator\'s results', () => {
     const wrapper = defineScorer(
       { name: 'wrapper', evaluator: 'wrapper', evaluatorType: 'code', threshold: 0.8, scoreMin: 0, scoreMax: 1 },
       () => [
@@ -606,7 +606,7 @@ describe('a scorer declaration applies only to its own evaluator', () => {
 });
 
 describe('a scorer that declares no evaluator', () => {
-  it('applies its threshold to a score with no evaluator, so a low score fails the case', () => {
+  it('UT-EVL-039 applies its threshold to a score with no evaluator, so a low score fails the case', () => {
     const rel = defineScorer({ name: 'rel', threshold: 0.7 }, () => ({ name: 'rel', value: 0.1 }));
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [rel] });
     expect(result.cases[0].resultStatus).toBe('fail');
@@ -617,7 +617,7 @@ describe('a scorer that declares no evaluator', () => {
     expect(record.attributes['gen_ai.evaluation.score.label']).toBe('fail');
   });
 
-  it('does not apply it to a score that names an evaluator, whatever its name', () => {
+  it('UT-EVL-039 does not apply it to a score that names an evaluator, whatever its name', () => {
     const rel = defineScorer({ name: 'rel', threshold: 0.7 }, () => ({ name: 'rel', value: 0.1, evaluator: 'my-judge' }));
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [rel] });
     expect(result.cases[0].resultStatus).toBe('scored');
@@ -638,7 +638,7 @@ describe('returned EvalScore fields are validated like defineScorer()', () => {
     ['direction', 'up'],
     ['threshold', Number.NaN],
   ] as const) {
-    it(`rejects ${field}: ${String(bad)}`, () => {
+    it(`UT-EVL-008 rejects ${field}: ${String(bad)}`, () => {
       const s = function q() { return { name: 'q', value: 1, [field]: bad }; };
       const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [s as never] });
       const [r] = getFinishedLogRecords();
@@ -659,14 +659,14 @@ describe('Benchmark.log() validates scores like evaluate()', () => {
     ['EvalScore threshold', { scores: [{ name: 'x', value: 1, threshold: Number.NaN }] }],
     ['EvalScore value', { scores: [{ name: 'x', value: 'high' }] }],
   ] as const) {
-    it(`throws a TypeError for an invalid ${label} and emits nothing`, () => {
+    it(`UT-BEN-054 throws a TypeError for an invalid ${label} and emits nothing`, () => {
       const bm = new Benchmark('suite');
       expect(() => bm.log(options as never)).toThrow(TypeError);
       expect(getFinishedLogRecords()).toHaveLength(0);
     });
   }
 
-  it('with errorType, skips the value checks and logs the error result (a timed-out metric)', () => {
+  it('UT-BEN-016 with errorType, skips the value checks and logs the error result (a timed-out metric)', () => {
     const bm = new Benchmark('suite');
     bm.log({ errorType: 'TimeoutError', scores: { faithfulness: Number.NaN } });
     bm.log({ errorType: 'TimeoutError', scores: [{ name: 'relevance', value: Number.NaN, label: 5 as never, passed: 'no' as never }] });
@@ -680,13 +680,13 @@ describe('Benchmark.log() validates scores like evaluate()', () => {
     expect(bm.close().errorCount).toBe(2);
   });
 
-  it('with errorType, still needs a score name', () => {
+  it('UT-BEN-054 with errorType, still needs a score name', () => {
     const bm = new Benchmark('suite');
     expect(() => bm.log({ errorType: 'TimeoutError', scores: [{ value: 1 } as never] })).toThrow(TypeError);
     expect(getFinishedLogRecords()).toHaveLength(0);
   });
 
-  it('treats null EvalScore fields as unset', () => {
+  it('UT-BEN-055 treats null EvalScore fields as unset', () => {
     const bm = new Benchmark('suite');
     bm.log({ scores: [JSON.parse('{"name":"rel","value":0.9,"explanation":null,"threshold":null}') as EvalScore] });
     const [r] = getFinishedLogRecords();
@@ -705,7 +705,7 @@ describe('an EvalScore that is a class instance', () => {
     get threshold(): number { return 0.5; }
   }
 
-  it('is read through its getters in evaluate()', () => {
+  it('UT-BEN-056 is read through its getters in evaluate()', () => {
     const judge = function rel() { return new JudgeScore({ metric: 'rel', score: 0.9, reason: 'on topic' }) as unknown as EvalScore; };
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [judge] });
     expect(result.cases[0].resultStatus).toBe('pass');
@@ -716,7 +716,7 @@ describe('an EvalScore that is a class instance', () => {
     expect(r.attributes['gen_ai.evaluation.score.label']).toBe('pass');
   });
 
-  it('is read through its getters in Benchmark.log()', () => {
+  it('UT-BEN-056 is read through its getters in Benchmark.log()', () => {
     const bm = new Benchmark('suite');
     bm.log({ scores: [new JudgeScore({ metric: 'rel', score: 0.2, reason: 'off topic' }) as unknown as EvalScore] });
     const [r] = getFinishedLogRecords();
@@ -728,7 +728,7 @@ describe('an EvalScore that is a class instance', () => {
 });
 
 describe('null optional EvalScore fields are unset', () => {
-  it('keeps a JSON judge score whose explanation, label and bounds are null', () => {
+  it('UT-BEN-055 keeps a JSON judge score whose explanation, label and bounds are null', () => {
     const judge = function rel() {
       return JSON.parse(
         '{"name":"rel","value":0.9,"explanation":null,"label":null,"threshold":null,"scoreMin":null,' +
@@ -744,7 +744,7 @@ describe('null optional EvalScore fields are unset', () => {
     expect(r.attributes['gen_ai.evaluation.explanation']).toBeUndefined();
   });
 
-  it('treats a null value as no value (a label-only score)', () => {
+  it('UT-BEN-055 treats a null value as no value (a label-only score)', () => {
     const judge = function verdict() {
       return JSON.parse('{"name":"verdict","value":null,"label":"pass"}') as EvalScore;
     };
@@ -758,7 +758,7 @@ describe('null optional EvalScore fields are unset', () => {
 });
 
 describe('run labels stay off agent spans', () => {
-  it('evaluate() runName / runDescription are on results, not on the agent root span', () => {
+  it('UT-EVL-040 evaluate() runName / runDescription are on results, not on the agent root span', () => {
     evaluate({
       name: 'suite',
       runName: 'nightly',
@@ -778,7 +778,7 @@ describe('run labels stay off agent spans', () => {
 });
 
 describe('local results are keyed by evaluator, so a fail is never hidden', () => {
-  it("a foreign pass does not hide the scorer's own fail", () => {
+  it("UT-EVL-009 a foreign pass does not hide the scorer's own fail", () => {
     const s = defineScorer({ name: 'faithfulness', threshold: 0.7 }, function faith() {
       return [
         { name: 'faithfulness', value: 0.2 },
@@ -795,7 +795,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(result.summary.failCount).toBe(1);
   });
 
-  it("a scorer's own results keep the plain key, whatever the order of results", () => {
+  it("UT-EVL-009 a scorer's own results keep the plain key, whatever the order of results", () => {
     const s = defineScorer({ name: 'faithfulness', threshold: 0.7 }, function faith() {
       return [
         { name: 'faithfulness', value: 0.95, evaluator: 'deepeval', passed: true },
@@ -810,7 +810,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(result.summary.scores.faithfulness.count).toBe(2);
   });
 
-  it("a scorer's own results keep the plain key when it throws in the first case", () => {
+  it("UT-EVL-009 a scorer's own results keep the plain key when it throws in the first case", () => {
     let call = 0;
     const own = defineScorer({ name: 'faithfulness', threshold: 0.7 }, function faith() {
       call += 1;
@@ -825,7 +825,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(result.cases[1].verdicts).toEqual({ faithfulness: 'fail', 'faithfulness (deepeval)': 'pass' });
   });
 
-  it('a synthetic key never collides with a real evaluation name', () => {
+  it('UT-EVL-009 a synthetic key never collides with a real evaluation name', () => {
     const b = new Benchmark('b');
     b.log({
       input: 'q',
@@ -840,13 +840,13 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(summary.scores['f (b) (2)'].avg).toBeCloseTo(0.95);
   });
 
-  it('a result with no value and no verdict claims no key', () => {
+  it('UT-EVL-009 a result with no value and no verdict claims no key', () => {
     const b = new Benchmark('b');
     b.log({ input: 'q', scores: [{ name: 'f', label: 'good', evaluator: 'x' }, { name: 'f', value: 0.5, evaluator: 'y' }] });
     expect(b.close().scores.f.avg).toBeCloseTo(0.5);
   });
 
-  it('keeps the value of a failing result of one evaluator over a later pass', () => {
+  it('UT-EVL-009 keeps the value of a failing result of one evaluator over a later pass', () => {
     const s = defineScorer({ name: 'judge', threshold: 0.5 }, function judge() {
       return [{ name: 'judge', value: 0.1 }, { name: 'judge', value: 0.9 }];
     });
@@ -855,7 +855,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(result.cases[0].verdicts).toEqual({ judge: 'fail' });
   });
 
-  it('records an evaluation named __proto__, with its fail verdict', () => {
+  it('UT-EVL-009 records an evaluation named __proto__, with its fail verdict', () => {
     const b = new Benchmark('b');
     b.log({ input: 'q', scores: [{ name: '__proto__', value: 0.1, passed: false }] });
     const summary = b.close();
@@ -863,7 +863,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(Object.keys(summary.scores)).toEqual(['__proto__']);
   });
 
-  it('a Benchmark.log() call that throws claims no key', () => {
+  it('UT-EVL-009 a Benchmark.log() call that throws claims no key', () => {
     const b = new Benchmark('b');
     expect(() =>
       b.log({ input: 'q', traceId: 5 as unknown as string, spanId: SPAN_ID, scores: [{ name: 'f', value: 0.1, evaluator: 'x' }] }),
@@ -872,7 +872,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(b.close().scores.f.avg).toBeCloseTo(0.5);
   });
 
-  it('two scorers with the same evaluation name', () => {
+  it('UT-EVL-009 two scorers with the same evaluation name', () => {
     const strictScorer = defineScorer({ name: 'quality', threshold: 0.5 }, function strict() { return 0.1; });
     const lenientScorer = defineScorer({ name: 'quality', threshold: 0.05 }, function lenient() { return 0.1; });
     const result = evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [strictScorer, lenientScorer] });
@@ -880,7 +880,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(result.cases[0].verdicts).toEqual({ quality: 'fail', 'quality (lenient)': 'pass' });
   });
 
-  it('results of one evaluator with the same name keep a fail', () => {
+  it('UT-EVL-009 results of one evaluator with the same name keep a fail', () => {
     const s = defineScorer({ name: 'judge' }, function judge() {
       return [
         { name: 'judge', value: 0.1, passed: false },
@@ -892,7 +892,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
     expect(result.cases[0].verdicts).toEqual({ judge: 'fail' });
   });
 
-  it('Benchmark.log() keys by evaluator too', () => {
+  it('UT-EVL-009 Benchmark.log() keys by evaluator too', () => {
     const b = new Benchmark('b');
     b.log({
       input: 'q',
@@ -917,7 +917,7 @@ describe('local results are keyed by evaluator, so a fail is never hidden', () =
 });
 
 describe('evaluator names are trimmed and checked', () => {
-  it('a trailing space on a score still makes it the scorer\'s own, and is sent trimmed', () => {
+  it('UT-EVL-041 a trailing space on a score still makes it the scorer\'s own, and is sent trimmed', () => {
     const s = defineScorer({ evaluator: 'judge', threshold: 0.5 }, function j() {
       return { name: 'j', value: 0.1, evaluator: 'judge ' };
     });
@@ -928,7 +928,7 @@ describe('evaluator names are trimmed and checked', () => {
     expect(result.cases[0].resultStatus).toBe('fail');
   });
 
-  it('defineScorer() and Benchmark.log() evaluators are trimmed; blank is unset', () => {
+  it('UT-EVL-041 defineScorer() and Benchmark.log() evaluators are trimmed; blank is unset', () => {
     const paddedScorer = defineScorer({ evaluator: ' ragas ' }, function padded() { return 0.9; });
     const blankScorer = defineScorer({ evaluator: '   ', threshold: 0.5 }, function blank() {
       return { name: 'b', value: 0.1, evaluator: 'blank' };
@@ -945,13 +945,13 @@ describe('evaluator names are trimmed and checked', () => {
     expect(result.cases[0].resultStatus).toBe('fail');
   });
 
-  it('defineScorer() rejects non-string judge fields, like a returned EvalScore', () => {
+  it('UT-EVL-042 defineScorer() rejects non-string judge fields, like a returned EvalScore', () => {
     for (const field of ['evaluatorDescription', 'judgeModel', 'judgePromptName', 'judgePromptVersion']) {
       expect(() => defineScorer({ [field]: 5 } as never, () => 1)).toThrow(`${field} must be a string`);
     }
   });
 
-  it('a nested defineScorer() keeps the inner scorer\'s evaluator as owner', () => {
+  it('UT-EVL-039 a nested defineScorer() keeps the inner scorer\'s evaluator as owner', () => {
     const inner = defineScorer({ evaluator: 'deepeval' }, function wrap() {
       return { name: 'f', value: 0.1, evaluator: 'deepeval' };
     });
@@ -961,7 +961,7 @@ describe('evaluator names are trimmed and checked', () => {
     expect(warnSpy.mock.calls.map(c => String(c[0])).filter(m => m.includes('applied to no result'))).toEqual([]);
   });
 
-  it('defineScorer() rejects a non-string evaluator with a clear error', () => {
+  it('UT-EVL-042 defineScorer() rejects a non-string evaluator with a clear error', () => {
     expect(() => defineScorer({ evaluator: 123 as unknown as string }, () => 1)).toThrow(
       'evaluator must be a string',
     );
@@ -972,7 +972,7 @@ describe('the unused-declaration warning', () => {
   const foreign = (name: string): EvalScore => ({ name, value: 0.2, evaluator: `deepeval.${name}` });
   const unused = () => warnSpy.mock.calls.map(c => String(c[0])).filter(m => m.includes('applied to no result'));
 
-  it('warns once per evaluation name and evaluator; other names each warn', () => {
+  it('UT-EVL-010 warns once per evaluation name and evaluator; other names each warn', () => {
     const make = (name: string, metric: string) => defineScorer({ name, threshold: 0.7 }, () => [foreign(metric)]);
     const data = [{ input: 'a' }, { input: 'b' }];
     evaluate({ name: 'suite', task: tracedTask, data, scores: [make('faith', 'faith'), make('relevancy', 'relevancy')] });
@@ -981,7 +981,7 @@ describe('the unused-declaration warning', () => {
     expect(unused()).toHaveLength(2);
   });
 
-  it('a scorer rebuilt per run with the same name and evaluator warns once per process', () => {
+  it('UT-EVL-010 a scorer rebuilt per run with the same name and evaluator warns once per process', () => {
     const make = () => defineScorer({ name: 'faith', evaluator: 'wrap', threshold: 0.7 }, () => [foreign('faith')]);
     for (let i = 0; i < 3; i++) {
       evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [make()] });
@@ -989,7 +989,7 @@ describe('the unused-declaration warning', () => {
     expect(unused()).toHaveLength(1);
   });
 
-  it('non-rule declarations warn too, with the evaluators involved', () => {
+  it('UT-EVL-010 non-rule declarations warn too, with the evaluators involved', () => {
     const s = defineScorer(
       { evaluatorType: 'llm_judge', judgeModel: 'gpt-4o', evaluatorDescription: 'checks X' },
       function faithfulnessV2() { return [{ name: 'faithfulness', value: 0.2, evaluator: 'faithfulness' }]; },
@@ -1001,7 +1001,7 @@ describe('the unused-declaration warning', () => {
     expect(w).toContain('"faithfulness"');
   });
 
-  it("does not warn when the scorer's own result appears in only one case of the run", () => {
+  it("UT-EVL-010 does not warn when the scorer's own result appears in only one case of the run", () => {
     let call = 0;
     const s = defineScorer({ threshold: 0.7 }, function judge() {
       call += 1;
@@ -1012,7 +1012,7 @@ describe('the unused-declaration warning', () => {
     expect(warnSpy.mock.calls.some(c => String(c[0]).includes('to no result'))).toBe(false);
   });
 
-  it('warns once, at the end of the run, when no case has an own result', () => {
+  it('UT-EVL-010 warns once, at the end of the run, when no case has an own result', () => {
     const s = defineScorer({ threshold: 0.7 }, function judge() { return [foreign('faith')]; });
     const recordsAtWarning: number[] = [];
     warnSpy.mockImplementation((m: unknown) => {
@@ -1026,7 +1026,7 @@ describe('the unused-declaration warning', () => {
     expect(unused()[0]).toContain('["deepeval.faith"]');
   });
 
-  it('a threshold-only declaration does not list the defaulted direction', () => {
+  it('UT-EVL-010 a threshold-only declaration does not list the defaulted direction', () => {
     const s = defineScorer({ threshold: 0.7 }, function judge() { return [foreign('faith')]; });
     expect(s.scorerSpec.direction).toBe('maximize');
     evaluate({ name: 'suite', task: tracedTask, data: [{ input: 'a' }], scores: [s] });
@@ -1035,7 +1035,7 @@ describe('the unused-declaration warning', () => {
     expect(w).not.toContain('direction');
   });
 
-  it('an explicitly declared direction is listed', () => {
+  it('UT-EVL-010 an explicitly declared direction is listed', () => {
     const s = defineScorer({ threshold: 0.7, direction: 'maximize' }, function judge() {
       return [foreign('faith')];
     });
@@ -1043,7 +1043,7 @@ describe('the unused-declaration warning', () => {
     expect(unused()[0]).toContain('declares threshold, direction, which');
   });
 
-  it("Benchmark.log() does not warn when its evaluatorType reaches a score in one call of the run", () => {
+  it("UT-EVL-010 Benchmark.log() does not warn when its evaluatorType reaches a score in one call of the run", () => {
     const b = new Benchmark('b');
     for (const input of ['q1', 'q2', 'q3']) {
       const scores = input === 'q2' ? [{ name: 'f', value: 1 }] : [foreign('faith')];
@@ -1053,7 +1053,7 @@ describe('the unused-declaration warning', () => {
     expect(warnSpy.mock.calls.some(c => String(c[0]).includes('to no score'))).toBe(false);
   });
 
-  it('Benchmark.log() decides its evaluatorType warning at close()', () => {
+  it('UT-EVL-010 Benchmark.log() decides its evaluatorType warning at close()', () => {
     const b = new Benchmark('b');
     b.log({ input: 'q', scores: [foreign('faith')], evaluator: 'deepeval', evaluatorType: 'llm_judge' });
     expect(warnSpy.mock.calls.some(c => String(c[0]).includes('to no score'))).toBe(false);
@@ -1061,7 +1061,7 @@ describe('the unused-declaration warning', () => {
     expect(warnSpy.mock.calls.filter(c => String(c[0]).includes('applied to no score'))).toHaveLength(1);
   });
 
-  it('Benchmark.log() warns once when its evaluatorType reaches no score', () => {
+  it('UT-EVL-010 Benchmark.log() warns once when its evaluatorType reaches no score', () => {
     const b = new Benchmark('b');
     for (const input of ['q1', 'q2']) {
       b.log({ input, scores: [foreign('faith')], evaluator: 'deepeval', evaluatorType: 'llm_judge' });
@@ -1075,7 +1075,7 @@ describe('the unused-declaration warning', () => {
 });
 
 describe('run metadata judge keys are run-level', () => {
-  it("go on other evaluators' results; defineScorer() judge fields win on its own", () => {
+  it("UT-BEN-052 go on other evaluators' results; defineScorer() judge fields win on its own", () => {
     const s = defineScorer({ judgeModel: 'own-model' }, function judge() {
       return [{ name: 'own', value: 1 }, { name: 'faith', value: 1, evaluator: 'deepeval' }];
     });

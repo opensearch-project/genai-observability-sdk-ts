@@ -84,7 +84,7 @@ afterAll(async () => {
 const resultOf = (caseId: string) => results.find((r) => attrs(r)['test.case.id'] === caseId)!;
 
 describe('recorded inputs in OpenSearch', () => {
-  it('expected outputs: JSON, String() of a function or a circular value, capped at 8192 characters', () => {
+  it('IT-EVL-020 expected outputs: JSON, String() of a function or a circular value, capped at 8192 characters', () => {
     expect(attrs(resultOf('json-case'))['opensearch.test.case.expected']).toBe('{"answer":42,"tags":["a"]}');
     expect(attrs(resultOf('fn-case'))['opensearch.test.case.expected']).toBe(String(expectedFn));
     expect(attrs(resultOf('circular-case'))['opensearch.test.case.expected']).toBe('[object Object]');
@@ -94,36 +94,36 @@ describe('recorded inputs in OpenSearch', () => {
     expect(attrs(resultOf('bench-case'))['opensearch.test.case.expected']).toBe('7');
   });
 
-  it('a run description is capped at 1024 characters; a blank run name is left out', () => {
+  it('IT-RUN-003 a run description is capped at 1024 characters; a blank run name is left out', () => {
     expect(String(attrs(resultOf('json-case'))['opensearch.test.suite.run.description'])).toHaveLength(1024);
     expect(attrs(resultOf('json-case'))['opensearch.test.suite.run.name']).toBe('inputs run');
     expect(attrs(resultOf('bench-case'))).not.toHaveProperty('opensearch.test.suite.run.name');
     expect(attrs(resultOf('bench-case'))['opensearch.test.suite.run.description']).toBe('\u{1F680}'.repeat(600));
   });
 
-  it('reserved metadata keys warn once each and do not replace SDK attributes', () => {
+  it('IT-EVL-018 reserved metadata keys warn once each and do not replace SDK attributes', () => {
     expect(warnings.filter((m) => m.includes('Key "test.case.id" is reserved'))).toHaveLength(1);
     expect(warnings.some((m) => m.includes('Key "gen_ai.operation.name" is reserved'))).toBe(true);
     expect(attrs(resultOf('json-case'))['team']).toBe('it');
   });
 
-  it('the agent version comes from the evaluated span', () => {
+  it('IT-EVL-021 the agent version comes from the evaluated span', () => {
     expect(attrs(resultOf('json-case'))).toMatchObject({ 'gen_ai.agent.name': 'versioned_agent', 'gen_ai.agent.version': '3.1.4' });
   });
 
-  it('an inline score under a remote parent is parented to it; the agent is the register() default', () => {
+  it('IT-EVL-022 an inline score under a remote parent is parented to it; the agent is the register() default', () => {
     const result = results.find((r) => attrs(r)['gen_ai.evaluation.name'] === 'remote_parent_score')!;
     expect([result['traceId'], result['spanId']]).toEqual([REMOTE_TRACE, REMOTE_SPAN]);
     expect(attrs(result)).toMatchObject({ 'gen_ai.agent.name': 'default_agent', 'gen_ai.agent.version': '0.0.1' });
   });
 
-  it('an inline score in a span that names no agent carries the register() default agent', () => {
+  it('IT-EVL-022 an inline score in a span that names no agent carries the register() default agent', () => {
     const result = results.find((r) => attrs(r)['gen_ai.evaluation.name'] === 'plain_span_score')!;
     expect(attrs(result)).toMatchObject({ 'gen_ai.agent.name': 'default_agent', 'gen_ai.agent.version': '0.0.1' });
     expect(agentDefaults()).toEqual(['default_agent', '0.0.1']);
   });
 
-  it('after resetWarnedKeys(), a reserved key warns again', () => {
+  it('IT-EVL-018 after resetWarnedKeys(), a reserved key warns again', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     resetWarnedKeys();
     new Benchmark('again', { metadata: { 'test.case.id': 'x' } }).close();
@@ -131,12 +131,12 @@ describe('recorded inputs in OpenSearch', () => {
     warn.mockRestore();
   });
 
-  it('parseHex() reads hex with or without 0x', () => {
+  it('IT-EDGE-006 parseHex() reads hex with or without 0x', () => {
     // Not used by a flow: exported for callers.
     expect([parseHex('ff'), parseHex('0x10'), parseHex(''), parseHex('zz')]).toEqual([255, 16, 0, null]);
   });
 
-  it('a run name that is not a string is rejected before the run starts', () => {
+  it('IT-CFG-013 a run name that is not a string is rejected before the run starts', () => {
     expect(() => evaluate({ name: 'bad', runName: 7 as never, task: () => 1, data: [{ input: 1 }], scores: [] })).toThrow(
       /runName must be a string; got number/,
     );

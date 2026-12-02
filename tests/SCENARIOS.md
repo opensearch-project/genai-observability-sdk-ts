@@ -55,3 +55,392 @@ listed here has no test, or a test names an id that is not listed.
 | UT-BEN-009 | a throw in case() is passed on, and the case can still be logged |
 | UT-BEN-010 | case() checks its arguments and the run state |
 | UT-BEN-011 | overlapping cases are kept apart |
+
+<!-- Added by the Python SDK, round 3 (2026-12-02): for the TypeScript SDK to implement. -->
+
+## Added in round 3 (to implement in TypeScript)
+
+Public-API unit behaviors the Python SDK tested without an id. Same rules as above.
+
+### UT-AGT
+
+| ID | Scenario |
+|---|---|
+| UT-AGT-001 | the agent: the given one, else the evaluated span's, else the register default |
+| UT-AGT-002 | each case reports the agent that ran |
+
+### UT-AUTO
+
+| ID | Scenario |
+|---|---|
+| UT-AUTO-001 | an instrumentor whose library is installed is activated |
+| UT-AUTO-002 | an instrumentor whose library is not installed is skipped quietly |
+| UT-AUTO-003 | a library at an unsupported version warns, naming the library and version |
+| UT-AUTO-004 | an instrumentation that is already active is not enabled again |
+| UT-AUTO-005 | with no instrumentor installed one warning is logged |
+| UT-AUTO-006 | an instrumentor that fails is skipped |
+
+### UT-BEN
+
+| ID | Scenario |
+|---|---|
+| UT-BEN-012 | an empty run id is rejected |
+| UT-BEN-013 | a trace id and a span id are given together |
+| UT-BEN-014 | log after close throws |
+| UT-BEN-015 | close is idempotent |
+| UT-BEN-016 | an error type sends every score as an error result |
+| UT-BEN-017 | given ids parent the results to that span |
+| UT-BEN-018 | reserved metadata keys are dropped with a warning |
+| UT-BEN-019 | the expected output is capped at 8192 characters |
+| UT-BEN-020 | recording the expected output can be turned off |
+| UT-BEN-021 | the run description is capped at 1024 characters |
+| UT-BEN-022 | a blank run name or description is left out |
+| UT-BEN-023 | a run name or description that is not a string is rejected |
+| UT-BEN-024 | a case stamps an async agent |
+
+### UT-CI
+
+| ID | Scenario |
+|---|---|
+| UT-CI-001 | GitHub Actions sets cicd.pipeline.* |
+| UT-CI-002 | GitLab CI sets cicd.pipeline.* |
+| UT-CI-003 | Jenkins sets cicd.pipeline.* |
+| UT-CI-004 | outside CI nothing is set |
+| UT-CI-005 | overrides apply; an unknown key warns |
+
+### UT-EVL
+
+| ID | Scenario |
+|---|---|
+| UT-EVL-001 | an offline run runs the task and the scorers per case |
+| UT-EVL-002 | a failing task gives an error case |
+| UT-EVL-003 | only the agent root span is stamped |
+| UT-EVL-004 | results are parented to the agent root span |
+| UT-EVL-005 | a case is its own trace, also inside an active span |
+| UT-EVL-006 | a declared scorer names its results and applies its rule |
+| UT-EVL-007 | a boolean result is a verdict |
+| UT-EVL-008 | an unusable scorer result is an error result |
+| UT-EVL-009 | local results are keyed by evaluator, so a fail is never hidden |
+| UT-EVL-010 | a declaration that reaches no result warns once |
+
+### UT-EXP
+
+| ID | Scenario |
+|---|---|
+| UT-EXP-001 | SigV4 export signs with the session token of temporary credentials |
+| UT-EXP-002 | the signed body is the body sent |
+
+### UT-REG
+
+| ID | Scenario |
+|---|---|
+| UT-REG-001 | a signal URL in code wins over the base URL and the OTel environment variables |
+| UT-REG-002 | the base URL gets /v1/traces and /v1/logs appended |
+| UT-REG-003 | a base URL that ends in a signal path is rejected |
+| UT-REG-004 | the traces and logs URLs are given together |
+| UT-REG-005 | http/json is rejected |
+| UT-REG-006 | a protocol that contradicts the URL scheme is rejected |
+| UT-REG-007 | compression: the option, then the per-signal env var, then the general one |
+| UT-REG-008 | only none and gzip compression are accepted |
+| UT-REG-009 | with logs off no logs pipeline is set up |
+| UT-REG-010 | a LoggerProvider the application set globally is kept |
+| UT-REG-011 | a custom span exporter without a logs destination warns |
+| UT-REG-012 | flushing the tracer provider also flushes evaluation results |
+| UT-REG-013 | SigV4 with gRPC is rejected |
+| UT-REG-014 | SigV4 options are checked |
+| UT-REG-015 | headers are sent as lowercase gRPC metadata |
+| UT-REG-016 | the service version sets service.version |
+| UT-REG-017 | headers reach the exporters |
+
+### UT-RET
+
+| ID | Scenario |
+|---|---|
+| UT-RET-032 | span ids and times are also read from snake_case fields |
+| UT-RET-033 | GenAI messages are parsed from their text parts |
+| UT-RET-034 | messages in span events win over span attributes |
+| UT-RET-035 | the request timeout must be greater than 0 |
+| UT-RET-036 | retries cannot be negative |
+| UT-RET-037 | retry on timeout must be a boolean |
+| UT-RET-038 | a conversation is found by the attribute older SDK versions wrote |
+| UT-RET-039 | PPL values are quoted so ids and names cannot change the query |
+| UT-RET-040 | an unknown auth value or SigV4 service is rejected |
+| UT-RET-041 | an index without span ids or start times has no spans |
+
+### UT-SCO
+
+| ID | Scenario |
+|---|---|
+| UT-SCO-001 | score emits one gen_ai.evaluation.result log event and no span |
+| UT-SCO-002 | without ids the result is parented to the active span |
+| UT-SCO-003 | explicit ids accept 0x and upper case |
+| UT-SCO-004 | a trace id alone gives a trace-level result |
+| UT-SCO-005 | an invalid span id falls back to the trace |
+| UT-SCO-006 | a span id without a trace id is ignored, with a warning |
+| UT-SCO-007 | a conversation id gives a session-level result |
+| UT-SCO-008 | extra attributes cannot set SDK-owned keys |
+| UT-SCO-009 | the explanation is capped |
+| UT-SCO-010 | a threshold gives the verdict; minimize fails above it |
+| UT-SCO-011 | a non-verdict label with a rule is kept as the judge label |
+| UT-SCO-012 | a pass or fail label wins over the threshold, with a warning |
+| UT-SCO-013 | the judge model and prompt name and version are recorded |
+
+### UT-TRC
+
+| ID | Scenario |
+|---|---|
+| UT-TRC-001 | an agent operation names the span and the agent |
+| UT-TRC-002 | observe without arguments names the span after the function |
+| UT-TRC-003 | inputs by parameter name and the output are recorded |
+| UT-TRC-004 | an exception sets the error status and is thrown again |
+| UT-TRC-005 | a generator's yielded values are its output |
+| UT-TRC-006 | the block form records an error of its body |
+| UT-TRC-007 | long values are truncated |
+| UT-TRC-008 | a value that cannot be serialized never fails the call |
+| UT-TRC-009 | the span can be named from an argument |
+| UT-TRC-010 | a dynamic name falls back to the static name |
+| UT-TRC-011 | only agent operations name the agent |
+| UT-TRC-012 | enrich sets token usage |
+| UT-TRC-013 | enrich skips empty values |
+| UT-TRC-014 | enrich outside a span does nothing |
+| UT-TRC-015 | mark agent root marks the current span |
+
+## Added in round 4 (to implement in Python)
+
+TypeScript unit behaviors without an id until now. Same rules as above.
+
+### UT-RET
+
+| ID | Scenario |
+|---|---|
+| UT-RET-042 | messages that are missing, empty, malformed or without content parse to no message |
+| UT-RET-043 | messages are read from a JSON string, a list or a single object |
+| UT-RET-044 | a message without a role has the role unknown |
+| UT-RET-045 | messages are read from span events, else from span attributes |
+| UT-RET-046 | a span without messages has empty input and output messages |
+| UT-RET-047 | a span document maps to a span record with ids, name, operation, agent, model, tool, token usage and the raw document |
+| UT-RET-048 | a span document with missing fields maps to empty values and zero tokens |
+| UT-RET-049 | the response model wins over the request model |
+| UT-RET-050 | a span record carries the agent name and version |
+| UT-RET-051 | find evaluated trace ids looks up evaluation result events of the given traces in the evaluation index, a missing index allowed |
+| UT-RET-052 | the evaluation index can be set |
+| UT-RET-053 | find evaluated trace ids with no trace ids returns nothing without a query |
+| UT-RET-054 | SigV4 credentials can be a function, called again when they expire |
+| UT-RET-055 | basic auth and turning off certificate checks reach the client |
+| UT-RET-056 | without options the client keeps its default timeout (30 s) and retries (3) |
+| UT-RET-057 | the query language is dsl or ppl; any other is rejected |
+| UT-RET-058 | DSL responses with or without a body wrapper, hits without _source, and no aggregations are read |
+| UT-RET-059 | spans, lookup rows and root candidates without a trace id are skipped |
+| UT-RET-060 | a missing OpenSearch client library fails the first query with an install hint |
+| UT-RET-061 | SigV4 without credentials and without the AWS credential provider library fails with an install hint |
+| UT-RET-062 | a PPL response without a schema or rows reads as no rows |
+| UT-RET-063 | PPL field checks are cached: a mapped field is not checked again, an unmapped one again after a minute |
+
+### UT-BEN
+
+| ID | Scenario |
+|---|---|
+| UT-BEN-025 | a trace id alone gives a trace-level result |
+| UT-BEN-026 | a malformed score is rejected, naming what is wrong |
+| UT-BEN-027 | ids that are not hex give a result without trace context |
+| UT-BEN-028 | only string, number and boolean metadata values become attributes |
+| UT-BEN-029 | a case's local result has the trace and span ids of its root |
+| UT-BEN-030 | a case returns the agent's value and ends when the agent returns or rejects |
+| UT-BEN-031 | ids given to log win over the case's root |
+| UT-BEN-032 | a result with no ids and no case root has no trace context |
+| UT-BEN-033 | a benchmark creates no spans of its own |
+| UT-BEN-034 | the run id is the given one, else generated with a run_ prefix |
+| UT-BEN-035 | log sends one result per score, with the suite, run and case identity |
+| UT-BEN-036 | evaluation results use the SDK instrumentation scope, without scope attributes |
+| UT-BEN-037 | close returns a summary with the average, min, max and count of each score |
+| UT-BEN-038 | closing twice throws |
+| UT-BEN-039 | the case id is the given one, else a 16-character hash of the input |
+| UT-BEN-040 | offline runs emit only evaluation result events |
+| UT-BEN-041 | score metadata wins over case metadata, which wins over run metadata |
+| UT-BEN-042 | a case logged without scores sends nothing and still counts in the summary |
+| UT-BEN-043 | an error, an error type alone, or the error status makes the case an error |
+| UT-BEN-044 | log takes results with rules and verdicts, like a scorer |
+| UT-BEN-045 | a name-to-value score map has no verdict, and an explicit status wins |
+| UT-BEN-046 | the expected output is on every result of the case, error results too, as JSON when not a string, and absent without one |
+| UT-BEN-047 | the expected output is never on agent spans |
+| UT-BEN-048 | the run name and description go on every result, error results included, and are left out when not given |
+| UT-BEN-049 | run metadata cannot override the run name |
+| UT-BEN-050 | a logged score carries its evaluator, evaluator type and judge context, error results included |
+| UT-BEN-051 | evaluator defaults of a log call apply only to scores of that evaluator; a score's own fields win |
+| UT-BEN-052 | run, case and score metadata can set the judge context keys without a warning; explicit judge fields win |
+| UT-BEN-053 | a reserved metadata key and the same key in score attributes each get their own warning |
+| UT-BEN-054 | a logged score with an invalid field or no name throws and emits nothing |
+| UT-BEN-055 | null optional score fields are treated as unset |
+| UT-BEN-056 | a score object is read through its getters |
+
+### UT-AGT
+
+| ID | Scenario |
+|---|---|
+| UT-AGT-003 | an unknown agent is left out |
+| UT-AGT-004 | a declared agent is stamped on each case's root span and on every result |
+| UT-AGT-005 | the declared agent version wins over a version in run metadata |
+
+### UT-AUTO
+
+| ID | Scenario |
+|---|---|
+| UT-AUTO-007 | the AWS SDK instrumentation is off by default |
+| UT-AUTO-008 | registering again does not instrument twice and follows the newest global provider; a non-global pipeline does not take the instrumentation |
+| UT-AUTO-009 | a failing instrumentor warns once per process, also across concurrent or repeated calls |
+| UT-AUTO-010 | an instrumentation the application registered first keeps its patch, with one warning naming the option that turns the SDK's off |
+| UT-AUTO-011 | an instrumentation the application registers after register replaces the SDK's, so each call is traced once |
+| UT-AUTO-012 | the auto-instrument option: unset or true is the default set, other falsy values turn all off, an object picks per library |
+| UT-AUTO-013 | a module-not-found error means not installed only when it names the instrumentation package itself |
+
+### UT-CI
+
+| ID | Scenario |
+|---|---|
+| UT-CI-006 | in CI an evaluation run stamps cicd.pipeline.* on its results and the agent root span |
+| UT-CI-007 | a benchmark takes explicit CI pipeline attributes |
+
+### UT-EVL
+
+| ID | Scenario |
+|---|---|
+| UT-EVL-011 | an offline run installs an async context manager only when none is set, so a case keeps its span tree |
+| UT-EVL-012 | the declared result type says when an offline run may be asynchronous |
+| UT-EVL-013 | internal: the test-case span processor stamps only a case's root span and is installed once per tracer provider |
+| UT-EVL-014 | the error type of a thrown value is its class name, else its type name, and its text is kept |
+| UT-EVL-015 | an offline run creates no spans of its own, one trace per case |
+| UT-EVL-016 | results carry the label, explanation, metadata and the suite, run and case identity |
+| UT-EVL-017 | run metadata is on every result |
+| UT-EVL-018 | an async task is awaited and the run returns a promise |
+| UT-EVL-019 | the run returns its result directly when the task and scorers are synchronous, or there is no case |
+| UT-EVL-020 | invalid options are thrown synchronously, also for an async task |
+| UT-EVL-021 | a scorer may return a number, a boolean, a result or a list of results; a number is named after the scorer |
+| UT-EVL-022 | a scorer that throws or rejects gives an error result with its error type, and the case is an error |
+| UT-EVL-023 | a failing task gives one error result per scorer, keeping each declaration, without calling the scorers, and the run continues |
+| UT-EVL-024 | a task that starts no span gives results without trace context |
+| UT-EVL-025 | spans and online results outside an offline run carry no test attributes |
+| UT-EVL-026 | a declared scorer keeps the function, defaults the direction to maximize, and checks its declaration |
+| UT-EVL-027 | a pass or fail label, else the passed flag, on a returned result is its verdict |
+| UT-EVL-028 | a scorer's error result is named after its declaration, else the function, and keeps the declaration |
+| UT-EVL-029 | a verdict label in any case is stored lowercase |
+| UT-EVL-030 | a label that is not a verdict, with no rule, is stored as the label |
+| UT-EVL-031 | a scorer's exception message stays local and is never sent |
+| UT-EVL-032 | a result's judge trace id is sent |
+| UT-EVL-033 | a scorer's spans are their own trace and not stamped, also inside an active span |
+| UT-EVL-034 | sync and async scorers mix, and results keep the scorer order |
+| UT-EVL-035 | a root started in a fresh context or under a remote parent is linked to the only running case; a root started in the task's context wins |
+| UT-EVL-036 | with overlapping cases, a span that cannot be tied to one case is not stamped |
+| UT-EVL-037 | a scorer's declared evaluator and judge context go on every result it returns, error results included |
+| UT-EVL-038 | a returned result overrides the scorer declaration field by field |
+| UT-EVL-039 | a scorer declaration applies only to its own results: no evaluator, its declared evaluator, else its function name |
+| UT-EVL-040 | the run name and description go on results, not on the agent root span |
+| UT-EVL-041 | evaluator names are trimmed; a blank one is unset |
+| UT-EVL-042 | a scorer declaration rejects a non-string evaluator or judge field |
+
+### UT-EXP
+
+| ID | Scenario |
+|---|---|
+| UT-EXP-003 | the SigV4 exporters take the region from the option, else AWS_DEFAULT_REGION, else AWS_REGION, and fail without one |
+| UT-EXP-004 | the SigV4 service is osis by default and can be set; the endpoint, service and region are exposed |
+| UT-EXP-005 | the SigV4 exporters support shutdown and force flush |
+| UT-EXP-006 | SigV4 export posts signed protobuf with the event name and hex ids intact |
+| UT-EXP-007 | whole-number score fields are sent as doubles over protobuf and gRPC; other attributes and JSON exporters are left as is |
+| UT-EXP-008 | the double re-encoding fails open: input it cannot parse is sent as serialized |
+| UT-EXP-009 | gzip compresses the body, sets Content-Encoding and signs the compressed bytes |
+| UT-EXP-010 | headers from the option, merged over the OTel headers env var, are sent and signed; reserved ones are ignored |
+| UT-EXP-011 | an attempt is aborted after the timeout, by default the OTel timeout env var |
+| UT-EXP-012 | retryable statuses and network errors are retried with backoff up to 3 attempts; other statuses are not |
+| UT-EXP-013 | a valid Retry-After is waited for, capped at the maximum backoff; an invalid one is ignored |
+| UT-EXP-014 | a failure that is not an Error, or a batch that serializes to nothing, is a failed export with an Error and nothing sent |
+| UT-EXP-015 | signing works with either module form of the signing library |
+
+### UT-REG
+
+| ID | Scenario |
+|---|---|
+| UT-REG-018 | register returns a tracer provider that exports through the span exporter given |
+| UT-REG-019 | a custom span or log exporter is used as given, with no endpoint, protocol or SigV4 derivation |
+| UT-REG-020 | the service name is the option, else the project name |
+| UT-REG-021 | spans are batched by default and exported at once with batching off |
+| UT-REG-022 | the default endpoint is localhost:4318 over HTTP and localhost:4317 over gRPC |
+| UT-REG-023 | the base URL in code beats every OTel endpoint env var; a per-signal env var beats the general one |
+| UT-REG-024 | over gRPC one URL is used as-is for both signals |
+| UT-REG-025 | a grpc:// or grpcs:// scheme selects gRPC and is sent as http:// or https:// |
+| UT-REG-026 | protocol: the option, then the per-signal env var, then the general one, then a gRPC scheme given in code |
+| UT-REG-027 | an unknown protocol option is rejected; an unknown protocol env value warns and is ignored |
+| UT-REG-028 | OTLP/HTTP is the default and sends protobuf; http/protobuf selects it |
+| UT-REG-029 | SigV4 signs both signals, at their own URLs or at the base URL plus /v1/traces and /v1/logs |
+| UT-REG-030 | compression and timeout reach the HTTP, gRPC and SigV4 exporters |
+| UT-REG-031 | the logs pipeline is set up by default, over gRPC too, and with a custom span exporter when a logs destination is given |
+| UT-REG-032 | a pipeline that is not set globally keeps the main logs pipeline and agent defaults, and shuts down its own log exporter |
+| UT-REG-033 | without an SDK logs pipeline, evaluation results go to the global LoggerProvider |
+| UT-REG-034 | evaluation results are exported through the log exporter with the service resource |
+| UT-REG-035 | shutting down the tracer provider also shuts down the logs pipeline |
+| UT-REG-036 | the logs pipeline becomes the global LoggerProvider when set globally, until shutdown |
+| UT-REG-037 | register installs a context manager when none is set, so context follows awaits, and keeps one already set |
+| UT-REG-038 | timeout: the option, then the per-signal env var, then the general one, then 10 seconds |
+| UT-REG-039 | headers: the general env var, then the per-signal one, then code, merged per key; a blank key is skipped |
+
+### UT-SCO
+
+| ID | Scenario |
+|---|---|
+| UT-SCO-014 | an online result has no expected output unless it is passed in attributes |
+| UT-SCO-015 | results use the SDK instrumentation scope; the evaluator name and version are attributes |
+| UT-SCO-016 | every option maps to its standard or opensearch.* attribute |
+| UT-SCO-017 | primitive extra attributes pass through and other values are dropped |
+| UT-SCO-018 | a result can have a label without a value |
+| UT-SCO-019 | without ids or an active span the result has no span context |
+| UT-SCO-020 | a trace id and a span id parent the result to that stored span |
+| UT-SCO-021 | an explicit level wins over the trace-level default |
+| UT-SCO-022 | an invalid trace id is ignored, and the active span is not used instead |
+| UT-SCO-023 | each call emits its own result |
+| UT-SCO-024 | without a rule no verdict is recorded |
+| UT-SCO-025 | an explicit pass or fail label is the verdict |
+| UT-SCO-026 | a non-verdict label without a rule stays the label |
+| UT-SCO-027 | a verdict label is stored trimmed and lower case |
+| UT-SCO-028 | a threshold without a value records no verdict |
+| UT-SCO-029 | the evaluator description is capped at 1024 characters |
+| UT-SCO-030 | without the trace-only context processor, a trace-level result warns once that it loses its trace id |
+| UT-SCO-031 | the judge system prompt stays on the judge span and never goes on a result |
+| UT-SCO-032 | extra attributes can set the judge model and prompt keys; the explicit options win |
+
+### UT-TRC
+
+| ID | Scenario |
+|---|---|
+| UT-TRC-016 | the operation names are the GenAI semantic convention values |
+| UT-TRC-017 | the traced function keeps its name and its this |
+| UT-TRC-018 | a name option names the span; options alone give a wrapper to apply later |
+| UT-TRC-019 | an operation prefixes the span name and sets the operation name; without one neither is set |
+| UT-TRC-020 | a tool operation names the tool and records its arguments and result under the tool keys |
+| UT-TRC-021 | the span kind can be set |
+| UT-TRC-022 | an async function is traced with its resolved output |
+| UT-TRC-023 | an error inside a generator, or one passed to its throw, sets the error status |
+| UT-TRC-024 | a generator closed early ends the span with the values yielded so far |
+| UT-TRC-025 | nested traced calls give parent and child spans |
+| UT-TRC-026 | a function with no arguments or a null or undefined result is traced, with no output recorded |
+| UT-TRC-027 | the block form traces a sync or async body and returns its result |
+| UT-TRC-028 | output set inside the function wins over the return value; the block form records no return value |
+| UT-TRC-029 | argument names are read from the function source, else keyed by position |
+| UT-TRC-030 | enrich sets the model, provider, response id, finish reasons and request parameters |
+| UT-TRC-031 | enrich sets the conversation and agent attributes |
+| UT-TRC-032 | enrich records tool definitions, system instructions and messages |
+| UT-TRC-033 | enrich passes extra attributes through |
+| UT-TRC-034 | mark agent root without an active span does nothing |
+| UT-TRC-035 | a context manager is installed when none is set, and tracing carries on when that is not possible |
+
+### UT-PKG
+
+| ID | Scenario |
+|---|---|
+| UT-PKG-001 | the SDK version is the package version and the instrumentation scope is the SDK's |
+| UT-PKG-002 | the package entry point exports the public API |
+| UT-PKG-003 | the examples' copies of a shared helper stay identical |
+
+### UT-INT
+
+| ID | Scenario |
+|---|---|
+| UT-INT-001 | internal helpers: reserved keys, hex ids, metadata key checks, truncation by code point, value serialization and span attribute reads |

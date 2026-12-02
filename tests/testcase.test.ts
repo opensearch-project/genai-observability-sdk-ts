@@ -43,7 +43,7 @@ function newCase(attributes: Record<string, string> = { 'test.case.id': 'c1' }):
 }
 
 describe('enterEvaluateRun', () => {
-  it('ends a run only once, so a second end call does not unblock another run', () => {
+  it('UT-EVL-013 ends a run only once, so a second end call does not unblock another run', () => {
     const processor = new TestCaseSpanProcessor();
     const testCase = newCase();
     const leaveCase = enterTestCase(testCase);
@@ -65,7 +65,7 @@ describe('enterEvaluateRun', () => {
 });
 
 describe('TestCaseSpanProcessor', () => {
-  it('reads the parent from parentSpanContext (OTel JS 2.x spans)', () => {
+  it('UT-EVL-013 reads the parent from parentSpanContext (OTel JS 2.x spans)', () => {
     const processor = new TestCaseSpanProcessor();
     const testCase = newCase();
     const ctx = ROOT_CONTEXT.setValue(TEST_CASE_KEY, testCase);
@@ -81,7 +81,7 @@ describe('TestCaseSpanProcessor', () => {
     expect(testCase.root?.spanId).toBe('1'.repeat(16));
   });
 
-  it('treats a span with a parent and no parent context as having a local parent', () => {
+  it('UT-EVL-013 treats a span with a parent and no parent context as having a local parent', () => {
     const processor = new TestCaseSpanProcessor();
     const testCase = newCase();
     const leave = enterTestCase(testCase);
@@ -92,7 +92,7 @@ describe('TestCaseSpanProcessor', () => {
     expect(testCase.root).toBeUndefined();
   });
 
-  it('stamps a root span that does not expose its attributes', () => {
+  it('UT-EVL-013 stamps a root span that does not expose its attributes', () => {
     const processor = new TestCaseSpanProcessor();
     const testCase = newCase({ 'test.case.id': 'c2', 'gen_ai.agent.name': 'declared' });
     const span = fakeSpan({ spanId: '5'.repeat(16), attributes: undefined });
@@ -100,7 +100,7 @@ describe('TestCaseSpanProcessor', () => {
     expect(span.set).toEqual({ 'test.case.id': 'c2', 'gen_ai.agent.name': 'declared' });
   });
 
-  it("keeps the agent identity already on the span and attaches a remote-parent span to the only case", () => {
+  it("UT-EVL-013 keeps the agent identity already on the span and attaches a remote-parent span to the only case", () => {
     const processor = new TestCaseSpanProcessor();
     const testCase = newCase({ 'test.case.id': 'c3', 'gen_ai.agent.name': 'declared' });
     const leave = enterTestCase(testCase);
@@ -122,7 +122,7 @@ describe('TestCaseSpanProcessor', () => {
     expect(testCase.rootAttached).toBe(false);
   });
 
-  it('flushes and shuts down as no-ops', async () => {
+  it('UT-EVL-013 flushes and shuts down as no-ops', async () => {
     const processor = new TestCaseSpanProcessor();
     expect(processor.onEnd(fakeSpan({ spanId: '8'.repeat(16) }) as never)).toBeUndefined();
     await expect(processor.forceFlush()).resolves.toBeUndefined();
@@ -131,24 +131,24 @@ describe('TestCaseSpanProcessor', () => {
 });
 
 describe('installTestCaseProcessor', () => {
-  it('refuses a missing or non-object provider', () => {
+  it('UT-EVL-013 refuses a missing or non-object provider', () => {
     expect(installTestCaseProcessor(undefined)).toBe(false);
     expect(installTestCaseProcessor(null)).toBe(false);
     expect(installTestCaseProcessor('provider')).toBe(false);
   });
 
-  it('refuses a provider that cannot take span processors', () => {
+  it('UT-EVL-013 refuses a provider that cannot take span processors', () => {
     expect(installTestCaseProcessor({ getTracer: () => undefined })).toBe(false);
   });
 
-  it('accepts a provider that already has the processor without adding another', () => {
+  it('UT-EVL-013 accepts a provider that already has the processor without adding another', () => {
     const addSpanProcessor = vi.fn();
     const provider = { addSpanProcessor, _registeredSpanProcessors: [new TestCaseSpanProcessor()] };
     expect(installTestCaseProcessor(provider)).toBe(true);
     expect(addSpanProcessor).not.toHaveBeenCalled();
   });
 
-  it('adds the processor once', () => {
+  it('UT-EVL-013 adds the processor once', () => {
     const addSpanProcessor = vi.fn();
     const provider = { addSpanProcessor };
     expect(installTestCaseProcessor(provider)).toBe(true);
@@ -164,13 +164,13 @@ describe('ensureGlobalTestCaseProcessor', () => {
     vi.restoreAllMocks();
   });
 
-  it('does nothing and does not warn when no SDK provider is registered', () => {
+  it('UT-EVL-013 does nothing and does not warn when no SDK provider is registered', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     ensureGlobalTestCaseProcessor();
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('adds the processor to a registered provider once', () => {
+  it('UT-EVL-013 adds the processor to a registered provider once', () => {
     const provider = new BasicTracerProvider();
     const add = vi.spyOn(provider, 'addSpanProcessor');
     trace.setGlobalTracerProvider(provider);
@@ -179,7 +179,7 @@ describe('ensureGlobalTestCaseProcessor', () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the global provider itself when it is not a proxy', () => {
+  it('UT-EVL-013 uses the global provider itself when it is not a proxy', () => {
     const addSpanProcessor = vi.fn();
     const provider = { addSpanProcessor, getTracer: () => trace.getTracer('x') };
     vi.spyOn(trace, 'getTracerProvider').mockReturnValue(provider as unknown as ReturnType<typeof trace.getTracerProvider>);

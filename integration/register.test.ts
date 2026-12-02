@@ -64,7 +64,7 @@ const resultNamed = async (service: string, name: string) =>
   ).find((d) => attrs(d)['gen_ai.evaluation.name'] === name)!;
 
 describe('register() from env vars', () => {
-  it('OTEL_EXPORTER_OTLP_ENDPOINT, _PROTOCOL, _HEADERS, _TIMEOUT and _COMPRESSION', async () => {
+  it('IT-TRN-001 OTEL_EXPORTER_OTLP_ENDPOINT, _PROTOCOL, _HEADERS, _TIMEOUT and _COMPRESSION', async () => {
     const service = unique('it-reg-env');
     Object.assign(process.env, {
       OTEL_EXPORTER_OTLP_ENDPOINT: OTLP_HTTP_URL,
@@ -84,7 +84,7 @@ describe('register() from env vars', () => {
     expect(attrs(result)['gen_ai.agent.name']).toBe('rt_agent');
   });
 
-  it('per-signal endpoints and protocols: traces over gRPC, logs over HTTP; bad env values warn and are ignored', async () => {
+  it('IT-TRN-006 per-signal endpoints and protocols: traces over gRPC, logs over HTTP; bad env values warn and are ignored', async () => {
     const service = unique('it-reg-signal-env');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     Object.assign(process.env, {
@@ -106,7 +106,7 @@ describe('register() from env vars', () => {
     expect(messages.some((m) => m.includes('OTEL_EXPORTER_OTLP_LOGS_COMPRESSION="brotli"'))).toBe(true);
   });
 
-  it('OTEL_EXPORTER_OTLP_ENDPOINT with a grpc:// scheme selects gRPC for both signals', async () => {
+  it('IT-OTLP-001 OTEL_EXPORTER_OTLP_ENDPOINT with a grpc:// scheme selects gRPC for both signals', async () => {
     const service = unique('it-reg-grpc-env');
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = OTLP_GRPC_URL.replace(/^http:/, 'grpc:');
     const provider = await start({ serviceName: service, headers: { 'X-Upper': 'metadata' } });
@@ -118,7 +118,7 @@ describe('register() from env vars', () => {
 });
 
 describe('register() from code', () => {
-  it('tracesEndpoint and logsEndpoint, gzip, unbatched', async () => {
+  it('IT-TRN-001 tracesEndpoint and logsEndpoint, gzip, unbatched', async () => {
     const service = unique('it-reg-signal-code');
     const provider = await start({
       serviceName: service,
@@ -135,7 +135,7 @@ describe('register() from code', () => {
     await resultNamed(service, 'code_score');
   });
 
-  it('a grpc:// endpoint in code wins over an http env protocol', async () => {
+  it('IT-TRN-007 a grpc:// endpoint in code wins over an http env protocol', async () => {
     const service = unique('it-reg-grpc-code');
     process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/protobuf';
     const provider = await start({ serviceName: service, endpoint: OTLP_GRPC_URL.replace(/^http:/, 'grpc:') });
@@ -145,7 +145,7 @@ describe('register() from code', () => {
     await resultNamed(service, 'grpc_code_score');
   });
 
-  it('a custom span exporter and a custom OTLP logExporter', async () => {
+  it('IT-TRN-001 a custom span exporter and a custom OTLP logExporter', async () => {
     const service = unique('it-reg-custom');
     const spans = new InMemorySpanExporter();
     const provider = await start({
@@ -162,19 +162,25 @@ describe('register() from code', () => {
     expect(attrs(result)['gen_ai.evaluation.score.value']).toBe(1);
   });
 
-  it('a custom exporter with no logs destination: drops the previous logs pipeline, warns once', async () => {
+  it('IT-CFG-004 a custom span exporter without a logs destination warns, once per process', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await start({ exporter: new InMemorySpanExporter() });
+    expect(getSdkLoggerProvider()).toBeUndefined();
+    await start({ exporter: new InMemorySpanExporter() });
+    expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('no logs destination'))).toHaveLength(1);
+  });
+
+  it('a custom exporter with no logs destination drops the previous logs pipeline', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     await start({ serviceName: unique('it-reg-before-custom'), endpoint: OTLP_HTTP_URL });
     const previous = getSdkLoggerProvider();
     expect(logs.getLoggerProvider()).toBe(previous);
     await start({ exporter: new InMemorySpanExporter() });
     expect(getSdkLoggerProvider()).toBeUndefined();
     expect(logs.getLoggerProvider()).not.toBe(previous);
-    await start({ exporter: new InMemorySpanExporter() });
-    expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('no logs destination'))).toHaveLength(1);
   });
 
-  it('the logs resource carries the service attributes and merges another resource over them', async () => {
+  it('IT-TRN-008 the logs resource carries the service attributes and merges another resource over them', async () => {
     const memory = new InMemoryLogRecordExporter();
     const service = unique('it-reg-resource');
     await start({ serviceName: service, serviceVersion: '2.0.0', exporter: new InMemorySpanExporter(), logExporter: memory, batch: false });
@@ -189,14 +195,33 @@ describe('register() from code', () => {
     });
   });
 
-  it('with nothing configured, exports to the OTel default endpoints', () => {
+  it('IT-TRN-009 with nothing configured, exports to the OTel default endpoints', () => {
     expect(resolveSignalEndpoint('traces', {})).toEqual({ url: 'http://localhost:4318/v1/traces', protocol: 'http' });
     expect(resolveSignalEndpoint('logs', { protocol: 'grpc' })).toEqual({ url: 'http://localhost:4317', protocol: 'grpc' });
     process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = 'grpcs://collector.example:4317';
     expect(resolveSignalEndpoint('traces', {})).toEqual({ url: 'https://collector.example:4317', protocol: 'grpc' });
   });
 
-  it('logs: false exports spans only', async () => {
+  it('IT-TRN-003 projectName is an alias of serviceName', async () => {
+    const service = unique('it-reg-project');
+    const provider = await start({ projectName: service, endpoint: OTLP_HTTP_URL, batch: false });
+    emitAgentRun('project_score');
+    await provider.forceFlush();
+    const span = await spanNamed(service, 'invoke_agent rt_agent');
+    expect((span['resource'] as Record<string, Record<string, unknown>>)['attributes']['service.name']).toBe(service);
+    await resultNamed(service, 'project_score');
+  });
+
+  it('IT-AUTO-004 auto-instrumentation with nothing to instrument still traces', async () => {
+    const service = unique('it-reg-auto-none');
+    const provider = await start({ serviceName: service, endpoint: OTLP_HTTP_URL, batch: false, autoInstrument: { openai: false, awsSdk: false } });
+    emitAgentRun('auto_none_score');
+    await provider.forceFlush();
+    await spanNamed(service, 'invoke_agent rt_agent');
+    await resultNamed(service, 'auto_none_score');
+  });
+
+  it('IT-TRN-005 logs: false exports spans only', async () => {
     const service = unique('it-reg-nologs');
     const provider = await start({ serviceName: service, endpoint: OTLP_HTTP_URL, logs: false });
     expect(getSdkLoggerProvider()).toBeUndefined();
@@ -206,7 +231,7 @@ describe('register() from code', () => {
     expect(await resultsOf(service)).toEqual([]);
   });
 
-  it('keeps a LoggerProvider the app registered globally, and score() uses it', async () => {
+  it('IT-CFG-005 keeps a LoggerProvider the app registered globally, and score() uses it', async () => {
     const appLogs = new InMemoryLogRecordExporter();
     const appProvider = new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: appLogs })] });
     logs.setGlobalLoggerProvider(appProvider);
@@ -219,7 +244,7 @@ describe('register() from code', () => {
 });
 
 describe('several register() calls', () => {
-  it('a setGlobal: false side pipeline exports its own spans and keeps the main logs pipeline', async () => {
+  it('IT-TRN-004 a setGlobal: false side pipeline exports its own spans and keeps the main logs pipeline', async () => {
     const mainService = unique('it-reg-main');
     const sideService = unique('it-reg-side');
     const main = await start({ serviceName: mainService, endpoint: OTLP_HTTP_URL, agentName: 'main_agent' });
@@ -263,21 +288,28 @@ describe('several register() calls', () => {
   });
 });
 
+/** [what is wrong, register() options, env vars, the error]. */
+const REJECTED: Array<[string, RegisterOptions, Record<string, string>, RegExp]> = [
+  ['protocol http/json', { protocol: 'http/json' as never }, {}, /"http\/json" is not supported/],
+  ['an unknown protocol', { protocol: 'smoke-signals' as never }, {}, /protocol must be/],
+  ['OTEL_EXPORTER_OTLP_PROTOCOL=http/json', {}, { OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json' }, /OTEL_EXPORTER_OTLP_PROTOCOL="http\/json"/],
+  ['sigv4 over gRPC', { endpoint: OTLP_GRPC_URL, protocol: 'grpc', sigv4: { region: 'us-east-1' } }, {}, /sigv4 signs OTLP\/HTTP/],
+  ['sigv4 with logs over gRPC', { exporter: new InMemorySpanExporter(), logsEndpoint: 'grpc://127.0.0.1:1', sigv4: { region: 'us-east-1' } }, {}, /logs resolved to gRPC/],
+  ['endpoint ending in /v1/traces', { endpoint: `${OTLP_HTTP_URL}/v1/traces` }, {}, /ends in \/v1\/traces/],
+  ['tracesEndpoint alone', { tracesEndpoint: `${OTLP_HTTP_URL}/v1/traces` }, {}, /tracesEndpoint was passed without logsEndpoint/],
+  ['logsEndpoint alone', { logsEndpoint: `${OTLP_HTTP_URL}/v1/logs` }, {}, /logsEndpoint was passed without tracesEndpoint/],
+  ['an invalid compression', { endpoint: OTLP_HTTP_URL, compression: 'brotli' as never }, {}, /compression must be/],
+  ['an invalid timeout', { endpoint: OTLP_HTTP_URL, timeoutMillis: -1 }, {}, /timeoutMillis must be a positive number/],
+];
+
 describe('register() configuration errors', () => {
-  it.each<[string, RegisterOptions, Record<string, string>, RegExp]>([
-    ['protocol http/json', { protocol: 'http/json' as never }, {}, /"http\/json" is not supported/],
-    ['an unknown protocol', { protocol: 'smoke-signals' as never }, {}, /protocol must be/],
-    ['OTEL_EXPORTER_OTLP_PROTOCOL=http/json', {}, { OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json' }, /OTEL_EXPORTER_OTLP_PROTOCOL="http\/json"/],
-    ['sigv4 over gRPC', { endpoint: OTLP_GRPC_URL, protocol: 'grpc', sigv4: { region: 'us-east-1' } }, {}, /sigv4 signs OTLP\/HTTP/],
-    ['sigv4 with logs over gRPC', { exporter: new InMemorySpanExporter(), logsEndpoint: 'grpc://127.0.0.1:1', sigv4: { region: 'us-east-1' } }, {}, /logs resolved to gRPC/],
-    ['endpoint ending in /v1/traces', { endpoint: `${OTLP_HTTP_URL}/v1/traces` }, {}, /ends in \/v1\/traces/],
-    ['OTEL_EXPORTER_OTLP_ENDPOINT ending in /v1/logs', {}, { OTEL_EXPORTER_OTLP_ENDPOINT: `${OTLP_HTTP_URL}/v1/logs/` }, /OTEL_EXPORTER_OTLP_ENDPOINT .* ends in \/v1\/logs/],
-    ['tracesEndpoint alone', { tracesEndpoint: `${OTLP_HTTP_URL}/v1/traces` }, {}, /tracesEndpoint was passed without logsEndpoint/],
-    ['logsEndpoint alone', { logsEndpoint: `${OTLP_HTTP_URL}/v1/logs` }, {}, /logsEndpoint was passed without tracesEndpoint/],
-    ['an invalid compression', { endpoint: OTLP_HTTP_URL, compression: 'brotli' as never }, {}, /compression must be/],
-    ['an invalid timeout', { endpoint: OTLP_HTTP_URL, timeoutMillis: -1 }, {}, /timeoutMillis must be a positive number/],
-  ])('rejects %s', async (_name, options, env, message) => {
+  it.each(REJECTED)('IT-CFG-001 rejects %s', async (_name, options, env, message) => {
     Object.assign(process.env, env);
     await expect(register({ autoInstrument: false, setGlobal: false, ...options })).rejects.toThrow(message);
+  });
+
+  it('IT-CFG-002 rejects OTEL_EXPORTER_OTLP_ENDPOINT ending in a signal path', async () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = `${OTLP_HTTP_URL}/v1/logs/`;
+    await expect(register({ autoInstrument: false, setGlobal: false })).rejects.toThrow(/OTEL_EXPORTER_OTLP_ENDPOINT .* ends in \/v1\/logs/);
   });
 });

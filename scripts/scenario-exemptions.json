@@ -1,0 +1,9 @@
+{
+  "_comment": "Shared scenario ids this SDK does not implement, with the reason. scripts/check-scenarios.mjs accepts them without a test and fails if one gets a test (then remove it here).",
+  "UT-AUTO-005": "No instrumentor discovery in TypeScript: a library that is not installed is skipped quietly (UT-AUTO-002), nothing to warn about.",
+  "UT-BEN-015": "Behavior differs: a second Benchmark.close() throws in TypeScript (UT-BEN-038). Pending a decision on which SDK changes.",
+  "UT-REG-006": "Behavior differs: the protocol option wins over the URL scheme in TypeScript; no rejection. Pending a decision.",
+  "UT-REG-014": "Behavior differs: TypeScript checks only a missing SigV4 region (it fails at construction). Pending a decision.",
+  "UT-SCO-007": "Behavior differs: TypeScript score() does not default the level to session from a conversation id. Pending a decision.",
+  "IT-TRN-002": "Not supported: TypeScript register() does not read OTEL_SERVICE_NAME (the service name is serviceName, else projectName, else unknown_service). Pending a decision on a src change."
+}

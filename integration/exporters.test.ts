@@ -4,9 +4,13 @@
 /**
  * AWSSigV4OTLPExporter and AWSSigV4OTLPLogExporter through a SigV4-verifying proxy in front of
  * the collector: signing, gzip, headers from env and code, retries (503, 429 with Retry-After,
- * network errors) and final failures, with the exported data checked in OpenSearch.
+ * network errors) and final failures, with the exported data checked in OpenSearch. Also the plain
+ * OTLP exporter's retries through a proxy that fails first, signed exporters passed to register(),
+ * and unsigned exports to a signing endpoint.
  */
 
+import { createServer, request as httpRequest } from 'node:http';
+import { trace } from '@opentelemetry/api';
 import { Resource } from '@opentelemetry/resources';
 import { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { gunzipSync } from 'node:zlib';
@@ -44,6 +48,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A later register() then becomes the global tracer provider again.
+  trace.disable();
   await Promise.all(stubs.splice(0).map((s) => s.close()));
   process.env = { ...saved };
   vi.restoreAllMocks();
@@ -70,8 +76,49 @@ async function exportSpan(exporter: AWSSigV4OTLPExporter, service: string, name:
 const landed = (service: string, name: string) =>
   waitFor(() => spansOf(service), (s) => s.some((d) => d['name'] === name), { what: `span ${name}` });
 
+/**
+ * A proxy in front of `upstream` that answers its first requests with `faults`, in order, and
+ * forwards the rest. `seen` lists the path and status of every request.
+ */
+async function faultyProxy(upstream: string, faults: Array<{ status: number; headers?: Record<string, string> }>) {
+  const target = new URL(upstream);
+  const seen: Array<[string, number]> = [];
+  const server = createServer((req, res) => {
+    const fault = faults[seen.length];
+    if (fault) {
+      seen.push([req.url ?? '/', fault.status]);
+      req.resume();
+      res.writeHead(fault.status, { 'content-type': 'application/json', ...fault.headers });
+      res.end('{}');
+      return;
+    }
+    const index = seen.push([req.url ?? '/', 0]) - 1;
+    const forward = httpRequest(
+      { host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host } },
+      (r) => {
+        seen[index][1] = r.statusCode ?? 0;
+        res.writeHead(r.statusCode ?? 502, r.headers);
+        r.pipe(res);
+      },
+    );
+    req.pipe(forward);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    seen,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** One agent span with an inline score through the global pipeline of `provider`. */
+async function emitThrough(provider: { forceFlush(): Promise<void> }, scoreName: string): Promise<void> {
+  withObserve('export_agent', { op: Op.INVOKE_AGENT }, () => score({ name: scoreName, value: 1 }));
+  await provider.forceFlush();
+}
+
 describe('AWSSigV4OTLPExporter', () => {
-  it('signs, gzips and sends env and code headers; the span lands in OpenSearch', async () => {
+  it('IT-SIG-010 signs, gzips and sends env and code headers; the span lands in OpenSearch', async () => {
     const service = unique('it-exp-gzip');
     const stub = await osisStub();
     // A blank key is skipped; a value that is not valid URL encoding is sent as is.
@@ -114,7 +161,7 @@ describe('AWSSigV4OTLPExporter', () => {
     await landed(service, 'retried_span');
   });
 
-  it('gives up after three attempts on a retryable status', async () => {
+  it('IT-EXP-004 gives up after three attempts on a retryable status', async () => {
     const stub = await osisStub(() => ({ status: 503 }));
     const exporter = new AWSSigV4OTLPExporter({ endpoint: `${stub.url}/v1/traces`, region: REGION });
     const result = await exportSpan(exporter, unique('it-exp-503'), 'never_lands');
@@ -123,7 +170,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(stub.received).toHaveLength(3);
   });
 
-  it('does not retry a 4xx; a 413 warns about the batch size', async () => {
+  it('IT-EXP-005 does not retry a 4xx; a 413 warns about the batch size', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stub = await osisStub((_req, index) => ({ status: index === 0 ? 400 : 413 }));
     const endpoint = `${stub.url}/v1/traces`;
@@ -135,7 +182,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(String(warn.mock.calls[0][0])).toMatch(/413.*max_request_length/);
   });
 
-  it('a request signed with other credentials is rejected (403) and not retried', async () => {
+  it('IT-SIG-006 a request signed with other credentials is rejected (403) and not retried', async () => {
     const stub = await osisStub();
     process.env.AWS_SECRET_ACCESS_KEY = 'not-the-expected-secret';
     const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: `${stub.url}/v1/traces`, region: REGION }), unique('it-exp-403'), 'x');
@@ -143,7 +190,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(stub.received[0].problem).toBe('signature does not match the request');
   });
 
-  it('retries network errors and timeouts, then fails', async () => {
+  it('IT-EXP-006 retries network errors and timeouts, then fails', async () => {
     const closed = await osisStub();
     const url = `${closed.url}/v1/traces`;
     await stubs.splice(stubs.indexOf(closed), 1)[0].close();
@@ -168,8 +215,107 @@ describe('AWSSigV4OTLPExporter', () => {
   });
 });
 
+describe('the plain OTLP exporter register() builds', () => {
+  it.each([503, 429])('IT-EXP-002 retries a %s, and the span lands', async (status) => {
+    const service = unique('it-exp-plain-retry');
+    const proxy = await faultyProxy(OTLP_HTTP_URL, [{ status, headers: { 'retry-after': '1' } }]);
+    const provider = await register({
+      tracesEndpoint: `${proxy.url}/v1/traces`,
+      logsEndpoint: `${OTLP_HTTP_URL}/v1/logs`,
+      serviceName: service,
+      batch: false,
+      autoInstrument: false,
+    });
+    try {
+      await emitThrough(provider, 'plain_retry_score');
+      await landed(service, 'invoke_agent export_agent');
+      expect(proxy.seen.slice(0, 2)).toEqual([
+        ['/v1/traces', status],
+        ['/v1/traces', 200],
+      ]);
+    } finally {
+      await provider.shutdown();
+      await proxy.close();
+    }
+  });
+
+  it('IT-EXP-003 an export answered with a 400 is not retried', async () => {
+    const proxy = await faultyProxy(OTLP_HTTP_URL, [{ status: 400 }]);
+    const provider = await register({
+      tracesEndpoint: `${proxy.url}/v1/traces`,
+      logsEndpoint: `${OTLP_HTTP_URL}/v1/logs`,
+      serviceName: unique('it-exp-plain-400'),
+      batch: false,
+      autoInstrument: false,
+    });
+    try {
+      await emitThrough(provider, 'plain_400_score');
+      // Longer than the exporter's first backoff: a retry would have arrived by now.
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      expect(proxy.seen).toEqual([['/v1/traces', 400]]);
+    } finally {
+      await provider.shutdown();
+      await proxy.close();
+    }
+  });
+});
+
+describe('signed exports passed to register()', () => {
+  it('IT-SIG-005 signed span and log exporters passed to register sign every export', async () => {
+    const service = unique('it-exp-signed-custom');
+    const stub = await osisStub();
+    const provider = await register({
+      exporter: new AWSSigV4OTLPExporter({ endpoint: `${stub.url}/v1/traces`, service: 'osis' }),
+      logExporter: new AWSSigV4OTLPLogExporter({ endpoint: `${stub.url}/v1/logs`, service: 'osis' }),
+      serviceName: service,
+      batch: false,
+      autoInstrument: false,
+    });
+    try {
+      await emitThrough(provider, 'signed_custom_score');
+      await landed(service, 'invoke_agent export_agent');
+      await waitFor(() => resultsOf(service), undefined, { what: 'the signed result' });
+      expect(new Set(stub.received.map((r) => r.url))).toEqual(new Set(['/v1/traces', '/v1/logs']));
+      expect(stub.received.every((r) => r.problem === undefined)).toBe(true);
+    } finally {
+      await provider.shutdown();
+    }
+  });
+
+  it('IT-SIG-007 an unsigned export is rejected by the signing endpoint', async () => {
+    const stub = await osisStub();
+    const provider = await register({ endpoint: stub.url, serviceName: unique('it-exp-unsigned'), batch: false, autoInstrument: false });
+    try {
+      await emitThrough(provider, 'unsigned_score');
+      await waitFor(async () => stub.received, (r) => r.length >= 2, { what: 'the unsigned exports' });
+      expect(new Set(stub.received.map((r) => r.url))).toEqual(new Set(['/v1/traces', '/v1/logs']));
+      expect(stub.received.every((r) => /^malformed Authorization header/.test(r.problem ?? ''))).toBe(true);
+    } finally {
+      await provider.shutdown();
+    }
+  });
+});
+
 describe('exporter setup', () => {
-  it('needs a region: the option, else AWS_DEFAULT_REGION, else AWS_REGION', () => {
+  it('IT-CFG-003 SigV4 export without a region fails at setup; without credentials the export fails and sends nothing', async () => {
+    delete process.env.AWS_REGION;
+    await expect(register({ endpoint: 'http://127.0.0.1:1', sigv4: {}, autoInstrument: false, setGlobal: false })).rejects.toThrow(
+      /No AWS region found/,
+    );
+    process.env.AWS_REGION = REGION;
+    const stub = await osisStub();
+    for (const key of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN']) delete process.env[key];
+    // No credential source at all: no files, no instance metadata.
+    process.env.AWS_SHARED_CREDENTIALS_FILE = '/nonexistent/sdkts-it-credentials';
+    process.env.AWS_CONFIG_FILE = '/nonexistent/sdkts-it-config';
+    process.env.AWS_EC2_METADATA_DISABLED = 'true';
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: `${stub.url}/v1/traces` }), unique('it-exp-nocreds'), 'x');
+    expect(result.code).toBe(1);
+    expect(result.error?.message).toMatch(/credential/i);
+    expect(stub.received).toEqual([]);
+  });
+
+  it('IT-CFG-014 needs a region: the option, else AWS_DEFAULT_REGION, else AWS_REGION', () => {
     delete process.env.AWS_REGION;
     expect(() => new AWSSigV4OTLPExporter({ endpoint: 'http://127.0.0.1:1/v1/traces' })).toThrow(/No AWS region found/);
     process.env.AWS_DEFAULT_REGION = 'ap-south-1';
@@ -179,7 +325,7 @@ describe('exporter setup', () => {
     expect([logsExporter.endpoint, logsExporter.compression]).toEqual(['http://127.0.0.1:1/v1/logs', 'none']);
   });
 
-  it('sendScoresAsDouble() wraps an OTLP protobuf log exporter once and leaves the JSON one alone', () => {
+  it('IT-EXP-007 sendScoresAsDouble() wraps an OTLP protobuf log exporter once and leaves the JSON one alone', () => {
     const proto = new OTLPLogExporter({ url: `${OTLP_HTTP_URL}/v1/logs` });
     expect(sendScoresAsDouble(proto)).toBe(true);
     expect(sendScoresAsDouble(proto)).toBe(true);
@@ -187,7 +333,7 @@ describe('exporter setup', () => {
     expect(sendScoresAsDouble({ _delegate: { _serializer: { serializeRequest: () => { throw new Error('no'); } } } })).toBe(false);
   });
 
-  it('forceDoubleAttributes() rejects malformed protobuf; the wrapped serializer then sends the batch as is', () => {
+  it('IT-EXP-008 forceDoubleAttributes() rejects malformed protobuf; the wrapped serializer then sends the batch as is', () => {
     expect(() => forceDoubleAttributes(new Uint8Array([0x80]))).toThrow('truncated protobuf varint');
     expect(() => forceDoubleAttributes(new Uint8Array([0x0a, 0x05, 0x01]))).toThrow('truncated protobuf message');
     const len = (field: number, payload: number[]): number[] => [(field << 3) | 2, payload.length, ...payload];
@@ -206,7 +352,7 @@ describe('exporter setup', () => {
 });
 
 describe('register({ sigv4 }) with AWSSigV4OTLPLogExporter', () => {
-  it('retries a 503 on the logs export; the result lands with a whole-number score as a double', async () => {
+  it('IT-EXP-009 retries a 503 on the logs export; the result lands with a whole-number score as a double', async () => {
     const service = unique('it-exp-logs');
     let logRequests = 0;
     const stub = await osisStub((req) => (req.url === '/v1/logs' && logRequests++ === 0 ? { status: 503 } : undefined));

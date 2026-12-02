@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe('Benchmark.case() (ts#105)', () => {
-  it('UT-BEN-004 stamps the agent root span like evaluate() and parents the case results to it', async () => {
+  it('UT-BEN-004 UT-BEN-024 stamps the agent root span like evaluate() and parents the case results to it', async () => {
     const bench = new Benchmark('suite', {
       agentName: 'travel',
       agentVersion: 'v3',
@@ -63,7 +63,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(summary.passCount).toBe(1);
   });
 
-  it('records the case trace on the local result', async () => {
+  it('UT-BEN-029 records the case trace on the local result', async () => {
     const bench = new Benchmark('suite');
     await bench.case({ caseId: 'c1' }, () => agent('q1'));
     bench.log({ caseId: 'c1', scores: { accuracy: 1 } });
@@ -73,7 +73,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(caseResult.spanId).toBe(span('invoke_agent q1').spanContext().spanId);
   });
 
-  it('runs a synchronous agent and returns its value directly', () => {
+  it('UT-BEN-030 runs a synchronous agent and returns its value directly', () => {
     const bench = new Benchmark('suite');
     const out = bench.case({ caseId: 'sync' }, () =>
       tracer().startActiveSpan('invoke_agent sync', (s) => {
@@ -89,7 +89,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(span('after').attributes['test.case.id']).toBeUndefined();
   });
 
-  it('is its own trace, also inside another span', async () => {
+  it('UT-EVL-005 is its own trace, also inside another span', async () => {
     const bench = new Benchmark('suite');
     await tracer().startActiveSpan('caller', async (caller) => {
       await bench.case({ caseId: 'c1' }, () => agent('q1'));
@@ -120,7 +120,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(summary.errorCount).toBe(1);
   });
 
-  it('passes a rejection on after the case ends', async () => {
+  it('UT-BEN-030 passes a rejection on after the case ends', async () => {
     const bench = new Benchmark('suite');
     await expect(
       bench.case({ caseId: 'rej' }, async () => {
@@ -150,7 +150,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(rb.spanContext?.spanId).toBe(span('invoke_agent b').spanContext().spanId);
   });
 
-  it('names the agent the root span names when none is declared', async () => {
+  it('UT-AGT-001 names the agent the root span names when none is declared', async () => {
     const bench = new Benchmark('suite');
     await bench.case({ caseId: 'c1' }, () => agent('q1', { 'gen_ai.agent.name': 'weather', 'gen_ai.agent.version': '2' }));
     bench.log({ caseId: 'c1', scores: { s: 1 } });
@@ -160,7 +160,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(result.attributes['gen_ai.agent.version']).toBe('2');
   });
 
-  it('an explicit traceId / spanId in log() wins over the captured root', async () => {
+  it('UT-BEN-031 an explicit traceId / spanId in log() wins over the captured root', async () => {
     const bench = new Benchmark('suite');
     await bench.case({ caseId: 'c1' }, () => agent('q1'));
     const traceId = 'abcdef1234567890abcdef1234567890';
@@ -169,7 +169,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(results()[0].spanContext?.traceId).toBe(traceId);
   });
 
-  it('a case whose agent starts no span gives results without trace context', () => {
+  it('UT-BEN-032 a case whose agent starts no span gives results without trace context', () => {
     const bench = new Benchmark('suite');
     bench.case({ caseId: 'quiet' }, () => 'no spans');
     bench.log({ caseId: 'quiet', scores: { s: 1 } });
@@ -177,7 +177,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(results()[0].spanContext).toBeUndefined();
   });
 
-  it('other cases of log() are not parented to a case() root', async () => {
+  it('UT-BEN-032 other cases of log() are not parented to a case() root', async () => {
     const bench = new Benchmark('suite');
     await bench.case({ caseId: 'c1' }, () => agent('q1'));
     bench.log({ caseId: 'other', scores: { s: 1 } });
@@ -185,7 +185,7 @@ describe('Benchmark.case() (ts#105)', () => {
     expect(results()[0].spanContext).toBeUndefined();
   });
 
-  it('does not disturb a concurrent evaluate() run', async () => {
+  it('UT-BEN-011 does not disturb a concurrent evaluate() run', async () => {
     const bench = new Benchmark('bench');
     const [evaluated] = await Promise.all([
       evaluate({ name: 'eval', task: (q) => agent(String(q)), data: [{ input: 'e', caseId: 'e' }], scores: [] }),

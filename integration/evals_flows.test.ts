@@ -155,7 +155,7 @@ const named = (name: string, caseId?: string) =>
   results.filter((r) => attrs(r)['gen_ai.evaluation.name'] === name && (!caseId || attrs(r)['test.case.id'] === caseId));
 
 describe('scorers that fail', () => {
-  it('send an error result, without the message, under the evaluation name', () => {
+  it('IT-EDGE-003 send an error result, without the message, under the evaluation name', () => {
     const [flaky] = named('flaky_judge', 'flows-1');
     expect(attrs(flaky)).toMatchObject({ 'error.type': 'Error', 'opensearch.gen_ai.evaluation.evaluator.name': 'flaky' });
     expect(JSON.stringify(flaky)).not.toContain('judge timed out');
@@ -167,7 +167,7 @@ describe('scorers that fail', () => {
     expect(flows.cases[0].resultStatus).toBe('error');
   });
 
-  it('warns about unusable results', () => {
+  it('IT-EDGE-003 warns about unusable results', () => {
     const text = warn.mock.calls.map((c) => String(c[0])).join('\n');
     expect(text).toContain('scorer "nothing" returned a undefined');
     expect(text).toContain('scorer "nan_metric" returned NaN');
@@ -176,7 +176,7 @@ describe('scorers that fail', () => {
 });
 
 describe('results of other evaluators', () => {
-  it('keep their own evaluator, and get none of the declaration', () => {
+  it('IT-EDGE-003 keep their own evaluator, and get none of the declaration', () => {
     const [deep] = named('deep_relevance', 'flows-1');
     expect(attrs(deep)).toMatchObject({
       'opensearch.gen_ai.evaluation.evaluator.name': 'deepeval',
@@ -188,7 +188,7 @@ describe('results of other evaluators', () => {
     expect(warn.mock.calls.some((c) => String(c[0]).includes('which applied to no result'))).toBe(true);
   });
 
-  it('Benchmark.log() defaults go only on the scores of the default evaluator', () => {
+  it('IT-EDGE-004 Benchmark.log() defaults go only on the scores of the default evaluator', () => {
     const [g] = named('g_eval');
     expect(attrs(g)).toMatchObject({
       'opensearch.gen_ai.evaluation.evaluator.name': 'deepeval',
@@ -206,7 +206,7 @@ describe('results of other evaluators', () => {
 });
 
 describe('verdicts and metadata', () => {
-  it('a FAIL label, a boolean and a minimize rule are verdicts', () => {
+  it('IT-EVL-017 a FAIL label, a boolean and a minimize rule are verdicts', () => {
     expect(attrs(named('policy', 'flows-1')[0])['gen_ai.evaluation.score.label']).toBe('fail');
     expect(attrs(named('grounded', 'flows-1')[0])).toMatchObject({ 'gen_ai.evaluation.score.value': 1, 'gen_ai.evaluation.score.label': 'pass' });
     expect(attrs(named('second_pass')[0])).toMatchObject({
@@ -215,7 +215,7 @@ describe('verdicts and metadata', () => {
     });
   });
 
-  it('reserved metadata keys and non-scalar values are dropped; the declared agent is used', () => {
+  it('IT-EVL-018 reserved metadata keys and non-scalar values are dropped; the declared agent is used', () => {
     const r = attrs(named('policy', 'flows-1')[0]);
     expect(r['team']).toBe('evals');
     expect(r['test.suite.name']).toBe('it-flows');
@@ -223,7 +223,7 @@ describe('verdicts and metadata', () => {
     expect(r['gen_ai.agent.name']).toBe('declared_agent');
   });
 
-  it('a second evaluate() with the same runId reports into the same run', () => {
+  it('IT-RUN-001 a second evaluate() with the same runId reports into the same run', () => {
     expect(rerunId).toBe(flows.summary.runId);
     const runIds = new Set(named('second_pass').map((r) => attrs(r)['test.suite.run.id']));
     expect([...runIds]).toEqual([flows.summary.runId]);
@@ -231,7 +231,7 @@ describe('verdicts and metadata', () => {
 });
 
 describe('an HTTP handler inside a case', () => {
-  it('a server span started from a remote parent is the case root of the only running case', () => {
+  it('IT-RUN-002 a server span started from a remote parent is the case root of the only running case', () => {
     // Data Prepper holds spans of a trace whose root it never receives (the remote caller's) for
     // minutes, so the span is checked through the case result and its evaluation results.
     const caseResult = flows.cases.find((c) => c.caseId === 'flows-http')!;
@@ -243,7 +243,7 @@ describe('an HTTP handler inside a case', () => {
 });
 
 describe('online score()', () => {
-  it('inline: parented to the active span, with the judge fields', () => {
+  it('IT-EVL-010 inline: parented to the active span, with the judge fields', () => {
     const [inline] = named('inline_quality');
     const root = spans.find((s) => s['name'] === 'invoke_agent online_agent')!;
     expect(inline['spanId']).toBe(root['spanId']);
@@ -255,14 +255,14 @@ describe('online score()', () => {
     });
   });
 
-  it('trace-level, with extra attributes; reserved ones are dropped with a warning', () => {
+  it('IT-EDGE-002 trace-level, with extra attributes; reserved ones are dropped with a warning', () => {
     const [t] = named('trace_quality');
     expect(t['spanId']).toBe('');
     expect(attrs(t)).toMatchObject({ region: 'eu', 'opensearch.gen_ai.evaluation.level': 'trace' });
     expect(warn.mock.calls.some((c) => String(c[0]).includes('dropped attributes the SDK sets itself'))).toBe(true);
   });
 
-  it('a minimize rule fails a value above the threshold; the response, conversation and judge fields go along', () => {
+  it('IT-EVL-011 a minimize rule fails a value above the threshold; the response, conversation and judge fields go along', () => {
     expect(attrs(named('latency_s')[0])).toMatchObject({
       'gen_ai.evaluation.score.label': 'fail',
       'gen_ai.response.id': 'resp-1',
@@ -275,7 +275,7 @@ describe('online score()', () => {
     expect(attrs(named('latency_s')[0])['opensearch.gen_ai.evaluation.judge.trace_id']).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  it('invalid ids fall back to the trace, or to no trace context, with a warning', () => {
+  it('IT-EDGE-002 invalid ids fall back to the trace, or to no trace context, with a warning', () => {
     expect(named('bad_span')[0]['spanId']).toBe('');
     expect(named('bad_span')[0]['traceId']).not.toBe('');
     expect(named('bad_trace')[0]['traceId']).toBe('');
@@ -283,22 +283,70 @@ describe('online score()', () => {
     expect(text).toContain('ignoring invalid spanId');
     expect(text).toContain('ignoring invalid traceId');
   });
+
+  it('IT-EVL-010 a conversation-level score carries the conversation id', async () => {
+    const conversation = unique('conv-goal');
+    score({ name: 'conversation_goal', value: 1, conversationId: conversation, evaluator: 'human-review', evaluatorType: 'human' });
+    await provider.forceFlush();
+    const [goal] = await waitFor(
+      async () => (await resultsOf(SERVICE)).filter((r) => attrs(r)['gen_ai.conversation.id'] === conversation),
+      undefined,
+      { what: 'the conversation score' },
+    );
+    expect(attrs(goal)).toMatchObject({
+      'gen_ai.evaluation.name': 'conversation_goal',
+      'opensearch.gen_ai.evaluation.evaluator.name': 'human-review',
+      'opensearch.gen_ai.evaluation.evaluator.type': 'human',
+    });
+  });
+
+  it('IT-EDGE-002 session-level, non-verdict label, conflicting rule and error results are stored as documented', async () => {
+    const run = unique('edge-scores');
+    const common = { attributes: { run } };
+    const ids = await observe({ name: 'scored_agent', op: Op.INVOKE_AGENT }, async () => {
+      // A non-verdict label with a threshold: the verdict is the label, the judge's label is kept apart.
+      score({ name: 'relevant_label', value: 1, label: 'relevant', threshold: 0.5, ...common });
+      return trace.getActiveSpan()!.spanContext();
+    })();
+    // A pass label wins over a threshold rule that fails.
+    score({ name: 'conflict', value: 0.9, threshold: 0.95, label: 'pass', traceId: ids.traceId, spanId: ids.spanId, ...common });
+    score({ name: 'session_level', value: 1, level: 'session', conversationId: run, ...common });
+    score({ name: 'judge_error', errorType: 'TimeoutError', traceId: ids.traceId, ...common });
+    await provider.forceFlush();
+    const docs = await waitFor(
+      async () => (await resultsOf(SERVICE)).filter((r) => attrs(r)['run'] === run),
+      (d) => d.length >= 4,
+      { what: 'the edge scores' },
+    );
+    const byName = Object.fromEntries(docs.map((d) => [attrs(d)['gen_ai.evaluation.name'], d]));
+    expect(byName['relevant_label']['spanId']).toBe(ids.spanId);
+    expect(attrs(byName['relevant_label'])).toMatchObject({
+      'gen_ai.evaluation.score.label': 'pass',
+      'opensearch.gen_ai.evaluation.judge_label': 'relevant',
+    });
+    expect(attrs(byName['conflict'])['gen_ai.evaluation.score.label']).toBe('pass');
+    expect(attrs(byName['session_level'])).toMatchObject({ 'opensearch.gen_ai.evaluation.level': 'session', 'gen_ai.conversation.id': run });
+    expect(byName['session_level']['traceId']).toBe('');
+    expect(attrs(byName['judge_error'])['error.type']).toBe('TimeoutError');
+    expect(attrs(byName['judge_error'])).not.toHaveProperty('gen_ai.evaluation.score.value');
+  });
 });
 
 describe('input checks', () => {
-  it('defineScorer() rejects an invalid declaration', () => {
+  it('IT-CFG-009 defineScorer() rejects an invalid declaration', () => {
     expect(() => defineScorer({ direction: 'up' as never }, () => 1)).toThrow(/direction must be one of/);
     expect(() => defineScorer({ evaluatorType: 'robot' as never }, () => 1)).toThrow(/evaluatorType must be one of/);
     expect(() => defineScorer({ threshold: Infinity }, () => 1)).toThrow(/threshold must be a finite number/);
+    expect(() => defineScorer({ threshold: 'high' as never }, () => 1)).toThrow(/threshold must be a finite number/);
     expect(() => defineScorer({ evaluator: 3 as never }, () => 1)).toThrow(/evaluator must be a string/);
   });
 
-  it('evaluate() and Benchmark reject an empty runId', () => {
+  it('IT-CFG-010 evaluate() and Benchmark reject an empty runId', () => {
     expect(() => evaluate({ name: 'x', runId: ' ', task: () => 1, data: [], scores: [] })).toThrow(/runId must be a non-empty string/);
     expect(() => new Benchmark('x', { runId: '' })).toThrow(/runId/);
   });
 
-  it('Benchmark.log() rejects invalid scores and defaults, emitting nothing', () => {
+  it('IT-CFG-010 IT-CFG-011 Benchmark.log() rejects invalid scores and defaults, emitting nothing', () => {
     const bench = new Benchmark('checks');
     expect(() => bench.log({ evaluator: 1 as never, scores: { a: 1 } })).toThrow(/evaluator must be a string/);
     expect(() => bench.log({ evaluatorType: 'robot' as never, scores: { a: 1 } })).toThrow(/evaluatorType must be one of/);
@@ -314,7 +362,7 @@ describe('input checks', () => {
     expect(() => bench.log({})).toThrow('Benchmark is already closed');
   });
 
-  it('score() rejects a spanId without a traceId', () => {
+  it('IT-CFG-012 score() rejects a spanId without a traceId', () => {
     expect(() => score({ name: 'x', value: 1, spanId: '1234567890abcdef' })).toThrow(/spanId requires traceId/);
   });
 });

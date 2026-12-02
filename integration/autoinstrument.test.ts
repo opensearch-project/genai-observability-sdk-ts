@@ -106,7 +106,7 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     expect(requests).toContain('POST /v1/chat/completions');
   });
 
-  it('a new global register() takes the instrumentations; { awsSdk: true } adds Bedrock', async () => {
+  it('IT-AUTO-007 a new global register() takes the instrumentations; { awsSdk: true } adds Bedrock', async () => {
     await first.shutdown();
     trace.disable();
     second = (await register({
@@ -128,7 +128,7 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     expect(attrs(bedrock)['gen_ai.usage.input_tokens']).toBe(5);
   });
 
-  it('a setGlobal: false side pipeline does not take the instrumentations', async () => {
+  it('IT-AUTO-008 a setGlobal: false side pipeline does not take the instrumentations', async () => {
     const debug = new InMemorySpanExporter();
     const side = await register({ exporter: debug, batch: false, logs: false, setGlobal: false, autoInstrument: true });
     try {
@@ -145,7 +145,7 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     );
   });
 
-  it('autoInstrument() skips a package that is not installed and warns for one that fails to load', async () => {
+  it('IT-AUTO-003 autoInstrument() skips a package that is not installed and warns for one that fails to load', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const enabled = await autoInstrument(second, [
       { packageName: '@opentelemetry/instrumentation-not-installed', exportName: 'X', supported: '*' },
@@ -160,7 +160,7 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     warn.mockRestore();
   });
 
-  it('which instrumentations each autoInstrument value turns on', () => {
+  it('IT-AUTO-009 which instrumentations each autoInstrument value turns on', () => {
     const names = (v: Parameters<typeof instrumentationsFor>[0]) => instrumentationsFor(v).map((s) => s.exportName);
     expect(names(undefined)).toEqual(['OpenAIInstrumentation']);
     expect(names(true)).toEqual(['OpenAIInstrumentation']);
@@ -190,7 +190,7 @@ describe('autoInstrument() with instrumentations that misbehave', () => {
   });
   afterEach(() => warn.mockRestore());
 
-  it('warns with what import, the constructor or setTracerProvider() threw, Error or not', async () => {
+  it('IT-AUTO-003 warns with what import, the constructor or setTracerProvider() threw, Error or not', async () => {
     const enabled = await autoInstrument(side, [
       spec(fixture('throws-non-error-instrumentation.mjs'), 'X'),
       spec(EDGE, 'CtorThrowsNonError'),
@@ -205,29 +205,29 @@ describe('autoInstrument() with instrumentations that misbehave', () => {
     expect(messages()[2]).toContain('provider rejected');
   });
 
-  it('skips a package that already failed, without warning again', async () => {
+  it('IT-AUTO-010 skips a package that already failed, without warning again', async () => {
     expect(await autoInstrument(side, [spec(EDGE, 'CtorThrowsNonError')])).toEqual([]);
     expect(messages()).toEqual([]);
   });
 
-  it('warns once when the same failing package loads in two concurrent calls', async () => {
+  it('IT-AUTO-010 warns once when the same failing package loads in two concurrent calls', async () => {
     const url = `${fixture('throws-non-error-instrumentation.mjs')}?concurrent`;
     expect(await Promise.all([autoInstrument(side, [spec(url, 'X')]), autoInstrument(side, [spec(url, 'X')])])).toEqual([[], []]);
     expect(messages()).toHaveLength(1);
   });
 
-  it('a missing dependency of an installed package is a broken install, and warns', async () => {
+  it('IT-AUTO-011 a missing dependency of an installed package is a broken install, and warns', async () => {
     expect(await autoInstrument(side, [spec(fixture('missing-dependency-instrumentation.mjs'), 'Unreachable')])).toEqual([]);
     expect(messages()[0]).toContain('opensearch-sdk-ts-fixture-dependency-that-does-not-exist');
   });
 
-  it('does not enable an instrumentation that is already enabled', async () => {
+  it('IT-AUTO-002 does not enable an instrumentation that is already enabled', async () => {
     const state = () => (globalThis as unknown as { __edgeInstrumentations?: { enableCalls: number } }).__edgeInstrumentations;
     expect(await autoInstrument(side, [spec(EDGE, 'AlreadyEnabled')])).toEqual([EDGE]);
     expect(state()?.enableCalls ?? 0).toBe(0);
   });
 
-  it('leaves functions another instrumentation wrapped alone, and never unwraps them', async () => {
+  it('IT-AUTO-005 leaves functions another instrumentation wrapped alone, and never unwraps them', async () => {
     const { targets } = (await import(/* @vite-ignore */ EDGE)) as {
       targets: Record<'foreignA' | 'foreignB' | 'plain', { create: () => string }>;
     };

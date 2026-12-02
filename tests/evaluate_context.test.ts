@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 describe('evaluate() context manager', () => {
-  it('installs one on Node when none is set, so an async agent keeps its span tree', async () => {
+  it('UT-EVL-011 installs one on Node when none is set, so an async agent keeps its span tree', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const exporter = setup();
     const result = await evaluate({
@@ -53,7 +53,7 @@ describe('evaluate() context manager', () => {
     expect(result.cases[0].traceId).toBe(root.spanContext().traceId);
   });
 
-  it('keeps a context manager that is already set', () => {
+  it('UT-EVL-011 keeps a context manager that is already set', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     setup();
     const mine = new AsyncLocalStorageContextManager().enable();

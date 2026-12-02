@@ -31,7 +31,7 @@ function onlyRecord() {
 }
 
 describe('score', () => {
-  it('emits one gen_ai.evaluation.result log event and no span', () => {
+  it('UT-SCO-001 emits one gen_ai.evaluation.result log event and no span', () => {
     const before = Date.now();
     score({ name: 'accuracy', value: 0.95 });
 
@@ -51,7 +51,7 @@ describe('score', () => {
     expect(tsMs).toBeLessThanOrEqual(Date.now() + 1);
   });
 
-  it('uses the SDK scope when no evaluator is named', () => {
+  it('UT-SCO-015 uses the SDK scope when no evaluator is named', () => {
     score({ name: 'x', value: 1 });
     const r = onlyRecord();
     expect(r.instrumentationScope.name).toBe(SDK_SCOPE_NAME);
@@ -60,7 +60,7 @@ describe('score', () => {
     expect(r.attributes['opensearch.gen_ai.evaluation.evaluator.name']).toBeUndefined();
   });
 
-  it('records the evaluator as attributes; the scope stays the SDK', () => {
+  it('UT-SCO-015 records the evaluator as attributes; the scope stays the SDK', () => {
     score({ name: 'relevance', value: 0.9, evaluator: 'helpfulness_judge', evaluatorVersion: '3.1.0' });
     const r = onlyRecord();
     expect(r.instrumentationScope.name).toBe(SDK_SCOPE_NAME);
@@ -69,7 +69,7 @@ describe('score', () => {
     expect(r.attributes['opensearch.gen_ai.evaluation.evaluator.version']).toBe('3.1.0');
   });
 
-  it('maps all options to standard and opensearch.* attributes', () => {
+  it('UT-SCO-016 maps all options to standard and opensearch.* attributes', () => {
     score({
       name: 'faithfulness',
       value: 0.4,
@@ -105,12 +105,12 @@ describe('score', () => {
     });
   });
 
-  it('truncates explanation to 500 chars', () => {
+  it('UT-SCO-009 truncates explanation to 500 chars', () => {
     score({ name: 'test', value: 0.5, explanation: 'x'.repeat(600) });
     expect((onlyRecord().attributes['gen_ai.evaluation.explanation'] as string).length).toBe(500);
   });
 
-  it('passes through primitive custom attributes; explicit options win', () => {
+  it('UT-SCO-017 passes through primitive custom attributes; explicit options win', () => {
     score({
       name: 'test',
       value: 0.5,
@@ -130,14 +130,14 @@ describe('score', () => {
     expect(a['gen_ai.evaluation.name']).toBe('test');
   });
 
-  it('handles score without value', () => {
+  it('UT-SCO-018 handles score without value', () => {
     score({ name: 'binary', label: 'pass' });
     const a = onlyRecord().attributes;
     expect(a['gen_ai.evaluation.score.value']).toBeUndefined();
     expect(a['gen_ai.evaluation.score.label']).toBe('pass');
   });
 
-  it('parents to the active span (inline evaluation)', () => {
+  it('UT-SCO-002 parents to the active span (inline evaluation)', () => {
     const tracer = trace.getTracer('test');
     let ids: { traceId: string; spanId: string } | undefined;
     tracer.startActiveSpan('chat gpt-4o', (span) => {
@@ -151,12 +151,12 @@ describe('score', () => {
     expect(r.attributes['opensearch.gen_ai.evaluation.level']).toBeUndefined();
   });
 
-  it('has no span context when standalone', () => {
+  it('UT-SCO-019 has no span context when standalone', () => {
     score({ name: 'standalone', value: 0.7 });
     expect(onlyRecord().spanContext).toBeUndefined();
   });
 
-  it('parents to a stored span when traceId and spanId are given', () => {
+  it('UT-SCO-020 parents to a stored span when traceId and spanId are given', () => {
     const tracer = trace.getTracer('test');
     tracer.startActiveSpan('unrelated', (span) => {
       score({ name: 'test', value: 1.0, traceId: TRACE_ID, spanId: SPAN_ID });
@@ -167,14 +167,14 @@ describe('score', () => {
     expect(r.spanContext?.spanId).toBe(SPAN_ID);
   });
 
-  it('normalizes 0x-prefixed ids', () => {
+  it('UT-SCO-003 normalizes 0x-prefixed ids', () => {
     score({ name: 'test', value: 1.0, traceId: `0x${TRACE_ID}`, spanId: `0X${SPAN_ID}` });
     const r = onlyRecord();
     expect(r.spanContext?.traceId).toBe(TRACE_ID);
     expect(r.spanContext?.spanId).toBe(SPAN_ID);
   });
 
-  it('trace-level score: the record trace id, no span id, level=trace', () => {
+  it('UT-SCO-004 trace-level score: the record trace id, no span id, level=trace', () => {
     const tracer = trace.getTracer('test');
     tracer.startActiveSpan('unrelated', (span) => {
       score({ name: 'task_success', value: 1, traceId: TRACE_ID });
@@ -187,12 +187,12 @@ describe('score', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('trace-level score keeps an explicit level', () => {
+  it('UT-SCO-021 trace-level score keeps an explicit level', () => {
     score({ name: 'session_quality', value: 1, traceId: TRACE_ID, level: 'session' });
     expect(onlyRecord().attributes['opensearch.gen_ai.evaluation.level']).toBe('session');
   });
 
-  it('scores at trace level, with a warning, when the spanId is invalid', () => {
+  it('UT-SCO-005 scores at trace level, with a warning, when the spanId is invalid', () => {
     score({ name: 'task_success', value: 1, traceId: TRACE_ID, spanId: 'not-hex' });
     const r = onlyRecord();
     expect(r.spanContext?.traceId).toBe(TRACE_ID);
@@ -201,11 +201,11 @@ describe('score', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('invalid spanId "not-hex"'));
   });
 
-  it('throws when spanId is given without traceId', () => {
+  it('UT-SCO-006 throws when spanId is given without traceId', () => {
     expect(() => score({ name: 'x', value: 1, spanId: SPAN_ID })).toThrow(/spanId requires traceId/);
   });
 
-  it('ignores an invalid traceId instead of parenting to the active span', () => {
+  it('UT-SCO-022 ignores an invalid traceId instead of parenting to the active span', () => {
     const tracer = trace.getTracer('test');
     tracer.startActiveSpan('unrelated', (span) => {
       score({ name: 'x', value: 1, traceId: 'not-hex' });
@@ -216,7 +216,7 @@ describe('score', () => {
     expect(warnSpy).toHaveBeenCalled();
   });
 
-  it('multiple scores emit multiple events', () => {
+  it('UT-SCO-023 multiple scores emit multiple events', () => {
     score({ name: 'accuracy', value: 0.95 });
     score({ name: 'relevance', value: 0.8 });
     score({ name: 'fluency', value: 0.9 });
@@ -227,13 +227,13 @@ describe('score', () => {
     ]);
   });
 
-  it('does not warn and never creates a span', () => {
+  it('UT-SCO-001 does not warn and never creates a span', () => {
     score({ name: 'x', value: 1, traceId: TRACE_ID, spanId: SPAN_ID });
     expect(warnSpy).not.toHaveBeenCalled();
     expect(getFinishedSpans()).toHaveLength(0);
   });
 
-  it('uses the SDK scope with no scope attributes, evaluator-named or not', () => {
+  it('UT-SCO-015 uses the SDK scope with no scope attributes, evaluator-named or not', () => {
     score({ name: 'a', value: 1 });
     score({ name: 'b', value: 1, evaluator: 'judge', evaluatorVersion: '2' });
     for (const r of getFinishedLogRecords()) {
@@ -243,7 +243,7 @@ describe('score', () => {
     }
   });
 
-  it('uses the SDK version, not evaluatorVersion, when no evaluator is named', () => {
+  it('UT-SCO-015 uses the SDK version, not evaluatorVersion, when no evaluator is named', () => {
     score({ name: 'a', value: 1, evaluatorVersion: '9' });
     const r = onlyRecord();
     expect(r.instrumentationScope.name).toBe(SDK_SCOPE_NAME);
@@ -256,7 +256,7 @@ describe('score verdicts', () => {
   const THRESHOLD = 'opensearch.gen_ai.evaluation.score.threshold';
   const DIRECTION = 'opensearch.gen_ai.evaluation.score.direction';
 
-  it('records no verdict without a rule', () => {
+  it('UT-SCO-024 records no verdict without a rule', () => {
     score({ name: 'relevance', value: 0.9 });
     const a = onlyRecord().attributes;
     expect(a[LABEL]).toBeUndefined();
@@ -264,13 +264,13 @@ describe('score verdicts', () => {
     expect(a[DIRECTION]).toBeUndefined();
   });
 
-  it('records an explicit pass / fail label', () => {
+  it('UT-SCO-025 records an explicit pass / fail label', () => {
     score({ name: 'a', label: 'pass' });
     score({ name: 'b', label: 'fail' });
     expect(getFinishedLogRecords().map(r => r.attributes[LABEL])).toEqual(['pass', 'fail']);
   });
 
-  it('computes the label from threshold (maximize by default)', () => {
+  it('UT-SCO-010 computes the label from threshold (maximize by default)', () => {
     score({ name: 'q', value: 4, threshold: 4 });
     score({ name: 'q', value: 3, threshold: 4 });
     const [a, b] = getFinishedLogRecords().map(r => r.attributes);
@@ -280,7 +280,7 @@ describe('score verdicts', () => {
     expect(b[LABEL]).toBe('fail');
   });
 
-  it('applies minimize thresholds', () => {
+  it('UT-SCO-010 applies minimize thresholds', () => {
     score({ name: 'latency', value: 12, threshold: 12, direction: 'minimize' });
     score({ name: 'latency', value: 12.5, threshold: 12, direction: 'minimize' });
     const [a, b] = getFinishedLogRecords().map(r => r.attributes);
@@ -289,14 +289,14 @@ describe('score verdicts', () => {
     expect(b[LABEL]).toBe('fail');
   });
 
-  it('lets an explicit label win over the threshold', () => {
+  it('UT-SCO-012 lets an explicit label win over the threshold', () => {
     score({ name: 'q', value: 1, threshold: 4, label: 'pass' });
     const a = onlyRecord().attributes;
     expect(a[LABEL]).toBe('pass');
     expect(a[THRESHOLD]).toBe(4);
   });
 
-  it('the verdict wins the label; a non-verdict label moves to judge_label with a warning', () => {
+  it('UT-SCO-011 the verdict wins the label; a non-verdict label moves to judge_label with a warning', () => {
     score({ name: 'q_conflict', value: 2, threshold: 4, label: 'partially_correct' });
     const a = onlyRecord().attributes;
     expect(a[LABEL]).toBe('fail');
@@ -305,7 +305,7 @@ describe('score verdicts', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/"q_conflict" has label "partially_correct"/));
   });
 
-  it('keeps a non-verdict label as the label when there is no verdict', () => {
+  it('UT-SCO-026 keeps a non-verdict label as the label when there is no verdict', () => {
     score({ name: 'q', value: 2, label: 'relevant' });
     const a = onlyRecord().attributes;
     expect(a[LABEL]).toBe('relevant');
@@ -313,14 +313,14 @@ describe('score verdicts', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('stores a verdict label lowercase, and it wins over the threshold', () => {
+  it('UT-SCO-027 stores a verdict label lowercase, and it wins over the threshold', () => {
     score({ name: 'q', value: 2, threshold: 4, label: ' PASS ' });
     const a = onlyRecord().attributes;
     expect(a[LABEL]).toBe('pass');
     expect(a[JUDGE_LABEL_KEY]).toBeUndefined();
   });
 
-  it('records a threshold without a value but no verdict', () => {
+  it('UT-SCO-028 records a threshold without a value but no verdict', () => {
     score({ name: 'q', threshold: 4, errorType: 'TimeoutError' });
     const a = onlyRecord().attributes;
     expect(a[THRESHOLD]).toBe(4);
@@ -329,7 +329,7 @@ describe('score verdicts', () => {
 });
 
 describe('score attributes', () => {
-  it('SDK fields win and reserved keys are dropped from attributes', () => {
+  it('UT-SCO-008 SDK fields win and reserved keys are dropped from attributes', () => {
     score({
       name: 'relevance',
       value: 0.5,
@@ -356,7 +356,7 @@ describe('score attributes', () => {
 });
 
 describe('score() evaluatorDescription', () => {
-  it('is capped at 1024 characters (code points), like runDescription', () => {
+  it('UT-SCO-029 is capped at 1024 characters (code points), like runDescription', () => {
     score({ name: 'rubric', value: 1, evaluatorDescription: '😀'.repeat(1500) });
     const description = onlyRecord().attributes['opensearch.gen_ai.evaluation.evaluator.description'] as string;
     expect(Array.from(description)).toHaveLength(1024);
@@ -364,7 +364,7 @@ describe('score() evaluatorDescription', () => {
     expect(onlyRecord().attributes['opensearch.gen_ai.evaluation.evaluator.description_truncated']).toBeUndefined();
   });
 
-  it('keeps a description within the cap as is', () => {
+  it('UT-SCO-029 keeps a description within the cap as is', () => {
     score({ name: 'rubric', value: 1, evaluatorDescription: 'Checks the answer cites a source.' });
     expect(onlyRecord().attributes['opensearch.gen_ai.evaluation.evaluator.description']).toBe(
       'Checks the answer cites a source.',

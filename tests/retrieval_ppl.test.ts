@@ -93,12 +93,12 @@ function pplStub(answer: (query: string) => unknown, mapping?: string[] | 'missi
 }
 
 describe('PPL helpers', () => {
-  it('quotes strings', () => {
+  it('UT-RET-039 quotes strings', () => {
     expect(pplQuote("it's")).toBe("'it\\'s'");
     expect(pplQuote('a\\b')).toBe("'a\\\\b'");
   });
 
-  it('turns PPL timestamps into the ISO form of _source', () => {
+  it('UT-RET-029 turns PPL timestamps into the ISO form of _source', () => {
     expect(pplTimeToIso('2026-10-30 23:27:07.092156928')).toBe('2026-10-30T23:27:07.092156928Z');
     // PPL trims trailing zeros; Data Prepper writes 3, 6 or 9 digits.
     expect(pplTimeToIso('2026-10-30 23:27:07.87')).toBe('2026-10-30T23:27:07.870Z');
@@ -157,7 +157,7 @@ describe('PPL helpers', () => {
 });
 
 describe('getTraces (PPL)', () => {
-  it('looks up the conversation, then reads every span of its traces, like DSL', async () => {
+  it('UT-RET-024 looks up the conversation, then reads every span of its traces, like DSL', async () => {
     const { retriever, data } = pplStub((q) =>
       q.includes('stats min(startTime)')
         ? result([{ name: 'first_start' }, { name: 'traceId' }], [['2026', 't1'], ['2026', 't2']])
@@ -185,7 +185,7 @@ describe('getTraces (PPL)', () => {
     expect(fetch).toBe("source=otel-v1-apm-span-* | where `traceId` in ('t1', 't2') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
   });
 
-  it('reports truncation by maxTraces or maxSpans', async () => {
+  it('UT-RET-025 reports truncation by maxTraces or maxSpans', async () => {
     const byTraces = pplStub((q) =>
       q.includes('stats')
         ? result([{ name: 'traceId' }], [['t1'], ['t2'], ['t3']])
@@ -205,7 +205,7 @@ describe('getTraces (PPL)', () => {
     expect(s2.truncated).toBe(true);
   });
 
-  it('falls back to a trace id, and skips conversation fields the index does not map', async () => {
+  it('UT-RET-028 falls back to a trace id, and skips conversation fields the index does not map', async () => {
     const { retriever, data } = pplStub(
       (q) => (q.includes('stats') ? result([{ name: 'traceId' }], []) : result(SPAN_SCHEMA, [spanRow({ traceId: 't9', spanId: 'x' })])),
       ['startTime', 'attributes.gen_ai.conversation.id'],
@@ -216,14 +216,31 @@ describe('getTraces (PPL)', () => {
     expect(data()[1]).toBe("source=otel-v1-apm-span-* | where `traceId` = 't9' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
   });
 
-  it('reads by trace id only when no conversation field is mapped', async () => {
+  it('UT-RET-038 finds a conversation by the attribute older SDK versions wrote', async () => {
+    const { retriever, data } = pplStub(
+      (q) =>
+        q.includes('stats')
+          ? result([{ name: 'first_start' }, { name: 'traceId' }], [['2026', 't9']])
+          : result(SPAN_SCHEMA, [spanRow({ traceId: 't9', spanId: 'x' })]),
+      ['startTime', 'attributes.conversation_id'],
+    );
+    const session = await retriever.getTraces('old-conv');
+    expect(session.traces.map((t) => t.traceId)).toEqual(['t9']);
+    expect(data()[0]).toBe(
+      "source=otel-v1-apm-span-* | where `attributes.conversation_id` = 'old-conv'" +
+        ' | stats min(startTime) as first_start by traceId | eval sdk_page_key = cast(first_start as string)' +
+        ' | sort sdk_page_key, traceId | head 1000',
+    );
+  });
+
+  it('UT-RET-028 reads by trace id only when no conversation field is mapped', async () => {
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
     const session = await retriever.getTraces('t1');
     expect(session).toEqual({ sessionId: 't1', traces: [], truncated: false });
     expect(data()).toEqual(["source=otel-v1-apm-span-* | where `traceId` = 't1' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000"]);
   });
 
-  it('finds nothing, without a data query, in a missing index or one that is not a span index', async () => {
+  it('UT-RET-041 finds nothing, without a data query, in a missing index or one that is not a span index', async () => {
     for (const mapping of ['missing-index', ['traceId']] as const) {
       const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), mapping as never);
       expect(await retriever.getTraces('t1')).toEqual({ sessionId: 't1', traces: [], truncated: false });
@@ -231,7 +248,7 @@ describe('getTraces (PPL)', () => {
     }
   });
 
-  it('handles a response without rows or schema', async () => {
+  it('UT-RET-062 handles a response without rows or schema', async () => {
     const { retriever } = pplStub(() => ({ body: {} }));
     expect((await retriever.getTraces('x')).traces).toEqual([]);
   });
@@ -244,7 +261,7 @@ describe('listRootSpans (PPL)', () => {
     `((parentSpanId = '' and ${AGENT_OPS}) or (\`attributes.derived.gen_ai.is_root\` = true and ` +
     `(isnull(\`attributes.gen_ai.operation.name\`) or ${AGENT_OPS})))`;
 
-  it('filters on the server and picks one root per trace, newest trace first', async () => {
+  it('UT-RET-020 filters on the server and picks one root per trace, newest trace first', async () => {
     const { retriever, data } = pplStub((q) =>
       q.includes('stats max')
         ? traceIdsResult(['t2', 't1', 'gone'])
@@ -282,7 +299,7 @@ describe('listRootSpans (PPL)', () => {
     );
   });
 
-  it('lists test runs when asked, and a single agent name', async () => {
+  it('UT-RET-020 lists test runs when asked, and a single agent name', async () => {
     const { retriever, data } = pplStub((q) =>
       q.includes('stats') ? traceIdsResult(['t1']) : result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'r' })]),
     );
@@ -308,14 +325,14 @@ describe('listRootSpans (PPL)', () => {
     }
   });
 
-  it('a marker without an operation field matches marked spans', async () => {
+  it('UT-RET-028 a marker without an operation field matches marked spans', async () => {
     const { retriever, data } = pplStub(() => traceIdsResult([]), ['attributes.derived.gen_ai.is_root']);
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
     await retriever.listRootSpans();
     expect(data()[0]).toContain('where ((`attributes.derived.gen_ai.is_root` = true)) |');
   });
 
-  it('returns nothing, without a data query, when nothing can match', async () => {
+  it('UT-RET-028 returns nothing, without a data query, when nothing can match', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     try {
       const missing = pplStub(() => traceIdsResult(['x']), 'missing-index');
@@ -334,7 +351,7 @@ describe('listRootSpans (PPL)', () => {
     }
   });
 
-  it('remembers mapped fields, and checks unmapped ones again after a minute', async () => {
+  it('UT-RET-063 remembers mapped fields, and checks unmapped ones again after a minute', async () => {
     vi.useFakeTimers();
     try {
       const mapping = ['attributes.gen_ai.operation.name', 'attributes.derived.gen_ai.is_root', 'attributes.gen_ai.agent.name'];
@@ -357,7 +374,7 @@ describe('listRootSpans (PPL)', () => {
     }
   });
 
-  it('throws other errors of a field check, and checks again next time', async () => {
+  it('UT-RET-031 throws other errors of a field check, and checks again next time', async () => {
     let fail = true;
     const request = vi.fn(async ({ body }: { body: { query: string } }) => {
       if (body.query.includes('| fields ') && fail) {
@@ -372,7 +389,7 @@ describe('listRootSpans (PPL)', () => {
     expect(await retriever.listRootSpans()).toEqual([]);
   });
 
-  it('a 400 that is not about a field is thrown', async () => {
+  it('UT-RET-031 a 400 that is not about a field is thrown', async () => {
     const request = vi.fn(async () => {
       throw Object.assign(new Error('Response Error'), { meta: { statusCode: 400, body: { error: { reason: 'syntax error' } } } });
     });
@@ -385,7 +402,7 @@ describe('listRootSpans (PPL)', () => {
     await expect(plain.listRootSpans()).rejects.toBe('boom');
   });
 
-  it('ignores rows without a trace id', async () => {
+  it('UT-RET-059 ignores rows without a trace id', async () => {
     const { retriever } = pplStub(() => result([{ name: 'traceId' }], [[null]]));
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
     expect(await retriever.listRootSpans()).toEqual([]);
@@ -400,7 +417,7 @@ describe('findEvaluatedTraceIds (PPL)', () => {
     'attributes.gen_ai.evaluation.name',
   ];
 
-  it('counts results per trace in the evaluation index, with the filters', async () => {
+  it('UT-RET-026 counts results per trace in the evaluation index, with the filters', async () => {
     const { retriever, data } = pplStub(
       () => result([{ name: 'results' }, { name: 'traceId' }], [[2, 't1'], [1, 'other'], [1, null]]),
       EVAL_FIELDS,
@@ -433,13 +450,13 @@ describe('findEvaluatedTraceIds (PPL)', () => {
 });
 
 describe('PPL row edge cases', () => {
-  it('keeps a non-array events value, and rows without a schema have no columns', async () => {
+  it('UT-RET-062 keeps a non-array events value, and rows without a schema have no columns', async () => {
     expect(pplRowToDoc([{ name: 'events' }], ['x'])).toEqual({ events: 'x' });
     const { retriever } = pplStub((q) => (q.includes('stats') ? { body: { datarows: [['t1']] } } : result(SPAN_SCHEMA, [])));
     expect((await retriever.getTraces('c')).traces).toEqual([]);
   });
 
-  it('skips lookup rows and root candidates without a trace id', async () => {
+  it('UT-RET-059 skips lookup rows and root candidates without a trace id', async () => {
     const lookup = pplStub((q) =>
       q.includes('stats') ? result([{ name: 'traceId' }], [[null], ['t1']]) : result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'a' })]),
     );
@@ -491,7 +508,7 @@ describe('a cluster without the SQL/PPL plugin', () => {
     expect((error.cause as { meta: { statusCode: number } }).meta.statusCode).toBe(status);
   });
 
-  it('other errors are not mistaken for it', async () => {
+  it('UT-RET-013 other errors are not mistaken for it', async () => {
     for (const [status, body] of [
       [400, { error: { reason: 'syntax error' } }],
       [403, 'no handler found for uri'],

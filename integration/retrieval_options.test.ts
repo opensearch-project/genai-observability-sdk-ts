@@ -98,7 +98,7 @@ describe.each(['dsl', 'ppl'] as const)('root picking and edge inputs (%s)', (que
     expect(root.outputMessages).toEqual([]);
   });
 
-  it('answers empty requests without a query', async () => {
+  it('IT-RET-035 answers empty requests without a query', async () => {
     expect(await retriever().listRootSpans({ services: [LATE_SERVICE], maxResults: 0 })).toEqual([]);
     expect((await retriever().findEvaluatedTraceIds([])).size).toBe(0);
   });
@@ -112,7 +112,7 @@ describe.each(['dsl', 'ppl'] as const)('span events and older attributes (%s)', 
     expect(root.outputMessages).toEqual([{ role: 'assistant', content: 'event reply' }]);
   });
 
-  it('parses the message shapes instrumentations write', async () => {
+  it('IT-RET-036 parses the message shapes instrumentations write', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
     const [root] = await retriever.listRootSpans({ services: [SERVICE], agentName: 'odd_agent' });
     expect(root.inputMessages).toEqual([{ role: 'system', content: 'be brief' }]);
@@ -120,7 +120,7 @@ describe.each(['dsl', 'ppl'] as const)('span events and older attributes (%s)', 
     expect(root.toolCallArguments).toBe('{"city":"oslo"}');
   });
 
-  it('finds a conversation by the attribute older SDK versions wrote', async () => {
+  it('IT-RET-030 finds a conversation by the attribute older SDK versions wrote', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
     const session = await retriever.getTraces(LEGACY_CONVERSATION);
     expect(session.traces).toHaveLength(1);
@@ -137,7 +137,7 @@ describe('client options', () => {
     }
   });
 
-  it('passes clientOptions, requestTimeout, maxRetries and basic auth to the client it builds', async () => {
+  it('IT-CFG-007 passes clientOptions, requestTimeout, maxRetries and basic auth to the client it builds', async () => {
     const retriever = new OpenSearchTraceRetriever({
       host: OPENSEARCH_URL,
       // The security plugin is off here, so the credentials are not checked.
@@ -150,12 +150,12 @@ describe('client options', () => {
     expect(await retriever.listRootSpans({ services: [SERVICE] })).toHaveLength(2);
   });
 
-  it('times out with a tiny requestTimeout', async () => {
+  it('IT-RET-028 times out with a tiny requestTimeout', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, requestTimeout: 1, maxRetries: 0 });
     await expect(retriever.listRootSpans({ services: [SERVICE] })).rejects.toThrow(/timed out/i);
   });
 
-  it('rejects invalid options before connecting', () => {
+  it('IT-CFG-006 rejects invalid options before connecting', () => {
     const client = new Client({ node: OPENSEARCH_URL });
     expect(() => new OpenSearchTraceRetriever({ client, maxRetries: 1 })).toThrow(/uses the client as is/);
     expect(() => new OpenSearchTraceRetriever({ client: 5 })).toThrow(/client must be/);
@@ -179,7 +179,7 @@ describe('client options', () => {
     }
   });
 
-  it('explains missing optional packages', async () => {
+  it('IT-CFG-008 explains missing optional packages', async () => {
     const real = { ...optionalModules };
     try {
       optionalModules.opensearch = () => Promise.reject(new Error('Cannot find package'));
@@ -208,7 +208,7 @@ describe('client options', () => {
 });
 
 describe('PPL field checks', () => {
-  it('remember mapped fields, and check unmapped ones again after a minute', async () => {
+  it('IT-RET-037 remember mapped fields, and check unmapped ones again after a minute', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage: 'ppl' });
     await retriever.listRootSpans({ services: [SERVICE], agentName: 'event_agent' });
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -222,7 +222,7 @@ describe('PPL field checks', () => {
 });
 
 describe('other indices', () => {
-  it.each(['dsl', 'ppl'] as const)('the logs index has no agent roots, traces or evaluated spans (%s)', async (queryLanguage) => {
+  it.each(['dsl', 'ppl'] as const)('IT-RET-027 the logs index has no agent roots, traces or evaluated spans (%s)', async (queryLanguage) => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: 'logs-otel-v1*', evaluationIndex: 'otel-v1-apm-span-*', queryLanguage });
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
     expect(await retriever.listRootSpans()).toEqual([]);
@@ -230,7 +230,7 @@ describe('other indices', () => {
     expect((await retriever.findEvaluatedTraceIds(['0123456789abcdef0123456789abcdef'])).size).toBe(0);
   });
 
-  it('infers the SigV4 service from the host', () => {
+  it('IT-SIG-011 infers the SigV4 service from the host', () => {
     expect(sigV4ServiceForHost('https://abc.us-east-1.aoss.amazonaws.com')).toBe('aoss');
     expect(sigV4ServiceForHost('search-d.us-east-1.es.amazonaws.com')).toBe('es');
   });
