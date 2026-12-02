@@ -548,7 +548,6 @@ function caseStatus(errored: boolean, verdicts: Record<string, Verdict>): TestCa
   return values.includes('pass') ? 'pass' : 'scored';
 }
 
-
 export interface ScoreSummary {
   name: string;
   avg: number;
@@ -897,9 +896,19 @@ export interface BenchmarkOptions {
 /**
  * Upload results of cases you ran yourself. Each `log()` emits one
  * `gen_ai.evaluation.result` event per score, parented to the evaluated span
- * when `traceId` + `spanId` are given. `close()` returns the local summary.
+ * when `traceId` + `spanId` are given, else to the agent root span captured by
+ * `case()` for the same `caseId`. `close()` returns the local summary.
  * `log()` checks scores like evaluate() checks a scorer's result and throws a
  * TypeError, emitting nothing, for an invalid one.
+ *
+ * ```ts
+ * const bench = new Benchmark('travel-agent');
+ * for (const item of data) {
+ *   const output = await bench.case({ caseId: item.id }, () => agent(item.input));
+ *   bench.log({ caseId: item.id, input: item.input, output, scores: { accuracy: judge(output) } });
+ * }
+ * bench.close();
+ * ```
  */
 export class Benchmark {
   private _name: string;
@@ -915,9 +924,13 @@ export class Benchmark {
   private _ci: Record<string, string>;
   private _recordExpected: boolean;
   private _run: Record<string, string>;
+  private _declaredAgent: { name?: string; version?: string };
+  /** Per case id, the last `case()` scope of that case: its agent root span, once started. */
+  private _caseScopes = new Map<string, ActiveTestCase>();
 
   constructor(name: string, options?: BenchmarkOptions) {
     this._name = name;
+    this._declaredAgent = { name: options?.agentName, version: options?.agentVersion };
     this._runId = makeRunId(options?.runId);
     this._run = runAttributes(options?.runName, options?.runDescription);
     // Declared agent, else the register() default (never invented).
@@ -939,6 +952,74 @@ export class Benchmark {
   /** `opensearch.test.suite.run.name` of the run, when given. */
   get runName(): string | undefined {
     return this._run[TEST_SUITE_RUN_NAME_KEY];
+  }
+
+  /**
+   * Run one case's agent call, `fn`, in the same case scope `evaluate()` runs its task in: the
+   * root span(s) the agent starts get `test.suite.name`, `test.suite.run.id`, `test.case.id`,
+   * `test.case.name` (and `cicd.pipeline.*` in CI, and the declared or `register()` agent where
+   * the span names none), so the agent's traces can be filtered by suite, run, case and CI run,
+   * and online evaluations (`listRootSpans()`) skip them. The first root span is captured: a
+   * later `log({ caseId })` for this case without `traceId` / `spanId` is parented to it.
+   *
+   * Returns what `fn` returns. When `fn` returns a Promise (an async agent), the case lasts
+   * until it settles; `await` the result. Each call is its own trace, also when called inside
+   * another span. A throw or rejection of `fn` is passed on, after the case ends; the root
+   * captured so far is kept, so the case can still be logged with `error`.
+   *
+   * The same span rules as `evaluate()` apply (see `TestCaseSpanProcessor`): spans started in
+   * `fn`'s context belong to the case; a span started without one (an HTTP handler that
+   * extracts a remote parent) is attached only while this is the only case running. Run cases
+   * one at a time, or start the agent inside `fn`'s context.
+   */
+  case<T>(testCase: { caseId: string; caseName?: string }, fn: () => T): T {
+    if (this._closed) {
+      throw new Error('Benchmark is already closed');
+    }
+    const { caseId, caseName } = testCase ?? ({} as { caseId?: unknown; caseName?: unknown });
+    if (typeof caseId !== 'string' || caseId.trim() === '') {
+      throw new Error('Benchmark.case(): caseId must be a non-empty string');
+    }
+    if (caseName !== undefined && typeof caseName !== 'string') {
+      throw new Error('Benchmark.case(): caseName must be a string');
+    }
+    if (typeof fn !== 'function') {
+      throw new Error('Benchmark.case(): fn must be a function');
+    }
+    const identity: CaseIdentity = {
+      suiteName: this._name,
+      runId: this._runId,
+      caseId,
+      caseName,
+      ci: this._ci,
+    };
+    const active: ActiveTestCase = {
+      // Root spans get the declared agent (where they name none themselves).
+      attributes: { ...identityAttributes(identity), ...this._agent },
+      seen: new Set(),
+    };
+    this._caseScopes.set(caseId, active);
+
+    ensureGlobalTestCaseProcessor();
+    const leaveRun = enterEvaluateRun();
+    const leaveCase = enterTestCase(active);
+    const leave = () => {
+      leaveCase();
+      leaveRun();
+    };
+    let out: T;
+    try {
+      // Its own trace (ROOT_CONTEXT), carrying the case in its context.
+      out = otelContext.with(ROOT_CONTEXT.setValue(TEST_CASE_KEY, active), fn);
+    } catch (e) {
+      leave();
+      throw e;
+    }
+    if (!isThenable(out)) {
+      leave();
+      return out;
+    }
+    return Promise.resolve(out).finally(leave) as T;
   }
 
   log(options: {
@@ -973,8 +1054,16 @@ export class Benchmark {
      * has a `pass` verdict, else `scored`.
      */
     status?: TestCaseStatus;
+    /**
+     * Case id. Default: a hash of `input`. A case run with `case({ caseId })` is logged with
+     * the same id: its results are then parented to the agent root span `case()` captured.
+     */
     caseId?: string;
     caseName?: string;
+    /**
+     * Trace of the evaluated span. Default: the agent root of this case's `case()` call, if
+     * any. With only `traceId` the results are trace-level.
+     */
     traceId?: string;
     spanId?: string;
     /**
@@ -1003,12 +1092,20 @@ export class Benchmark {
     }
 
     const caseId = options.caseId ?? makeCaseId(options.input);
+    // The agent root case() captured for this case, unless the call names its own target.
+    const scope = options.traceId === undefined ? this._caseScopes.get(caseId) : undefined;
+    const captured = scope?.root;
+    // The case() name, unless the call gives one.
+    const caseName = options.caseName ?? scope?.attributes['test.case.name'];
     const identity: CaseIdentity = {
       suiteName: this._name,
       runId: this._runId,
       caseId,
-      caseName: options.caseName,
-      agent: this._agent,
+      caseName,
+      // Declared, else named on the captured root span, else the register() default.
+      agent: scope?.rootSpan
+        ? resolveAgent(this._declaredAgent.name, this._declaredAgent.version, scope.rootSpan)
+        : this._agent,
       ci: this._ci,
       expected: this._recordExpected ? expectedAttributes(options.expected) : undefined,
       run: this._run,
@@ -1021,8 +1118,11 @@ export class Benchmark {
     const evaluator = evaluatorName(options.evaluator);
     const errorType = options.errorType;
     const caseMeta = toAttributes(safeMetadata(options.metadata, `case:${caseId}`));
+    const target = captured
+      ? { traceId: captured.traceId, spanId: captured.spanId }
+      : { traceId: options.traceId, spanId: options.spanId };
     // Last step that can throw: an invalid call records nothing locally (no key claimed).
-    const evaluated = spanContextFrom(options.traceId, options.spanId);
+    const evaluated = spanContextFrom(target.traceId, target.spanId);
     if (options.evaluatorType && evalScores.length > 0) {
       const key = typeDefaultKey(evaluator, options.evaluatorType);
       let use = this._typeDefaults.get(key);
@@ -1045,7 +1145,7 @@ export class Benchmark {
       emitCaseScores(
         evalScores,
         identity,
-        { traceId: options.traceId, spanId: options.spanId },
+        target,
         { ...toAttributes(this._metadata), ...caseMeta },
         { errorType, evaluator, evaluatorType: options.evaluatorType },
       );
@@ -1053,7 +1153,7 @@ export class Benchmark {
 
     this._cases.push({
       caseId,
-      caseName: options.caseName,
+      caseName,
       input: options.input,
       output: options.output,
       expected: options.expected,
