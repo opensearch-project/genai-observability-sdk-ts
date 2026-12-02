@@ -1018,6 +1018,7 @@ export class Benchmark {
   /** `log()` evaluator and type defaults of the run; decided, and warned about, in `close()`. */
   private _typeDefaults = new Map<string, TypeDefaultUse>();
   private _closed = false;
+  private _summary: BenchmarkSummary | undefined;
   private _agent: Record<string, string>;
   private _ci: Record<string, string>;
   private _recordExpected: boolean;
@@ -1172,6 +1173,13 @@ export class Benchmark {
       : { traceId: options.traceId, spanId: options.spanId };
     // Last step that can throw: an invalid call records nothing locally (no key claimed).
     const evaluated = spanContextFrom(target.traceId, target.spanId);
+    if (target.traceId && target.spanId && !evaluated && firstWarnings('benchmark-invalid-ids', ['log']).length > 0) {
+      console.warn(
+        `[opensearch-genai-observability-sdk-ts] Benchmark.log(): invalid traceId/spanId ` +
+          `${JSON.stringify(target.traceId)}/${JSON.stringify(target.spanId)}; ` +
+          `emitting results without trace context (warned once per process)`,
+      );
+    }
     if (options.evaluatorType && evalScores.length > 0) {
       const key = typeDefaultKey(evaluator, options.evaluatorType);
       let use = this._typeDefaults.get(key);
@@ -1217,10 +1225,12 @@ export class Benchmark {
     });
   }
 
+  /**
+   * End the run and return its local summary (printed once). Idempotent: a second call returns
+   * the same summary without printing it again.
+   */
   close(): BenchmarkSummary {
-    if (this._closed) {
-      throw new Error('Benchmark is already closed');
-    }
+    if (this._summary) return this._summary;
     this._closed = true;
 
     // A log() type default that reached no score of the run warns, once per evaluator and type.
@@ -1236,6 +1246,7 @@ export class Benchmark {
       this.runName,
     );
     console.log(formatSummary(summary));
+    this._summary = summary;
     return summary;
   }
 }

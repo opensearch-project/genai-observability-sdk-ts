@@ -61,11 +61,16 @@ function truncate(value: string): string {
   return value.slice(0, MAX_ATTR_LENGTH - TRUNCATION_SUFFIX.length) + TRUNCATION_SUFFIX;
 }
 
-function safeStringify(value: unknown): string {
+/**
+ * JSON of a value, or undefined when it has none: a circular value or a function is skipped,
+ * never recorded as `[object Object]`. A bigint is written as its digits (as Python's
+ * `json.dumps(default=str)` writes values JSON has no type for).
+ */
+function safeStringify(value: unknown): string | undefined {
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(value, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
   } catch {
-    return String(value);
+    return undefined;
   }
 }
 
@@ -250,7 +255,9 @@ function setInputAttributes(
 ): void {
   if (args.length === 0) return;
   try {
-    const serialized = truncate(safeStringify(namedArguments(fn, args, params ?? [])));
+    const json = safeStringify(namedArguments(fn, args, params ?? []));
+    if (json === undefined) return;
+    const serialized = truncate(json);
     if (op === Op.EXECUTE_TOOL) {
       span.setAttribute("gen_ai.tool.call.arguments", serialized);
     } else {
@@ -272,8 +279,9 @@ function setOutputAttributes(
   // Keep a value set inside the function (enrich({ outputMessages }), or setAttribute), as the
   // Python SDK does: the return value is recorded only when nothing was set.
   if (spanAttributes(span)?.[attrKey] !== undefined) return;
-  const serialized = truncate(safeStringify(result));
-  span.setAttribute(attrKey, serialized);
+  const json = safeStringify(result);
+  if (json === undefined) return;
+  span.setAttribute(attrKey, truncate(json));
 }
 
 function setNameAttributes(

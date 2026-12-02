@@ -297,13 +297,14 @@ describe('observe() spans in OpenSearch', () => {
     expect(one('agen_topic')).toBeDefined();
   });
 
-  it('IT-EDGE-001 truncates long values, records String() of unserializable output, and keys unnamed arguments by position', () => {
+  it('IT-EDGE-001 truncates long values, skips unserializable values, and keys unnamed arguments by position', () => {
     const long = attrs(one('echoLong'));
     for (const key of ['gen_ai.input.messages', 'gen_ai.output.messages']) {
       expect(String(long[key])).toHaveLength(10_000);
       expect(String(long[key]).endsWith('...(truncated)')).toBe(true);
     }
-    expect(attrs(one('circularOut'))['gen_ai.output.messages']).toBe('[object Object]');
+    // A circular value has no JSON: it is skipped, never stored as [object Object].
+    expect(attrs(one('circularOut'))['gen_ai.output.messages']).toBeUndefined();
     expect(attrs(one('bound_add'))['gen_ai.input.messages']).toBe('{"arg0":1,"arg1":2}');
     expect(attrs(one('collect'))['gen_ai.input.messages']).toBe('{"first":"a","rest":["b","c"]}');
     expect(attrs(one('destructured'))['gen_ai.input.messages']).toBe('{"arg0":{"id":1},"arg1":[2]}');

@@ -760,11 +760,18 @@ describe('observe - recorded values', () => {
     }
   });
 
-  it('UT-TRC-008 records String() of an output JSON cannot serialize', () => {
+  it('UT-TRC-008 skips a value JSON cannot serialize, and writes a bigint as its digits', () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
-    observe(function loop() { return circular; })();
-    expect(getFinishedSpans()[0].attributes['gen_ai.output.messages']).toBe('[object Object]');
+    observe(function loop(_input: unknown) { return circular; })(circular);
+    observe(function fn() { return () => 1; })();
+    observe(function big(n: bigint) { return { n }; })(12345678901234567890n);
+    const [loop, fn, big] = getFinishedSpans();
+    expect(loop.attributes['gen_ai.output.messages']).toBeUndefined();
+    expect(loop.attributes['gen_ai.input.messages']).toBeUndefined();
+    expect(fn.attributes['gen_ai.output.messages']).toBeUndefined();
+    expect(big.attributes['gen_ai.output.messages']).toBe('{"n":"12345678901234567890"}');
+    expect(big.attributes['gen_ai.input.messages']).toBe('{"n":"12345678901234567890"}');
   });
 
   it('UT-TRC-029 keys arguments by position for a function whose source cannot be read', () => {

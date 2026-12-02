@@ -179,7 +179,11 @@ interface Target {
 
 function resolveTarget(traceId?: string, spanId?: string): Target {
   if (spanId && !traceId) {
-    throw new Error('score(): spanId requires traceId');
+    // A runtime telemetry call never throws: drop the ids, warn once (as the Python SDK).
+    if (firstWarnings('score-span-without-trace', ['score']).length > 0) {
+      console.warn('score(): spanId given without traceId; ignoring both ids (warned once per process)');
+    }
+    return { context: ROOT_CONTEXT };
   }
   if (!traceId) {
     // Inline evaluation: the evaluated span is the active span (if any).
@@ -264,9 +268,23 @@ function extraAttributes(attributes: Record<string, unknown> | undefined): Attri
  * `verdict`. A non-verdict label is the label only when there is no verdict;
  * otherwise it is kept as the judge label, with a warning.
  */
-function labelAttributes(name: string, label: string | undefined, verdict: Verdict | undefined): Attributes {
+function labelAttributes(
+  name: string,
+  label: string | undefined,
+  verdict: Verdict | undefined,
+  ruleVerdict: Verdict | undefined,
+): Attributes {
   const fromLabel = labelVerdict(label);
-  if (fromLabel) return { "gen_ai.evaluation.score.label": fromLabel };
+  if (fromLabel) {
+    if (ruleVerdict && ruleVerdict !== fromLabel && firstWarnings('label-over-rule', [name]).length > 0) {
+      console.warn(
+        `score(): "${name}" has the "${fromLabel}" label and a "${ruleVerdict}" verdict from its threshold. ` +
+          `The pass/fail label is the verdict: it wins over passed, which wins over the threshold. ` +
+          `Warned once per evaluation name.`,
+      );
+    }
+    return { "gen_ai.evaluation.score.label": fromLabel };
+  }
   if (!verdict) return label ? { "gen_ai.evaluation.score.label": label } : {};
   if (!label) return { "gen_ai.evaluation.score.label": verdict };
   if (!warnedJudgeLabel.has(name)) {
@@ -294,7 +312,12 @@ function buildAttributes(options: ScoreOptions, target: Target, verdict?: Verdic
   if (options.agentName) attrs[AGENT_NAME_KEY] = options.agentName;
   if (options.agentVersion) attrs[AGENT_VERSION_KEY] = options.agentVersion;
 
-  const level = options.level ?? (target.traceOnlyId ? "trace" : undefined);
+  // Default level: trace for a trace-level result; session for a conversation id with no
+  // evaluated span or trace.
+  const hasSpan = trace.getSpanContext(target.context) !== undefined;
+  const level =
+    options.level ??
+    (target.traceOnlyId ? "trace" : !hasSpan && options.conversationId ? "session" : undefined);
   if (level) attrs["opensearch.gen_ai.evaluation.level"] = level;
   if (options.evaluator) attrs["opensearch.gen_ai.evaluation.evaluator.name"] = options.evaluator;
   if (options.evaluatorVersion) {
@@ -310,14 +333,8 @@ function buildAttributes(options: ScoreOptions, target: Target, verdict?: Verdic
     attrs["opensearch.gen_ai.evaluation.score.threshold"] = options.threshold;
   }
   // The verdict is the label (OTel examples "pass" / "fail").
-  Object.assign(
-    attrs,
-    labelAttributes(
-      options.name,
-      options.label,
-      verdict ?? thresholdVerdict({ value: options.value, threshold: options.threshold, direction }),
-    ),
-  );
+  const ruleVerdict = thresholdVerdict({ value: options.value, threshold: options.threshold, direction });
+  Object.assign(attrs, labelAttributes(options.name, options.label, verdict ?? ruleVerdict, ruleVerdict));
   if (options.judgeTraceId) attrs["opensearch.gen_ai.evaluation.judge.trace_id"] = options.judgeTraceId;
   Object.assign(attrs, judgeAttributes(options));
   return attrs;

@@ -74,12 +74,16 @@ describe('Benchmark.log() checks', () => {
     expect(() => bench.log({ scores: [{ name: 'v', value: {} } as never] })).toThrow('whose value is an object');
   });
 
-  it('UT-BEN-027 ids that are not hex give a result without trace context', () => {
+  it('UT-BEN-027 ids that are not hex give a result without trace context, with a warning once', () => {
     const bench = new Benchmark('s');
     bench.log({ traceId: 'not-hex', spanId: 'nope', scores: { a: 1 } });
+    bench.log({ traceId: 'also-bad', spanId: 'zz', scores: { a: 1 } });
     const [caseResult] = bench['_cases'];
     bench.close();
     expect(caseResult.traceId).toBeUndefined();
+    expect(results()[0].spanContext).toBeUndefined();
+    const warnings = warn.mock.calls.filter((c) => String(c[0]).includes('invalid traceId/spanId'));
+    expect(warnings).toHaveLength(1);
   });
 
   it('UT-BEN-028 keeps only string, number and boolean metadata values as attributes', () => {

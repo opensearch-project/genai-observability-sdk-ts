@@ -99,11 +99,14 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('UT-BEN-038 throws when closing twice', () => {
+  it('UT-BEN-015 UT-BEN-038 close is idempotent: a second close returns the same summary, printed once', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
-    bm.close();
-    expect(() => bm.close()).toThrow('already closed');
+    bm.log({ caseId: 'c', scores: { a: 1 } });
+    const first = bm.close();
+    expect(bm.close()).toBe(first);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(() => bm.log({ scores: { a: 1 } })).toThrow('already closed');
     logSpy.mockRestore();
   });
 

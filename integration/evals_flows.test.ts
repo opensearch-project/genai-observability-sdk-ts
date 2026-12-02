@@ -206,6 +206,20 @@ describe('results of other evaluators', () => {
 });
 
 describe('verdicts and metadata', () => {
+  it('IT-EDGE-004 Benchmark log ids that are not hex warn; the results are still stored', async () => {
+    const bench = new Benchmark('it-bad-ids');
+    bench.log({ caseId: 'bad-ids', traceId: 'not-hex', spanId: 'nope', scores: { stored_anyway: 1 } });
+    bench.close();
+    await provider.forceFlush();
+    const [stored] = await waitFor(
+      async () => (await resultsOf(SERVICE)).filter((r) => attrs(r)['gen_ai.evaluation.name'] === 'stored_anyway'),
+      undefined,
+      { what: 'the result with bad ids' },
+    );
+    expect(stored['traceId']).toBe('');
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('invalid traceId/spanId'))).toBe(true);
+  });
+
   it('IT-EVL-017 a FAIL label, a boolean and a minimize rule are verdicts', () => {
     expect(attrs(named('policy', 'flows-1')[0])['gen_ai.evaluation.score.label']).toBe('fail');
     expect(attrs(named('grounded', 'flows-1')[0])).toMatchObject({ 'gen_ai.evaluation.score.value': 1, 'gen_ai.evaluation.score.label': 'pass' });
@@ -358,11 +372,20 @@ describe('input checks', () => {
     // An errored case's values are not sent, so they are not checked.
     bench.log({ errorType: 'TimeoutError', scores: [{ name: 'a', value: NaN }] });
     bench.close();
-    expect(() => bench.close()).toThrow('Benchmark is already closed');
+    // Closing again returns the same summary; logging after close still throws.
+    expect(bench.close()).toBe(bench.close());
     expect(() => bench.log({})).toThrow('Benchmark is already closed');
   });
 
-  it('IT-CFG-012 score() rejects a spanId without a traceId', () => {
-    expect(() => score({ name: 'x', value: 1, spanId: '1234567890abcdef' })).toThrow(/spanId requires traceId/);
+  it('IT-CFG-012 an online score with a span id but no trace id is stored without trace context, with a warning', async () => {
+    score({ name: 'span_without_trace', value: 1, spanId: '1234567890abcdef' });
+    await provider.forceFlush();
+    const [stored] = await waitFor(
+      async () => (await resultsOf(SERVICE)).filter((r) => attrs(r)['gen_ai.evaluation.name'] === 'span_without_trace'),
+      undefined,
+      { what: 'the span-only score' },
+    );
+    expect([stored['traceId'], stored['spanId']]).toEqual(['', '']);
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('spanId given without traceId'))).toBe(true);
   });
 });

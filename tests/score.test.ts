@@ -201,8 +201,36 @@ describe('score', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('invalid spanId "not-hex"'));
   });
 
-  it('UT-SCO-006 throws when spanId is given without traceId', () => {
-    expect(() => score({ name: 'x', value: 1, spanId: SPAN_ID })).toThrow(/spanId requires traceId/);
+  it('UT-SCO-006 a span id without a trace id is ignored, with a warning once', () => {
+    resetWarnedKeys();
+    trace.getTracer('test').startActiveSpan('active', (span) => {
+      score({ name: 'x', value: 1, spanId: SPAN_ID });
+      score({ name: 'y', value: 1, spanId: SPAN_ID });
+      span.end();
+    });
+    const [a, b] = getFinishedLogRecords();
+    // Neither the given span id nor the active span.
+    expect(a.spanContext).toBeUndefined();
+    expect(b.spanContext).toBeUndefined();
+    const warnings = warnSpy.mock.calls.filter((c) => String(c[0]).includes('spanId given without traceId'));
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('UT-SCO-007 a conversation id gives a session-level result', () => {
+    score({ name: 'goal', value: 1, conversationId: 'conv-1' });
+    trace.getTracer('test').startActiveSpan('active', (span) => {
+      score({ name: 'inline', value: 1, conversationId: 'conv-1' });
+      span.end();
+    });
+    score({ name: 'trace', value: 1, conversationId: 'conv-1', traceId: TRACE_ID });
+    score({ name: 'explicit', value: 1, conversationId: 'conv-1', level: 'agent' as never });
+    const [goal, inline, traceLevel, explicit] = getFinishedLogRecords().map((r) => r.attributes);
+    expect(goal['opensearch.gen_ai.evaluation.level']).toBe('session');
+    expect(goal['gen_ai.conversation.id']).toBe('conv-1');
+    // An evaluated span or trace wins over the session default.
+    expect(inline['opensearch.gen_ai.evaluation.level']).toBeUndefined();
+    expect(traceLevel['opensearch.gen_ai.evaluation.level']).toBe('trace');
+    expect(explicit['opensearch.gen_ai.evaluation.level']).toBe('agent');
   });
 
   it('UT-SCO-022 ignores an invalid traceId instead of parenting to the active span', () => {
@@ -289,11 +317,18 @@ describe('score verdicts', () => {
     expect(b[LABEL]).toBe('fail');
   });
 
-  it('UT-SCO-012 lets an explicit label win over the threshold', () => {
+  it('UT-SCO-012 lets an explicit label win over the threshold, with a warning once per name', () => {
+    resetWarnedKeys();
     score({ name: 'q', value: 1, threshold: 4, label: 'pass' });
     const a = onlyRecord().attributes;
     expect(a[LABEL]).toBe('pass');
     expect(a[THRESHOLD]).toBe(4);
+    score({ name: 'q', value: 1, threshold: 4, label: 'PASS' });
+    // Agreeing label and rule: no warning.
+    score({ name: 'agree', value: 5, threshold: 4, label: 'pass' });
+    const warnings = warnSpy.mock.calls.filter((c) => String(c[0]).includes('wins over the threshold'));
+    expect(warnings).toHaveLength(1);
+    expect(String(warnings[0][0])).toContain('"q" has the "pass" label and a "fail" verdict from its threshold');
   });
 
   it('UT-SCO-011 the verdict wins the label; a non-verdict label moves to judge_label with a warning', () => {
