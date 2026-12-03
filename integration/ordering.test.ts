@@ -8,7 +8,7 @@
  * with the bulk API and deleted afterwards.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { OpenSearchTraceRetriever } from '../src/index.js';
 import { WALK_LIMITS } from '../src/retrieval.js';
 import { OPENSEARCH_URL, unique } from './helpers.js';
@@ -108,6 +108,17 @@ describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLangu
       ['c', 3, undefined],
       ['b', 2, true],
     ]);
+    // The budget ends exactly between traces: the next one is returned empty and marked.
+    const exact = await read(SMALL).listTraces({ fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000), maxSpans: 3 });
+    expect(exact.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
+      ['c', 3, undefined],
+      ['b', 0, true],
+    ]);
+    // An end range, read by start (the walk keeps the side of the range every span keeps).
+    const byEnd = await read(SMALL).listTraces({ timeField: 'endTime', fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000) });
+    expect(byEnd.map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
+    const byEndAsc = await read(SMALL).listTraces({ timeField: 'endTime', fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000), sort: { field: 'startTime', order: 'asc' } });
+    expect(byEndAsc.map((t) => t.traceId)).toEqual(['a', 'b', 'c']);
   });
 
   it('IT-RET-049 list sessions finds the newest session when every span carries the session id and the window holds more spans than one read', async () => {
@@ -130,6 +141,18 @@ describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLangu
       expect(capped.at(-1)?.truncated).toBe(true);
       const sessions = await r.listSessions({ ...ALL_TIME, maxSessions: 5, sort: { field: 'startTime', order: 'asc' } });
       expect(sessions.at(-1)?.truncated).toBe(true);
+      // At the cap with nothing found (the session's trace is the newest): a warning instead.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(await r.listTraces({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'startTime', order: 'asc' } })).toEqual([]);
+        expect(await r.listSessions({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'startTime', order: 'asc' } })).toEqual([]);
+        expect(warn.mock.calls.map((c) => String(c[0]).replace(/after \d+ spans \/ \d+ traces/, 'after N'))).toEqual([
+          '[opensearch-genai-observability-sdk-ts] listTraces(): stopped after N without finishing; narrow the time range or add filters.',
+          '[opensearch-genai-observability-sdk-ts] listSessions(): stopped after N without finishing; narrow the time range or add filters.',
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
     } finally {
       Object.assign(WALK_LIMITS, saved);
     }

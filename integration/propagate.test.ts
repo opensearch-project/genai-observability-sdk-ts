@@ -161,6 +161,10 @@ describe('propagateAttributes on generators and invalid values', () => {
         ),
       ).toBe('ran');
       expect(propagateAttributes({ metadata: [] as never }, () => 1)).toBe(1);
+      // A value that is not a string, number or boolean; the same drop again warns once.
+      expect(propagateAttributes({ sessionId: {} as never }, () => 2)).toBe(2);
+      expect(propagateAttributes({ sessionId: {} as never }, () => 3)).toBe(3);
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('must be a string, number or boolean'))).toHaveLength(1);
       const text = warn.mock.calls.map((c) => String(c[0])).join('\n');
       expect(text).toContain('propagateAttributes(): dropped');
       expect(text).toContain('the SDK sets this key');
