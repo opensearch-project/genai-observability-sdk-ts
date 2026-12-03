@@ -164,6 +164,20 @@ describe('client options', () => {
     expect(transport['maxRetries']).toBe(3);
   });
 
+  it('UT-RET-056 sets no timeout or retries of its own: unset, the client default applies as is', async () => {
+    const { Client } = await import('@opensearch-project/opensearch');
+    const plain = (new Client({ node: 'http://127.0.0.1:1' }) as unknown as { transport: Record<string, unknown> }).transport;
+    const retriever = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1' });
+    const transport = await transportOf(retriever);
+    // The same values a client built without the SDK has: the SDK passes nothing.
+    expect(transport['requestTimeout']).toBe(plain['requestTimeout']);
+    expect(transport['maxRetries']).toBe(plain['maxRetries']);
+    // Nor per request.
+    const perRequest = await (retriever as unknown as { _requestOptions: () => Promise<Array<Record<string, unknown>>> })._requestOptions();
+    expect(perRequest).toEqual([]);
+    expect(perRequest.some((o) => 'requestTimeout' in o)).toBe(false);
+  });
+
   it('UT-RET-035 requestTimeout must be a finite number greater than 0', () => {
     for (const requestTimeout of [0, -1, NaN, Infinity, '5' as never]) {
       expect(() => new OpenSearchTraceRetriever({ requestTimeout })).toThrow(/requestTimeout must be/);

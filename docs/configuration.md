@@ -163,6 +163,18 @@ The option names map to the clients: `headers`, `caCerts`, `clientCert`, `client
 
 `propagateAttributes({ sessionId, userId, version, metadata }, fn)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside `fn` (see the [API reference](api-reference.md#propagateattributes)). They travel as OpenTelemetry baggage; `register()` adds the span processor that copies them onto spans. To copy more baggage keys (for example ones another library sets), pass `register({ baggageKeyPredicate: (key) => key.startsWith("app.") })`. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops the attributes from reaching downstream services.
 
+## Timeouts and retries
+
+| Side | Option | Unit | Default (from) | Validation |
+|---|---|---|---|---|
+| Reading | `requestTimeout` | ms | 30000 (opensearch-js; the SDK passes nothing when unset) | greater than 0, finite |
+| Reading | `maxRetries` | retries per request | 3 (opensearch-js) | integer, 0 or more |
+| Reading | `retryOnTimeout` | boolean | `true` (this SDK) | boolean; `false` fails at the first timeout, connection errors are still retried |
+| Writing | `register({ timeoutMillis })`, `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, `OTEL_EXPORTER_OTLP_TIMEOUT` | ms, per export request | 10000 (OpenTelemetry) | option: positive number, else throws; env: invalid values ignored with a warning |
+| Writing, SigV4 | retry policy | attempts | 3 attempts in all; 408, 429, 5xx, network errors and timeouts; backoff from 1 s to 5 s with jitter, honoring `Retry-After` | none |
+
+For an OpenSearch Serverless collection that is slow to answer while it scales up, read with `new OpenSearchTraceRetriever({ ..., requestTimeout: 60000, maxRetries: 5 })`. Details: [API reference](api-reference.md#timeouts-and-retries).
+
 ## Ingestion pipelines
 
 **Self-hosted Data Prepper.** For OTLP/HTTP straight from the SDK, set `unframed_requests: true` and the source paths (`traces_path` / `logs_path` on `otlp`, `path` on `otel_trace_source` / `otel_logs_source`). Use `ssl: false` for plain `http://`, or a certificate your process trusts: for `https://`, add your CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. The source settings per setup are in [Three setups](#three-setups).

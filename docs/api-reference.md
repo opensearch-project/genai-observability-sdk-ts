@@ -595,6 +595,29 @@ const mine = await retriever.findEvaluatedTraceIds(["trace-id-1"], { evaluator: 
 | `client` | `Client` | none | An `@opensearch-project/opensearch` client to use as is. Combining it with `host`, `auth`, `verifyCerts`, `requestTimeout`, `maxRetries`, `retryOnTimeout`, `clientOptions`, `headers`, `caCerts`, `clientCert` or `clientKey` throws: configure those on the client |
 | `queryLanguage` | `"ppl" \| "dsl"` | `"ppl"` | `"ppl"` reads through `POST /_plugins/_ppl`; `"dsl"` through `_search`, for a cluster without the SQL/PPL plugin (same results) |
 
+### Timeouts and retries
+
+The retriever sets no timeout or retry count of its own: unset, the `@opensearch-project/opensearch` client's defaults apply as they are. All times are in milliseconds.
+
+| Option | Unit | Default (from) | Validation | Meaning |
+|---|---|---|---|---|
+| `requestTimeout` | ms | 30000 (opensearch-js) | a number greater than 0, not `Infinity`; else the constructor throws `requestTimeout must be a number of milliseconds greater than 0; got ...` | How long each request (each page of a paged read) may take |
+| `maxRetries` | retries | 3 (opensearch-js) | an integer, 0 or more; else `maxRetries must be an integer, 0 or more; got ...` | Retries per request on a connection error or a timeout |
+| `retryOnTimeout` | boolean | `true` (this SDK, matching the client's behavior) | a boolean; else `retryOnTimeout must be a boolean; got ...` | `false` fails at the first timeout; connection errors are still retried up to `maxRetries` |
+
+With `client`, none of the three can be set: configure them on the client. For an OpenSearch Serverless collection that may take longer to answer while it scales up (a cold start), raise both:
+
+```typescript
+const retriever = new OpenSearchTraceRetriever({
+  host: "https://abc123.us-east-1.aoss.amazonaws.com",
+  auth: "awsSigV4",
+  requestTimeout: 60000,
+  maxRetries: 5,
+});
+```
+
+**Export side** (`register()`): each OTLP export request times out after `timeoutMillis` ms, else `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, else `OTEL_EXPORTER_OTLP_TIMEOUT` (both in ms), else 10000. The option must be a positive number (else it throws); an invalid env value is ignored with a warning. Retries of the OpenTelemetry OTLP exporters are their own; the SigV4 exporters retry as described under [`AWSSigV4OTLPExporter`](#awssigv4otlpexporter): 408, 429, 5xx, network errors and timeouts, up to 3 attempts in all, with exponential backoff from 1 s (at most 5 s, with jitter, honoring `Retry-After`), each attempt re-signed and bounded by `timeoutMillis`.
+
 ## `AWSSigV4OTLPExporter`
 
 OTLP trace exporter with AWS SigV4 request signing. Use with `register()` for AWS-hosted endpoints.
