@@ -523,3 +523,10 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | ID | Scenario |
 |---|---|
 | UT-AUTO-015 | the standard disabled/enabled instrumentation env vars are honored: names without the package prefix, comma-separated; disabled wins over enabled, the enabled list is an allowlist, an explicit option wins over both |
+
+## Added in round 11 (review fixes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-REG-044 | a second global register with invalid options throws, as a first one does |
+| UT-REG-045 | after the first setup is shut down, the next register is a first one: a new provider that becomes the global, without a warning |

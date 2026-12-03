@@ -175,9 +175,9 @@ export interface RegisterOptions {
    * OpenTelemetry's "first wins": while the provider of a first global register() is still the
    * global one, another global register() builds nothing, warns once per process
    * ("register() was already called; the first setup stays active. ...") and returns that first
-   * provider unchanged. To replace it, call `shutdown()` on it and `trace.disable()` first; the
-   * next register() then counts as first (the instrumentations move to it). Pass
-   * `setGlobal: false` for a separate pipeline.
+   * provider unchanged (invalid options still throw). To replace it, call `shutdown()` on it,
+   * which also removes it as the global tracer provider; the next register() then counts as
+   * first (the instrumentations move to it). Pass `setGlobal: false` for a separate pipeline.
    */
   setGlobal?: boolean;
   /**
@@ -631,6 +631,24 @@ function otelTransport(transport: TransportOptions): { compression: never; timeo
   return { compression: transport.compression as never, timeoutMillis: transport.timeoutMillis };
 }
 
+/**
+ * The setup errors register() throws, without building anything: for a global register() that
+ * returns the first setup, so invalid options fail the same way on every call.
+ */
+function validateOptions(options: RegisterOptions): void {
+  assertSignalEndpointsPaired(options);
+  const sigv4 = sigV4Options(options.sigv4);
+  const check = (signal: OtlpSignal) => {
+    const endpoint = resolveSignalEndpoint(signal, options);
+    transportOptions(signal, options);
+    if (sigv4) requireHttpForSigV4(signal, endpoint);
+  };
+  if (!options.exporter) check("traces");
+  if (options.logs !== false && !options.logExporter && (!options.exporter || hasLogsDestination(options))) {
+    check("logs");
+  }
+}
+
 /** The span exporter register() uses: `exporter`, else one built from the traces endpoint. */
 export async function createSpanExporter(options: RegisterOptions): Promise<SpanExporter> {
   if (options.exporter) return options.exporter;
@@ -1045,6 +1063,8 @@ export async function register(
   if (options.setGlobal ?? true) {
     const first = activeFirstGlobal();
     if (first !== undefined) {
+      // Invalid options still throw, as on a first call.
+      validateOptions(options);
       // OpenTelemetry's "first wins": nothing new is built, exported or instrumented.
       if (!warnedSecondRegister) {
         warnedSecondRegister = true;
@@ -1111,6 +1131,12 @@ export async function register(
   provider.shutdown = async () => {
     for (const [key, target] of instrumentationTargets) {
       if (target === provider) instrumentationTargets.delete(key);
+    }
+    // A shut-down provider is no first setup: the next register() builds a new one. Our global
+    // is removed too (as the logs pipeline's is), so that one can become the global.
+    if (firstGlobal?.deref() === provider) {
+      firstGlobal = undefined;
+      if (globalTracerDelegate() === provider) trace.disable();
     }
     await shutdownProvider();
   };

@@ -849,10 +849,7 @@ describe('register - custom span exporter without a logs destination', () => {
     const first = await register({ exporter: firstSpans, logExporter: new InMemoryLogRecordExporter(), batch: false, agentName: 'first_agent', autoInstrument: false });
     const secondSpans = new InMemorySpanExporter();
     const second = await register({ exporter: secondSpans, batch: false, agentName: 'second_agent', serviceName: 'other', autoInstrument: false });
-    // Even invalid options: nothing of the second call is used.
-    const third = await register({ endpoint: 'http://c:4318/v1/traces' });
     expect(second).toBe(first);
-    expect(third).toBe(first);
     expect(resolveAgent()).toEqual({ 'gen_ai.agent.name': 'first_agent' });
     trace.getTracer('t').startSpan('after').end();
     expect(firstSpans.getFinishedSpans().map((s) => s.name)).toEqual(['after']);
@@ -871,6 +868,41 @@ describe('register - custom span exporter without a logs destination', () => {
     await side.shutdown();
     await first.shutdown();
     setAgentDefaults(undefined, undefined);
+  });
+
+  it('UT-REG-044 a second global register() with invalid options throws, as a first one does', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = await register({ exporter: new InMemorySpanExporter(), logs: false, autoInstrument: false });
+    await expect(register({ endpoint: 'http://c:4318/v1/traces' })).rejects.toThrow(/ends in \/v1\/traces/);
+    await expect(register({ tracesEndpoint: 'http://c:4318/v1/traces' })).rejects.toThrow(/without logsEndpoint/);
+    await expect(register({ sigv4: 'osis' as never })).rejects.toThrow(/sigv4 must be true or an object/);
+    await expect(register({ endpoint: 'grpc://c:4317', protocol: 'http' })).rejects.toThrow(/Conflicting protocol/);
+    await expect(register({ exporter: new InMemorySpanExporter(), logExporter: new InMemoryLogRecordExporter(), timeoutMillis: -1 })).resolves.toBe(first);
+    await expect(register({ timeoutMillis: -1 })).rejects.toThrow(/timeoutMillis must be a positive number/);
+    await expect(register({ endpoint: 'grpc://c:4317', sigv4: true })).rejects.toThrow(/sigv4 signs OTLP\/HTTP/);
+    // Valid options still return the first setup.
+    expect(await register({ exporter: new InMemorySpanExporter(), logs: false })).toBe(first);
+    warnSpy.mockRestore();
+    await first.shutdown();
+  });
+
+  it('UT-REG-045 after shutdown() of the first setup, the next register() is a first one: a new provider, the global, without a warning', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const firstSpans = new InMemorySpanExporter();
+    const first = await register({ exporter: firstSpans, batch: false, logs: false, autoInstrument: false });
+    await first.shutdown();
+    const nextSpans = new InMemorySpanExporter();
+    const next = await register({ exporter: nextSpans, batch: false, logs: false, autoInstrument: false });
+    expect(next).not.toBe(first);
+    trace.getTracer('t').startSpan('after shutdown').end();
+    expect(nextSpans.getFinishedSpans().map((s) => s.name)).toEqual(['after shutdown']);
+    expect(warnSpy.mock.calls.flat().some((m) => String(m).includes('already called'))).toBe(false);
+    // A side pipeline's shutdown leaves the global setup alone.
+    const side = await register({ exporter: new InMemorySpanExporter(), logs: false, setGlobal: false, autoInstrument: false });
+    await side.shutdown();
+    expect(await register({ exporter: new InMemorySpanExporter(), logs: false, autoInstrument: false })).toBe(next);
+    warnSpy.mockRestore();
+    await next.shutdown();
   });
 
   it('UT-REG-042 a register() whose provider did not become the global (an app set one first) is not a first setup', async () => {
