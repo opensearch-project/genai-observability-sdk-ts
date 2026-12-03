@@ -272,4 +272,34 @@ describe('propagateAttributes', () => {
     expect(await catching.throw(new Error('stop'))).toEqual({ value: 2, done: false });
     expect(attrsOf('async-caught')['gen_ai.conversation.id']).toBe('async-throw');
   });
+
+  it('UT-PRP-011 the body keeps its context across yields: the starting consumer span stays the parent at later steps, and asBaggage holds at every step', () => {
+    const headers: Array<Record<string, string>> = [];
+    const gen = propagateAttributes({ sessionId: 'carried', asBaggage: true }, function* () {
+      startEnd('first-step');
+      const h1: Record<string, string> = {};
+      propagation.inject(context.active(), h1);
+      headers.push(h1);
+      yield 1;
+      startEnd('second-step');
+      const h2: Record<string, string> = {};
+      propagation.inject(context.active(), h2);
+      headers.push(h2);
+      yield 2;
+    });
+    tracer().startActiveSpan('starting-consumer', (span) => {
+      gen.next();
+      span.end();
+    });
+    tracer().startActiveSpan('later-consumer', (span) => {
+      gen.next();
+      span.end();
+    });
+    const byName = (name: string) => exporter.getFinishedSpans().find((x) => x.name === name)!;
+    const starting = byName('starting-consumer').spanContext().spanId;
+    expect(byName('first-step').parentSpanId).toBe(starting);
+    expect(byName('second-step').parentSpanId).toBe(starting);
+    expect(byName('second-step').attributes['gen_ai.conversation.id']).toBe('carried');
+    expect(headers.map((h) => h['baggage'])).toEqual(['gen_ai.conversation.id=carried', 'gen_ai.conversation.id=carried']);
+  });
 });

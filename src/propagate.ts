@@ -148,10 +148,11 @@ type Step = 'next' | 'throw' | 'return';
 
 /**
  * A generator (sync or async) runs its body at each `next()`, after `fn` has returned: each step
- * of a generator `fn` returns runs in the scope too, layered on the context active at that step
- * (so the consumer's active span stays the parent), while the consumer between items is outside
- * it. The result is a real generator of the same kind, delegating each step. Any other value is
- * returned as is.
+ * of a generator `fn` returns runs in the scope too, while the consumer between items is outside
+ * it. The body's context is carried across its steps: the first step layers the scope on the
+ * context active then (the consumer's active span is the starting parent), and every later step
+ * runs in that same context, whatever the consumer has active at that time. The result is a real
+ * generator of the same kind, delegating each step. Any other value is returned as is.
  */
 function scoped<T>(enter: (base: Context) => Context, value: T): T {
   const tag = Object.prototype.toString.call(value);
@@ -164,10 +165,12 @@ function* delegateSync(enter: (base: Context) => Context, gen: Generator): Gener
   let step: Step = 'next';
   let arg: unknown;
   let done = false;
+  let body: Context | undefined;
+  const inBody = () => (body ??= enter(context.active()));
   try {
     for (;;) {
       const method = step;
-      const result = context.with(enter(context.active()), () => gen[method](arg as never));
+      const result = context.with(inBody(), () => gen[method](arg as never));
       if (result.done) {
         done = true;
         return result.value;
@@ -182,7 +185,7 @@ function* delegateSync(enter: (base: Context) => Context, gen: Generator): Gener
     }
   } finally {
     // The consumer stopped early (return(), a break): the inner generator's finally blocks run in the scope.
-    if (!done) context.with(enter(context.active()), () => gen.return(undefined));
+    if (!done) context.with(inBody(), () => gen.return(undefined));
   }
 }
 
@@ -190,10 +193,12 @@ async function* delegateAsync(enter: (base: Context) => Context, gen: AsyncGener
   let step: Step = 'next';
   let arg: unknown;
   let done = false;
+  let body: Context | undefined;
+  const inBody = () => (body ??= enter(context.active()));
   try {
     for (;;) {
       const method = step;
-      const result = await context.with(enter(context.active()), () => gen[method](arg as never));
+      const result = await context.with(inBody(), () => gen[method](arg as never));
       if (result.done) {
         done = true;
         return result.value;
@@ -207,7 +212,7 @@ async function* delegateAsync(enter: (base: Context) => Context, gen: AsyncGener
       }
     }
   } finally {
-    if (!done) await context.with(enter(context.active()), () => gen.return(undefined));
+    if (!done) await context.with(inBody(), () => gen.return(undefined));
   }
 }
 
