@@ -174,7 +174,7 @@ describe('edge cases of the walk and the batched reads', () => {
   it('UT-RET-099 a sort value is epoch milliseconds (date) or nanoseconds (date_nanos), a number or digits', () => {
     expect(sortValueTime(1767225600123)).toBe('2026-01-01T00:00:00.123Z');
     expect(sortValueTime('1767225600123456789')).toBe('2026-01-01T00:00:00.123Z');
-    expect(sortValueTime(1767225600123456789)).toBe('2026-01-01T00:00:00.123Z');
+    expect(sortValueTime(Number('1767225600123456789'))).toBe('2026-01-01T00:00:00.123Z');
   });
 
   it('UT-RET-101 a trace counted but gone by the read is skipped, and an empty session value is no session', async () => {
