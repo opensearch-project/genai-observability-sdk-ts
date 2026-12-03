@@ -637,6 +637,33 @@ describe('page reads: v2 review', () => {
     expect((await dsl(tied).getSession('t'))!.traces.map((t) => t.traceId)).toEqual(['u', 'x', 'y']);
   });
 
+  it('UT-RET-123 an overflow of the fitted read keeps the traces before the first unread one by start, reads no more, and keeps the cut one truncated', async () => {
+    // a (first) and b count 1 but hold 3; c (3) does not fit 3. The read of a and b, limited to 2, cuts a and leaves b unread.
+    const docs = [...three('a', 100, inS('s')), ...three('b', 200, inS('s')), ...three('c', 300, inS('s'))];
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { a: 1, b: 1 } }) }, queryLanguage: 'dsl' });
+    const session = await r.getSession('s', { maxSpans: 3 });
+    expect([shape(session!.traces), session!.truncated]).toEqual([[['a', 2, true]], true]);
+  });
+
+  it('UT-RET-123 PPL and DSL order traces at the same millisecond alike: by trace id, whatever sub-millisecond digits', async () => {
+    const docs = [span('b', 'b-0', 50, inS('s'), { ns: 100 }), span('a', 'a-0', 50, inS('s'), { ns: 900 })];
+    const sub = new OpenSearchTraceRetriever({ client: fakePplClient(docs, undefined, true).client, queryLanguage: 'ppl' });
+    for (const r of [dsl(docs), sub]) expect((await r.getSession('s'))!.traces.map((t) => t.traceId)).toEqual(['a', 'b']);
+  });
+
+  it('UT-RET-123 a first session over the budget and over maxTraces is truncated', async () => {
+    const docs = [...three('a', 100, inS('s')), ...three('b', 200, inS('s'))];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const page = await r.pageSessions({ ...ALL, maxTraces: 1, maxSpans: 2 });
+      expect(page.sessions.map((x) => [x.truncated, shape(x.traces)])).toEqual([[true, [['a', 2, true]]]]);
+    }
+  });
+
+  it('UT-RET-123 get session is undefined when none of its traces has spans', async () => {
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(three('a', 100, inS('s')), { noAggs: true }) }, queryLanguage: 'dsl' });
+    expect(await r.getSession('s')).toBeUndefined();
+  });
+
   it('UT-RET-123 a first session over the budget fits its traces by start time, whatever the sort key', async () => {
     // By end, a (ends 203) is before b (ends 1000) in key order; by start, b is first.
     const docs = [...three('b', 100, inS('s'), 1000), ...three('a', 200, inS('s'))];
@@ -648,10 +675,10 @@ describe('page reads: v2 review', () => {
 
   it('UT-RET-123 a first session over the budget never reads more than maxSpans, even with spans arriving after the count', async () => {
     const docs = [...three('b', 100, inS('s')), ...three('a', 200, inS('s')), ...three('c', 300, inS('s'))];
-    // b counts 1 but holds 3: b and a fit 4 of 5 by count; the read of them is limited to 4 and cuts b; c gets the last 1.
+    // b counts 1 but holds 3: b and a fit 4 of 5 by count; the read of them is limited to 4 and cuts b, so c is not read.
     const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { b: 1 } }) }, queryLanguage: 'dsl' });
     const page = await r.pageSessions({ ...ALL, maxSpans: 5 });
-    expect(page.sessions.map((x) => [x.truncated, shape(x.traces)])).toEqual([[true, [['b', 1, true], ['a', 3, undefined], ['c', 1, true]]]]);
+    expect(page.sessions.map((x) => [x.truncated, shape(x.traces)])).toEqual([[true, [['b', 1, true], ['a', 3, undefined]]]]);
   });
 
   it('UT-RET-123 an overflow inside the first fitted session re-reads it by start time', async () => {

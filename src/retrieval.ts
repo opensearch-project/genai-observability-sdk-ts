@@ -1693,6 +1693,7 @@ export class OpenSearchTraceRetriever {
     }
     if (traceIds.length === 0) return undefined;
     const { traces, truncated } = await this._tracesByStart(traceIds, size);
+    if (traces.length === 0) return undefined;
     return { sessionId, traces, truncated: more || truncated };
   }
 
@@ -1700,9 +1701,9 @@ export class OpenSearchTraceRetriever {
    * Traces within `budget` spans, by start time (earliest first, to the millisecond, ties by
    * trace id): their span counts, the traces that fit in that order, read in one read limited to
    * the spans they count, then the first that does not fit with what is left of the budget,
-   * truncated. Spans arriving after the count can cut the trace read last by id (truncated); the
-   * traces the overflow left unread are left out. `truncated` when the budget cut a trace or left
-   * one out. Gone traces are skipped.
+   * truncated. Spans arriving after the count can cut the trace read last by id (truncated): then
+   * the traces are kept up to the first one, by start, the overflow left unread, and no more is
+   * read. `truncated` when the budget cut a trace or left one out. Gone traces are skipped.
    */
   private async _tracesByStart(ids: string[], budget: number): Promise<{ traces: TraceRecord[]; truncated: boolean }> {
     const counts = await this._spanCounts(ids);
@@ -1712,10 +1713,11 @@ export class OpenSearchTraceRetriever {
     while (k < live.length && used + counts.get(live[k])!.spans <= budget) used += counts.get(live[k++])!.spans;
     const fit = live.slice(0, k);
     const read = await this._readTraces(fit, used);
-    const traces = fit
+    const unread = fit.findIndex((id) => read.unread.has(id));
+    const traces = (unread < 0 ? fit : fit.slice(0, unread))
       .filter((id) => read.byTrace.has(id))
       .map((id): TraceRecord => (id === read.cut ? { traceId: id, spans: read.byTrace.get(id)!, truncated: true } : { traceId: id, spans: read.byTrace.get(id)! }));
-    if (k < live.length && budget > used) {
+    if (read.cut === undefined && k < live.length && budget > used) {
       const spans = (await this._spanDocs({ traceIds: [live[k]], range: NO_RANGE }, budget - used)).map(mapSpanDoc);
       if (spans.length > 0) traces.push({ traceId: live[k], spans, truncated: true });
     }
@@ -1976,8 +1978,8 @@ export class OpenSearchTraceRetriever {
   }
 
   /**
-   * The number of spans and the start (earliest span `startTime`, to the millisecond, as a
-   * `timeKey()`) of each trace of `traceIds` that has any (one aggregation per ID_CHUNK ids). A
+   * The number of spans and the start (earliest span `startTime`, a `timeKey()` cut to the
+   * millisecond, in both languages) of each trace of `traceIds` that has any (one aggregation per ID_CHUNK ids). A
    * trace with none (gone since it was found) is absent.
    */
   private async _spanCounts(traceIds: string[]): Promise<Map<string, { spans: number; start: string }>> {
@@ -1998,7 +2000,7 @@ export class OpenSearchTraceRetriever {
         type Bucket = { key: unknown; doc_count: unknown; trace_start: { value: number | null } };
         const aggs = responseBody(response)['aggregations'] as { by_trace?: { buckets: Bucket[] } } | undefined;
         for (const b of aggs?.by_trace?.buckets ?? []) {
-          counts.set(String(b.key), { spans: Number(b.doc_count), start: b.trace_start.value === null ? '' : timeKey(new Date(b.trace_start.value).toISOString()) });
+          counts.set(String(b.key), { spans: Number(b.doc_count), start: b.trace_start.value === null ? '' : timeKey(new Date(b.trace_start.value).toISOString()).slice(0, 23) });
         }
       } else {
         const rows = await this._pplKeyset(
@@ -2006,7 +2008,8 @@ export class OpenSearchTraceRetriever {
           [{ field: TRACE_ID_FIELD }],
           chunk.length,
         );
-        for (const row of rows) counts.set(String(row[TRACE_ID_FIELD]), { spans: Number(row['spans']), start: timeKey(row['trace_start']) });
+        // To the millisecond, as DSL aggregates it, so both order alike.
+        for (const row of rows) counts.set(String(row[TRACE_ID_FIELD]), { spans: Number(row['spans']), start: timeKey(row['trace_start']).slice(0, 23) });
       }
     }
     return counts;
@@ -2239,7 +2242,8 @@ export class OpenSearchTraceRetriever {
           // A first session over the budget: its traces by start while they fit, then the next one
           // with what is left of the budget, truncated.
           consumed += 1;
-          partial = { x: p.x, ...(await this._tracesByStart(live, budget)) };
+          const over = await this._tracesByStart(live, budget);
+          partial = { x: p.x, traces: over.traces, truncated: p.total > maxTraces || over.truncated };
           break walk;
         }
         consumed += 1;
@@ -2652,7 +2656,7 @@ export class OpenSearchTraceRetriever {
     // 2. The root of each of those traces, at any time: the parentless agent root, else the
     // earliest marked span.
     const byTrace = pickRoots(
-      await readChunks(traceIds, MAX_CANDIDATES, (chunk, left) => this._dslSpans(bool([agentRootQuery(), { terms: { [TRACE_ID_FIELD]: chunk } }, ...anyTime.filter]), left)),
+      await readChunks(traceIds, Infinity, (chunk) => this._dslSpans(bool([agentRootQuery(), { terms: { [TRACE_ID_FIELD]: chunk } }, ...anyTime.filter]), MAX_CANDIDATES)),
     );
     return traceIds.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!.doc);
   }
@@ -2699,7 +2703,8 @@ export class OpenSearchTraceRetriever {
     // 2. The matching spans of those traces, at any time. The root of each is its parentless
     // agent root, else its earliest marked span; the traces are ordered by their newest matching
     // span, to the nanosecond, then by trace id, as DSL orders them.
-    const spansOf = (condition: string) => readChunks(traceIds, MAX_CANDIDATES, (chunk, left) => this._pplSpans(`${condition} and ${pplIn(TRACE_ID_FIELD, chunk)}`, left));
+    // Each chunk up to MAX_CANDIDATES spans, one chunk at a time.
+    const spansOf = (condition: string) => readChunks(traceIds, Infinity, (chunk) => this._pplSpans(`${condition} and ${pplIn(TRACE_ID_FIELD, chunk)}`, MAX_CANDIDATES));
     const byTrace = pickRoots(await spansOf(where));
     // The order is by the newest matching span in the range, as step 1 and DSL pick them: with
     // a range, a span after it must not move (or cut) a trace.
