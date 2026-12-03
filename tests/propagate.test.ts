@@ -185,4 +185,51 @@ describe('propagateAttributes', () => {
     expect(attrsOf('plain')).toMatchObject({ 'user.id': 'propagated', 'app.tier': 'gold' });
     expect(attrsOf('own-flag')['app.flag']).toBe('own-flag');
   });
+
+  it('UT-PRP-009 propagate attributes on a generator function stamps the spans its body starts at every step; the consumer between items is outside the scope', async () => {
+    function* steps() {
+      startEnd('step-1');
+      yield 1;
+      startEnd('step-2');
+      yield 2;
+    }
+    const seen: number[] = [];
+    for (const n of propagateAttributes({ sessionId: 'gen-1' }, steps)) {
+      seen.push(n);
+      startEnd(`consumer-${n}`);
+    }
+    async function* asyncSteps() {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      startEnd('async-1');
+      yield 'a';
+      startEnd('async-2');
+    }
+    for await (const item of propagateAttributes({ sessionId: 'gen-2' }, asyncSteps)) {
+      startEnd(`async-consumer-${item}`);
+    }
+    // return() and throw() run in the scope as well.
+    const early = propagateAttributes({ sessionId: 'gen-3' }, function* () {
+      try {
+        yield 1;
+      } finally {
+        startEnd('finally');
+      }
+    });
+    early.next();
+    early.return(undefined);
+    const thrown = propagateAttributes({ sessionId: 'gen-4' }, function* () {
+      try {
+        yield 1;
+      } catch {
+        startEnd('caught');
+      }
+    });
+    thrown.next();
+    thrown.throw(new Error('stop'));
+    expect(seen).toEqual([1, 2]);
+    const session = (name: string) => attrsOf(name)['gen_ai.conversation.id'];
+    expect([session('step-1'), session('step-2'), session('async-1'), session('async-2')]).toEqual(['gen-1', 'gen-1', 'gen-2', 'gen-2']);
+    expect([session('consumer-1'), session('consumer-2'), session('async-consumer-a')]).toEqual([undefined, undefined, undefined]);
+    expect([session('finally'), session('caught')]).toEqual(['gen-3', 'gen-4']);
+  });
 });

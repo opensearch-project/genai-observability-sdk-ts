@@ -542,3 +542,9 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-EXP-016 | export headers that differ only in case are one header: the later source wins, sent and signed once |
 | UT-EXP-017 | the SigV4 exporters fall back to the region of the profile in the AWS shared config file, after the env vars, with the same error otherwise |
 | UT-SCO-034 | score trace ids are 1 to 32 hex digits and span ids 1 to 16, an optional 0x prefix stripped; invalid ids warn once each |
+
+## Added in round 12 (both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-PRP-009 | propagate attributes on a generator function stamps the spans its body starts at every step; the consumer between items is outside the scope |

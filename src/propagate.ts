@@ -137,7 +137,23 @@ export function propagateAttributes<T>(options: PropagateAttributesOptions, fn: 
     for (const [key, value] of entries) baggage = baggage.setEntry(key, { value });
     next = propagation.setBaggage(next, baggage);
   }
-  return context.with(next, fn);
+  return scoped(next, context.with(next, fn));
+}
+
+/**
+ * A generator (sync or async) runs its body at each `next()`, after `fn` has returned: each step
+ * of a generator `fn` returns runs in the scope too, while the consumer between items is outside
+ * it. Any other value is returned as is.
+ */
+function scoped<T>(ctx: Context, value: T): T {
+  const tag = Object.prototype.toString.call(value);
+  if (tag !== '[object Generator]' && tag !== '[object AsyncGenerator]') return value;
+  const gen = value as unknown as Generator & AsyncGenerator;
+  const step = (method: 'next' | 'return' | 'throw') => (arg?: unknown) => context.with(ctx, () => gen[method](arg as never));
+  const wrapped = { next: step('next'), return: step('return'), throw: step('throw') } as Record<PropertyKey, unknown>;
+  if (tag === '[object Generator]') wrapped[Symbol.iterator] = () => wrapped;
+  else wrapped[Symbol.asyncIterator] = () => wrapped;
+  return wrapped as T;
 }
 
 /**
