@@ -308,6 +308,16 @@ describe('page reads: review fixes', () => {
     expect(next.traces.map((t) => t.traceId)).toEqual(['t09', 't08']);
   });
 
+  it('UT-RET-113 a last session that spends the budget exactly leaves no cursor; with a session after it, the cursor is set', async () => {
+    const one = [0, 1].map((n) => span('a1', `a1-${n}`, n, { 'gen_ai.conversation.id': 's-a' }, { parent: n === 0 ? '' : 'a1-0' }));
+    const two = [...one, span('b1', 'b1-0', -100, { 'gen_ai.conversation.id': 's-b' })];
+    for (const make of [dsl, (d: Doc[]) => ppl(d)]) {
+      expect((await make(one).pageSessions({ ...ALL, maxSpans: 2 })).nextCursor).toBeUndefined();
+      const page = await make(two).pageSessions({ ...ALL, maxSpans: 2 });
+      expect([page.sessions.map((x) => x.sessionId), page.nextCursor !== undefined]).toEqual([['s-a'], true]);
+    }
+  });
+
   it('UT-RET-113 a session\'s traces are ordered by start time, earliest first, whatever the sort field', async () => {
     const docs = [
       span('long', 'long-0', 100, { 'gen_ai.conversation.id': 's' }, { endMs: 900 }),

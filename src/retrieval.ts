@@ -2120,10 +2120,12 @@ export class OpenSearchTraceRetriever {
       budget -= traces.reduce((n, t) => n + t.spans.length, 0);
       sessions.push({ sessionId: x.traceId, traces, truncated: read.cut || ids.length > maxTraces || traces.some((t) => t.truncated === true) });
       last = x;
-      if (read.cut || budget <= 0) {
+      if (read.cut) {
         cut = true;
         break;
       }
+      // The budget is spent: the page ends; a cursor only when sessions remain.
+      if (budget <= 0) break;
     }
     const more = cut || rest.length > sessions.length;
     return {

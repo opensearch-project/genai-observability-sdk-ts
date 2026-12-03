@@ -106,18 +106,16 @@ describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLangu
     expect((await r.listTraces({ ...ALL_TIME, maxTraces: 2, sort: { field: 'startTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['t00000', 't00001']);
   });
 
-  it('IT-RET-048 the span budget reads traces in result order; a cut trace is marked truncated and none is dropped silently', async () => {
-    const traces = await read(SMALL).listTraces({ fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000), maxSpans: 5 });
-    expect(traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
-      ['c', 3, undefined],
-      ['b', 2, true],
-    ]);
-    // The budget ends exactly between traces: the next one is returned empty and marked.
-    const exact = await read(SMALL).listTraces({ fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000), maxSpans: 3 });
-    expect(exact.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
-      ['c', 3, undefined],
-      ['b', 0, true],
-    ]);
+  it('IT-RET-048 a trace over the remaining span budget moves to the next page; a first trace over the whole budget is returned truncated', async () => {
+    const window = { fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000) };
+    // b does not fit what c leaves of the budget: the page ends before it, the next page reads it.
+    const page = await read(SMALL).pageTraces({ ...window, maxSpans: 5 });
+    expect(page.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['c', 3, undefined]]);
+    const next = await read(SMALL).pageTraces({ ...window, maxSpans: 5, cursor: page.nextCursor });
+    expect(next.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['b', 3, undefined]]);
+    // A first trace over the whole budget: returned truncated.
+    const big = await read(SMALL).pageTraces({ ...window, maxSpans: 2 });
+    expect(big.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['c', 2, true]]);
     // An end range, read by start.
     const byEnd = await read(SMALL).listTraces({ timeField: 'endTime', fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000) });
     expect(byEnd.map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
