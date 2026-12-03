@@ -788,6 +788,17 @@ describe('observe - recorded values', () => {
     expect(getFinishedSpans()[0].name).toBe('anonymous');
   });
 
+  it('UT-TRC-036 an anonymous function, or an empty name option, gives the entity name "anonymous"', () => {
+    observe(() => 'inline')();
+    observe({ name: '' }, () => 'empty')();
+    observe({ name: '', op: Op.EXECUTE_TOOL }, () => 'tool')();
+    const named = observe({ name: '' }, function lookup() {
+      return 'named';
+    });
+    named();
+    expect(getFinishedSpans().map((s) => s.name)).toEqual(['anonymous', 'anonymous', 'execute_tool anonymous', 'lookup']);
+  });
+
   it('UT-TRC-008 still runs the function and records its output when recording the input fails', () => {
     const real = trace.getTracer('real');
     const tracer = {

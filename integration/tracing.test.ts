@@ -45,6 +45,9 @@ async function runFlows(): Promise<number> {
   // A plain function: no op, no GenAI attributes, input keyed by parameter name.
   traced(observe(function greet(name: string, punctuation = '!') { return `hello ${name}${punctuation}`; })('ada'));
 
+  // An inline arrow function has no name.
+  traced(observe({ op: Op.EXECUTE_TOOL }, () => 'anonymous tool')());
+
   // The curried form, with an op, a kind and enrich() on every known field.
   const chat = observe({ name: 'llm_call', op: Op.CHAT, kind: SpanKind.CLIENT });
   traced(
@@ -336,6 +339,11 @@ describe('observe() spans in OpenSearch', () => {
 
 describe('parameter reading outside a traced call', () => {
   // Not reachable through observe(), which only wraps functions and always passes parsed params.
+  it('IT-TRC-007 a function without a name is traced as "anonymous"', () => {
+    const doc = one('execute_tool anonymous');
+    expect(attrs(doc)['gen_ai.tool.name']).toBe('anonymous');
+  });
+
   it('IT-TRC-006 parseParams() gives up on a value whose source cannot be read; namedArguments() parses when not given params', () => {
     expect(parseParams({} as unknown as () => void)).toBeUndefined();
     expect(namedArguments(function pair(left: number, right: number) { return left + right; }, [1, 2])).toEqual({ left: 1, right: 2 });

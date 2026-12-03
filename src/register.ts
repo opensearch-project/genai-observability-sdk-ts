@@ -481,6 +481,18 @@ function hasLogsDestination(options: RegisterOptions): boolean {
 }
 
 let warnedNoLogsDestination = false;
+let warnedSideLogsUnused = false;
+
+/** Logged once per process for a setGlobal: false register() given its own logs destination. */
+export const SIDE_LOGS_UNUSED_MESSAGE =
+  "register({ setGlobal: false }): logExporter / logsEndpoint are not used while another register() " +
+  "pipeline is set up: score() and evaluate() results go to that pipeline's logs.";
+
+function warnSideLogsUnusedOnce(): void {
+  if (warnedSideLogsUnused) return;
+  warnedSideLogsUnused = true;
+  console.warn(`[opensearch-genai-observability-sdk-ts] ${SIDE_LOGS_UNUSED_MESSAGE}`);
+}
 
 function warnNoLogsDestinationOnce(): void {
   if (warnedNoLogsDestination) return;
@@ -523,6 +535,7 @@ function activeFirstGlobal(): BasicTracerProvider | undefined {
 export function resetRegisterWarnings(): void {
   warnedNoLogsDestination = false;
   warnedSecondRegister = false;
+  warnedSideLogsUnused = false;
 }
 
 /**
@@ -681,9 +694,10 @@ async function setupLogs(
   if (!setGlobal && previous !== undefined) {
     // A side pipeline next to an existing one leaves the SDK's evaluation-result
     // LoggerProvider (and the global one) alone: score() and evaluate() keep emitting through
-    // it. Its own logs destination, when given, gets a provider chained to its shutdown.
-    if (!options.logExporter && !hasLogsDestination(options)) return null;
-    return newLoggerProvider(options, resourceAttrs);
+    // it, as in the Python SDK, where a set_global=False register() sets up no logs pipeline.
+    // A LoggerProvider of its own would receive nothing, so none is built.
+    if (options.logExporter || options.logsEndpoint) warnSideLogsUnusedOnce();
+    return null;
   }
   const globalIsOurs = previous !== undefined && logs.getLoggerProvider() === previous;
   if (setGlobal && hasGlobalLoggerProvider() && !globalIsOurs) {

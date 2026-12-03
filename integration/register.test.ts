@@ -260,6 +260,22 @@ describe('register() from code', () => {
 });
 
 describe('several register() calls', () => {
+  it('IT-CFG-016 a setGlobal: false pipeline next to the main one sends its results to the main logs pipeline, and warns that its own logExporter is not used', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mainService = unique('it-reg-main-logs');
+    const main = await start({ serviceName: mainService, endpoint: OTLP_HTTP_URL, batch: false });
+    const sideLogs = new InMemoryLogRecordExporter();
+    const side = await start({ serviceName: unique('it-reg-side-logs'), exporter: new InMemorySpanExporter(), logExporter: sideLogs, batch: false, setGlobal: false });
+    side.getTracer('side').startActiveSpan('side work', (span) => {
+      score({ name: 'side_result', value: 1 });
+      span.end();
+    });
+    await main.forceFlush();
+    await resultNamed(mainService, 'side_result');
+    expect(sideLogs.getFinishedLogRecords()).toEqual([]);
+    expect(warn.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringContaining('logExporter / logsEndpoint are not used'));
+  });
+
   it('IT-TRN-004 a setGlobal: false side pipeline exports its own spans and keeps the main logs pipeline', async () => {
     const mainService = unique('it-reg-main');
     const sideService = unique('it-reg-side');

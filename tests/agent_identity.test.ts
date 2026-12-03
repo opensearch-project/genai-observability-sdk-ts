@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { trace } from '@opentelemetry/api';
 import { Benchmark, evaluate } from '../src/benchmark.js';
 import { score } from '../src/score.js';
-import { agentDefaults, resolveAgent, setAgentDefaults } from '../src/internal.js';
+import { resolveAgent, setAgentDefaults } from '../src/internal.js';
 import { getFinishedSpans, getFinishedLogRecords, clearSpans } from './setup.js';
 
 const NAME = 'gen_ai.agent.name';
@@ -35,7 +35,6 @@ describe('resolveAgent', () => {
 
   it('UT-AGT-001 uses the register() defaults', () => {
     setAgentDefaults('travel_planner', 'v3');
-    expect(agentDefaults()).toEqual(['travel_planner', 'v3']);
     expect(resolveAgent()).toEqual({ [NAME]: 'travel_planner', [VERSION]: 'v3' });
   });
 

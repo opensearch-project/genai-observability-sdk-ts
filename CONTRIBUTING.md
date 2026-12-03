@@ -79,8 +79,8 @@ names an id that is not listed. Add a scenario to both SDKs, with the same id an
 src/
 ├── index.ts        # Barrel export
 ├── observe.ts      # observe() / withObserve() / Op
-├── enrich.ts       # enrich() — span attribute helpers
-├── register.ts     # register() — OTel pipeline setup
+├── enrich.ts       # enrich(): span attribute helpers
+├── register.ts     # register(): OTel pipeline setup
 ├── score.ts        # score(): gen_ai.evaluation.result log events
 ├── logs.ts         # LoggerProvider used by score()
 ├── version.ts      # SDK scope name and version

@@ -776,6 +776,22 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
+  it('UT-EVL-044 invalid options throw at the call, before any task runs, for a sync and an async task alike', () => {
+    const task = vi.fn((x: unknown) => x);
+    const asyncTask = vi.fn(async (x: unknown) => x);
+    for (const t of [task, asyncTask]) {
+      const base = { name: 'bad', task: t, data: [{ input: 'q' }], scores: [] };
+      // Thrown, not a rejected Promise: the call itself throws.
+      expect(() => evaluate({ ...base, runName: 1 as never })).toThrow('runName must be a string');
+      expect(() => evaluate({ ...base, runDescription: {} as never })).toThrow('runDescription must be a string');
+      expect(() => evaluate({ ...base, runId: '  ' })).toThrow('runId must be a non-empty string');
+      expect(() => evaluate({ ...base, data: 5 as never })).toThrow(TypeError);
+      expect(() => evaluate({ ...base, scores: 5 as never })).toThrow(TypeError);
+    }
+    expect(task).not.toHaveBeenCalled();
+    expect(asyncTask).not.toHaveBeenCalled();
+  });
+
   it('UT-BEN-023 rejects a run name or description that is not a string', () => {
     expect(() => new Benchmark('upload', { runDescription: 5 as unknown as string })).toThrow(
       'runDescription must be a string',

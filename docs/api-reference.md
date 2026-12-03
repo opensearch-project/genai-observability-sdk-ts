@@ -63,7 +63,7 @@ An unknown agent is left out, never invented. `evaluate()` also stamps the agent
 | `headers` | `Record<string, string>` | none | Headers for every export (traces and logs). Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys) |
 | `logs` | `boolean` | `true` | Set up a LoggerProvider for evaluation events |
 | `logExporter` | `LogRecordExporter` | none | Custom log exporter, used as given (logs only) |
-| `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. A second global call returns the first setup (see Calling it again above). With `false`, `score()` still emits through this `register()`'s LoggerProvider, and an earlier global `register()`'s LoggerProvider and agent defaults are left in place |
+| `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. A second global call returns the first setup (see Calling it again above). With `false` and no earlier `register()` logs pipeline, `score()` emits through this `register()`'s LoggerProvider. With `false` next to an earlier `register()`, its LoggerProvider and agent defaults are left in place, `score()` and `evaluate()` results go there, and this call builds no logs pipeline: a `logExporter` or `logsEndpoint` passed to it is not used (warned once). For results to a separate destination, export them from your own LoggerProvider |
 | `agentName` | `string` | none | Default `gen_ai.agent.name` of evaluation results (see [Agent identity](#agent-identity)) |
 | `agentVersion` | `string` | none | Default `gen_ai.agent.version` of evaluation results |
 | `baggageKeyPredicate` | `(key: string) => boolean` | none | More baggage keys to copy onto every span, besides `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the `metadata` keys `propagateAttributes()` set in this process (see [`propagateAttributes()`](#propagateattributes)). For example `(key) => key.startsWith("app.")` |
@@ -93,6 +93,8 @@ const agent = observe(
 const withTracing = observe({ op: Op.INVOKE_AGENT });
 const tracedAgent = withTracing(myAgentFunction);
 ```
+
+**Span name.** The entity name is `name`, else the function's name, else `"anonymous"` (an inline arrow function such as `observe(() => ...)` has an empty name). An empty `name` counts as unset. With `op`, the span is named `<op> <entity name>`.
 
 **Parameters:**
 
@@ -377,7 +379,7 @@ const result = await evaluate({
 });
 ```
 
-A task or judge that rejects is handled like one that throws (below). The return type follows the types of `task` and `scores`: `BenchmarkResult` when all are typed synchronous, else `BenchmarkResult | Promise<BenchmarkResult>` (also for an async task, since with no data or a task that throws before it awaits there is nothing to await); `await` it, or type synchronous scorers as `SyncScorerFn`. Invalid options (an empty `runId`) throw synchronously.
+A task or judge that rejects is handled like one that throws (below). The return type follows the types of `task` and `scores`: `BenchmarkResult` when all are typed synchronous, else `BenchmarkResult | Promise<BenchmarkResult>` (also for an async task, since with no data or a task that throws before it awaits there is nothing to await); `await` it, or type synchronous scorers as `SyncScorerFn`. Invalid options (an empty `runId`, a `runName` or `runDescription` that is not a string, `data` or `scores` that is not a list) throw at the call, before any task runs, also for an async task: the call throws, it does not return a rejected Promise. The Python SDK's `evaluate()` and `aevaluate()` raise at the call the same way.
 
 Produces:
 ```

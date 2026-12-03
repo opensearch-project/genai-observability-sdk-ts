@@ -12,7 +12,7 @@ import { context, ROOT_CONTEXT, trace, TraceFlags } from '@opentelemetry/api';
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Benchmark, enrich, evaluate, observe, Op, register, score } from '../src/index.js';
-import { agentDefaults, parseHex, resetWarnedKeys } from '../src/internal.js';
+import { normalizeSpanId, normalizeTraceId, resetWarnedKeys, resolveAgent } from '../src/internal.js';
 import { attrs, OTLP_HTTP_URL, resultsOf, unique, waitFor } from './helpers.js';
 
 const SERVICE = unique('it-inputs');
@@ -120,7 +120,7 @@ describe('recorded inputs in OpenSearch', () => {
   it('IT-EVL-022 an inline score in a span that names no agent carries the register() default agent', () => {
     const result = results.find((r) => attrs(r)['gen_ai.evaluation.name'] === 'plain_span_score')!;
     expect(attrs(result)).toMatchObject({ 'gen_ai.agent.name': 'default_agent', 'gen_ai.agent.version': '0.0.1' });
-    expect(agentDefaults()).toEqual(['default_agent', '0.0.1']);
+    expect(resolveAgent()).toEqual({ 'gen_ai.agent.name': 'default_agent', 'gen_ai.agent.version': '0.0.1' });
   });
 
   it('IT-EVL-018 after resetWarnedKeys(), a reserved key warns again', () => {
@@ -131,9 +131,22 @@ describe('recorded inputs in OpenSearch', () => {
     warn.mockRestore();
   });
 
-  it('IT-EDGE-006 parseHex() reads hex with or without 0x', () => {
-    // Not used by a flow: exported for callers.
-    expect([parseHex('ff'), parseHex('0x10'), parseHex(''), parseHex('zz')]).toEqual([255, 16, 0, null]);
+  it('IT-EDGE-006 a hex id is read with or without 0x', () => {
+    expect([normalizeTraceId('0xABC'), normalizeTraceId('abc')]).toEqual(['0'.repeat(29) + 'abc', '0'.repeat(29) + 'abc']);
+    expect([normalizeSpanId('0x10'), normalizeSpanId('zz'), normalizeTraceId('0x0')]).toEqual(['0'.repeat(14) + '10', null, null]);
+  });
+
+  it('IT-EVL-025 evaluate with invalid options throws at the call, before any task runs, also for an async task', () => {
+    let ran = false;
+    const asyncTask = async () => {
+      ran = true;
+      return 1;
+    };
+    expect(() => evaluate({ name: 'bad', runId: '', task: asyncTask, data: [{ input: 1 }], scores: [] })).toThrow(/runId must be a non-empty string/);
+    expect(() => evaluate({ name: 'bad', runDescription: 3 as never, task: asyncTask, data: [{ input: 1 }], scores: [] })).toThrow(
+      /runDescription must be a string/,
+    );
+    expect(ran).toBe(false);
   });
 
   it('IT-CFG-013 a run name that is not a string is rejected before the run starts', () => {

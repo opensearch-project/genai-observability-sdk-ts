@@ -24,13 +24,14 @@ import {
   grpcMetadata,
   resetRegisterWarnings,
   SECOND_REGISTER_MESSAGE,
+  SIDE_LOGS_UNUSED_MESSAGE,
   DEFAULT_BASE_ENDPOINT,
   DEFAULT_GRPC_ENDPOINT,
   DEFAULT_ENDPOINT,
   DEFAULT_LOGS_ENDPOINT,
 } from '../src/register.js';
 import { score } from '../src/score.js';
-import { agentDefaults, setAgentDefaults } from '../src/internal.js';
+import { resolveAgent, setAgentDefaults } from '../src/internal.js';
 import { getSdkLoggerProvider, setSdkLoggerProvider } from '../src/logs.js';
 import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter } from '../src/exporters.js';
 import { createRequire } from 'module';
@@ -772,7 +773,7 @@ describe('register - custom span exporter without a logs destination', () => {
     const side = await register({ exporter: new InMemorySpanExporter(), setGlobal: false, autoInstrument: false });
     warnSpy.mockRestore();
     expect(getSdkLoggerProvider()).toBe(mainLogs);
-    expect(agentDefaults()).toEqual(['travel_planner', undefined]);
+    expect(resolveAgent()).toEqual({ 'gen_ai.agent.name': 'travel_planner' });
     score({ name: 'x', value: 1 });
     expect(memory.getFinishedLogRecords()).toHaveLength(1);
     await side.shutdown();
@@ -780,26 +781,27 @@ describe('register - custom span exporter without a logs destination', () => {
     setAgentDefaults(undefined, undefined);
   });
 
-  it('UT-REG-032 a setGlobal: false side pipeline with its own logExporter chains it to its shutdown, and score() stays on the main one', async () => {
+  it('UT-REG-043 a setGlobal: false pipeline next to another builds no logs pipeline of its own, warns once that its logExporter / logsEndpoint are not used, and results stay on the main one', async () => {
     const memory = new InMemoryLogRecordExporter();
     const main = await register({ logExporter: memory, batch: false, autoInstrument: false });
     const mainLogs = getSdkLoggerProvider();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sideMemory = new InMemoryLogRecordExporter();
     const sideShutdown = vi.spyOn(sideMemory, 'shutdown');
-    const side = await register({
-      exporter: new InMemorySpanExporter(),
-      logExporter: sideMemory,
-      batch: false,
-      setGlobal: false,
-      autoInstrument: false,
-    });
+    const side = await register({ exporter: new InMemorySpanExporter(), logExporter: sideMemory, batch: false, setGlobal: false, autoInstrument: false });
+    const other = await register({ exporter: new InMemorySpanExporter(), logsEndpoint: 'http://c:4318/v1/logs', tracesEndpoint: 'http://c:4318/v1/traces', setGlobal: false, autoInstrument: false });
+    // A traces endpoint alone is no reason to warn.
+    const quiet = await register({ endpoint: 'http://c:4318', setGlobal: false, autoInstrument: false });
     expect(getSdkLoggerProvider()).toBe(mainLogs);
     score({ name: 'x', value: 1 });
     expect(memory.getFinishedLogRecords()).toHaveLength(1);
     expect(sideMemory.getFinishedLogRecords()).toHaveLength(0);
-    await side.shutdown();
-    expect(sideShutdown).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls).toEqual([[`[opensearch-genai-observability-sdk-ts] ${SIDE_LOGS_UNUSED_MESSAGE}`]]);
+    await Promise.all([side.shutdown(), other.shutdown(), quiet.shutdown()]);
+    // Not built, so not shut down either: the exporter is still the caller's.
+    expect(sideShutdown).not.toHaveBeenCalled();
     expect(getSdkLoggerProvider()).toBe(mainLogs);
+    warnSpy.mockRestore();
     await main.shutdown();
   });
 
@@ -851,7 +853,7 @@ describe('register - custom span exporter without a logs destination', () => {
     const third = await register({ endpoint: 'http://c:4318/v1/traces' });
     expect(second).toBe(first);
     expect(third).toBe(first);
-    expect(agentDefaults()).toEqual(['first_agent', undefined]);
+    expect(resolveAgent()).toEqual({ 'gen_ai.agent.name': 'first_agent' });
     trace.getTracer('t').startSpan('after').end();
     expect(firstSpans.getFinishedSpans().map((s) => s.name)).toEqual(['after']);
     expect(secondSpans.getFinishedSpans()).toEqual([]);

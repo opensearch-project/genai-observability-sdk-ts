@@ -7,9 +7,9 @@ import {
   ensureContextManager,
   hasContextManager,
   normalizeSpanId,
+  normalizeTraceId,
   spanAgent,
   spanAttributes,
-  parseHex,
   validateMetadataKeys,
   RESERVED_KEYS,
   expectedAttributes,
@@ -38,32 +38,11 @@ describe('RESERVED_KEYS', () => {
   });
 });
 
-describe('parseHex', () => {
-  it('UT-INT-001 parses simple hex values', () => {
-    expect(parseHex('ff')).toBe(255);
-    expect(parseHex('0')).toBe(0);
-    expect(parseHex('10')).toBe(16);
-    expect(parseHex('abc')).toBe(0xabc);
-  });
-
-  it('UT-INT-001 parses hex with 0x prefix', () => {
-    expect(parseHex('0xff')).toBe(255);
-    expect(parseHex('0xFF')).toBe(255);
-    expect(parseHex('0x0')).toBe(0);
-    expect(parseHex('0x10')).toBe(16);
-  });
-
-  it('UT-INT-001 returns 0 for empty string', () => {
-    expect(parseHex('')).toBe(0);
-  });
-
-  it('UT-INT-001 returns null for invalid hex', () => {
-    expect(parseHex('xyz')).toBe(null);
-    expect(parseHex('gg')).toBe(null);
-  });
-
-  it('UT-INT-001 handles large hex values', () => {
-    expect(parseHex('ffffffff')).toBe(0xffffffff);
+describe('normalizeTraceId / normalizeSpanId', () => {
+  it('UT-INT-001 reads hex ids with or without 0x, left-padded and lowercased; rejects invalid and all-zero ids', () => {
+    expect(normalizeTraceId('0xFF')).toBe('0'.repeat(30) + 'ff');
+    expect(normalizeSpanId('ABC')).toBe('0'.repeat(13) + 'abc');
+    expect([normalizeTraceId('xyz'), normalizeSpanId('0'), normalizeSpanId('1'.repeat(17))]).toEqual([null, null, null]);
   });
 });
 

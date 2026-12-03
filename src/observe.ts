@@ -341,7 +341,8 @@ function wrapFunction<F extends AnyFunction>(
   fn: F,
   options: ObserveOptions,
 ): F {
-  const baseName = options.name ?? fn.name ?? "anonymous";
+  // An empty name (an inline arrow function, `name: ""`) falls back too, as in the Python SDK.
+  const baseName = options.name || fn.name || "anonymous";
   const op = options.op;
   const kind = options.kind ?? SpanKind.INTERNAL;
   const nameFrom = options.nameFrom;
@@ -510,7 +511,7 @@ function wrapFunction<F extends AnyFunction>(
   return wrapped as unknown as F;
 }
 
-// Overload signatures — `any` required here for TypeScript generic variance:
+// Overload signatures: `any` required here for TypeScript generic variance:
 // users pass functions with arbitrary signatures, and `unknown` would break callability.
 export function observe<F extends AnyFunction>(fn: F): F;
 export function observe<F extends AnyFunction>(
