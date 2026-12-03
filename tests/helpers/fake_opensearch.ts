@@ -144,10 +144,23 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
               const v = valueOf(d, field);
               if (v !== undefined) counts.set(String(v), (counts.get(String(v)) ?? 0) + 1);
             }
-            const size = (spec[fn] as unknown as { size?: number }).size ?? 10;
-            const keys = [...counts].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).slice(0, size);
+            const terms = spec[fn] as unknown as { size?: number; order?: Array<Record<string, string>> };
+            const size = terms.size ?? 10;
             // Nested min / max sub-aggregations over the documents with that value.
             const nested = (spec as unknown as { aggs?: Record<string, Record<string, { field: string }>> }).aggs ?? {};
+            const minOf = (key: string, n: string) => {
+              const [[, { field: f }]] = Object.entries(nested[n]);
+              const times = group.filter((d) => String(valueOf(d, field)) === key).map((d) => valueOf(d, f)).filter((v) => v !== undefined).map(millis);
+              return times.length > 0 ? Math.min(...times) : Infinity;
+            };
+            const byOrder = terms.order?.[0] ? Object.keys(terms.order[0])[0] : undefined;
+            const keys = [...counts]
+              .sort((x, y) =>
+                byOrder && byOrder !== '_key'
+                  ? minOf(x[0], byOrder) - minOf(y[0], byOrder) || (x[0] < y[0] ? -1 : 1)
+                  : y[1] - x[1] || (x[0] < y[0] ? -1 : 1),
+              )
+              .slice(0, size);
             bucket[name] = {
               buckets: keys.map(([key, doc_count]) => {
                 const inner: Doc = { key, doc_count };
@@ -155,7 +168,8 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
                 for (const [n, sub] of Object.entries(nested)) {
                   const [[f2, { field: f }]] = Object.entries(sub);
                   const times = members.map((d) => valueOf(d, f)).filter((v) => v !== undefined).map(millis);
-                  inner[n] = { value: f2 === 'min' ? Math.min(...times) : Math.max(...times) };
+                  // OpenSearch gives null for a min / max over no values.
+                  inner[n] = { value: times.length === 0 ? null : f2 === 'min' ? Math.min(...times) : Math.max(...times) };
                 }
                 return inner;
               }),

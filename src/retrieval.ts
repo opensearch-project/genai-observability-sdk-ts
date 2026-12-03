@@ -763,7 +763,7 @@ export function pplRowToDoc(
 const PPL_KEY = 'sdk_page_key';
 /** The session value column of a PPL session aggregation. */
 const PPL_SESSION = 'sdk_session';
-/** The most session values read per trace (one is the rule; more only for a trace with several). */
+/** The most session values a PPL session read takes per trace (DSL takes the first one only). */
 const MAX_SESSIONS_PER_TRACE = 100;
 
 /**
@@ -794,6 +794,22 @@ export function sortValueTime(value: unknown): string {
   const n = Number(value);
   // Nanoseconds since the epoch are above 1e15; milliseconds stay below it until the year 33658.
   return new Date(Math.abs(n) >= 1e15 ? Math.floor(n / 1e6) : n).toISOString();
+}
+
+/** What a list read's walk found: the traces, in order, and whether it stopped at its cap. */
+interface WalkResult {
+  ids: string[];
+  capped: boolean;
+  walked: number;
+  traces: number;
+}
+
+/** Logged (on every such call) when a list read's walk stops at its cap with nothing to return. */
+function warnCapped(read: string, walk: WalkResult): void {
+  console.warn(
+    `[opensearch-genai-observability-sdk-ts] ${read}(): stopped after ${walk.walked} spans / ${walk.traces} traces ` +
+      'without finishing; narrow the time range or add filters.',
+  );
 }
 
 function compareDesc(a: string, b: string): number {
@@ -1657,9 +1673,9 @@ export class OpenSearchTraceRetriever {
    * stops once `limit` traces qualify and the cursor is past the last of them, at the
    * millisecond the aggregations give bounds to.
    */
-  private async _listTraceIds(q: SpanQuery, limit: number, sort: ListSort): Promise<{ ids: string[]; capped: boolean }> {
-    const { ids, capped } = await this._orderedTraceIds(q, sort, async (settled) => settled.length >= limit);
-    return { ids: ids.slice(0, limit), capped };
+  private async _listTraceIds(q: SpanQuery, limit: number, sort: ListSort): Promise<WalkResult> {
+    const result = await this._orderedTraceIds(q, sort, async (settled) => settled.length >= limit);
+    return { ...result, ids: result.ids.slice(0, limit) };
   }
 
   /**
@@ -1673,7 +1689,7 @@ export class OpenSearchTraceRetriever {
     q: SpanQuery,
     sort: ListSort,
     enough: (settled: string[]) => Promise<boolean>,
-  ): Promise<{ ids: string[]; capped: boolean }> {
+  ): Promise<WalkResult> {
     const filters: SpanQuery = { ...q, range: NO_RANGE, excludeTestRuns: false };
     const range = q.range;
     // Spans every span of a trace in range keeps: start at or after fromTime (a start range), or
@@ -1689,9 +1705,11 @@ export class OpenSearchTraceRetriever {
     // the range every span keeps). In the other two orders a trace's bound can lie before its
     // first matching span, so the walk reads every span in the range (the bounding span is in it
     // when the range is on the walk's own field) and the filters are checked per trace.
+    // With a start range the pushed-down walk is bounded on both sides (a matching span starts in
+    // the range), so a window in the past is not reached by paging every newer matching span.
     const pushFilters = (sort.field === 'startTime') === (sort.order === 'desc');
     const walkQuery: SpanQuery = pushFilters
-      ? { ...filters, range: everySpan }
+      ? { ...filters, range: bounded(range) && range.field === 'startTime' ? range : everySpan }
       : { traceIds: q.traceIds, range: !bounded(range) || range.field === sort.field ? range : everySpan };
     const desc = sort.order === 'desc';
     const seen = new Set<string>();
@@ -1701,8 +1719,14 @@ export class OpenSearchTraceRetriever {
     const order = (x: string, y: string) =>
       (desc ? 1 : -1) * (compareDesc(bounds.get(x)!, bounds.get(y)!) || compareDesc(x, y));
     let walked = 0;
+    let atCap = false;
     let capped = false;
     await this._walkSpans(walkQuery, sort, async (docs, cursor) => {
+      // The cap was reached on the last page: there is another page, so the walk did not finish.
+      if (atCap) {
+        capped = true;
+        return false;
+      }
       walked += docs.length;
       const fresh: string[] = [];
       for (const doc of docs) {
@@ -1731,13 +1755,11 @@ export class OpenSearchTraceRetriever {
       const settledCount = picked.findIndex((id) => (desc ? ms(bounds.get(id)!) <= at : ms(bounds.get(id)!) >= at));
       const settled = settledCount === -1 ? picked : picked.slice(0, settledCount);
       if (await enough(settled)) return false;
-      if (walked >= WALK_LIMITS.maxSpans || seen.size >= WALK_LIMITS.maxTraces) {
-        capped = true;
-        return false;
-      }
+      // At the cap, one more page is asked for only to know whether there is one.
+      if (walked >= WALK_LIMITS.maxSpans || seen.size >= WALK_LIMITS.maxTraces) atCap = true;
       return true;
     });
-    return { ids: picked, capped };
+    return { ids: picked, capped, walked, traces: seen.size };
   }
 
   /**
@@ -1817,14 +1839,17 @@ export class OpenSearchTraceRetriever {
   async listTraces(options: ListTracesOptions = {}): Promise<TraceRecord[]> {
     const maxTraces = limitOf('maxTraces', options.maxTraces, 50);
     const maxSpans = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
-    const { ids, capped } = await this._listTraceIds(
+    const walk = await this._listTraceIds(
       queryOf(options, rangeOf(options, true), true, this._queryLanguage),
       maxTraces,
       sortOf(options.sort, 'desc'),
     );
-    const traces = await this._wholeTraces(ids, maxSpans);
-    // The walk stopped at its cap: newer traces may exist that it did not reach.
-    if (capped && traces.length > 0) traces[traces.length - 1].truncated = true;
+    const traces = await this._wholeTraces(walk.ids, maxSpans);
+    // The walk stopped at its cap: matching traces may exist that it did not reach.
+    if (walk.capped) {
+      if (traces.length > 0) traces[traces.length - 1].truncated = true;
+      else warnCapped('listTraces', walk);
+    }
     return traces;
   }
 
@@ -1855,12 +1880,26 @@ export class OpenSearchTraceRetriever {
         used += n;
       }
       if (fit.length > 0) {
-        const byTrace = new Map(groupByTrace(await this._spanDocs({ traceIds: fit, range: NO_RANGE }, used)).map((t) => [t.traceId, t]));
+        // One span more than counted: more means spans were added since the count, so the read
+        // may have cut a trace; the first trace whose spans differ from its count is marked
+        // truncated and the read stops there.
+        const docs = await this._spanDocs({ traceIds: fit, range: NO_RANGE }, used + 1);
+        const overflow = docs.length > used;
+        const byTrace = new Map(groupByTrace(docs.slice(0, used)).map((t) => [t.traceId, t]));
         for (const id of fit) {
           const trace = byTrace.get(id);
           if (!trace) continue;
           traces.push(trace);
           budget -= trace.spans.length;
+          if (overflow && trace.spans.length !== counts.get(id)) {
+            trace.truncated = true;
+            return traces;
+          }
+        }
+        if (overflow && traces.length > 0) {
+          // The span over the count belongs to a trace read whole otherwise: the last one is cut.
+          traces[traces.length - 1].truncated = true;
+          return traces;
         }
       }
       if (cut !== undefined) {
@@ -1911,7 +1950,9 @@ export class OpenSearchTraceRetriever {
         const todo = chunk.filter((id) => !found.has(id));
         if (todo.length === 0) break;
         // Per trace, each session value with its earliest span start.
+        // A missing first start (no time on the spans) sorts last.
         const firsts: Array<{ traceId: string; session: string; first: string }> = [];
+        const LAST = '~';
         if (this._queryLanguage === 'dsl') {
           const { client, search } = await this._search();
           const filter: Record<string, unknown>[] = [{ terms: { [TRACE_ID_FIELD]: todo } }, { exists: { field } }];
@@ -1924,7 +1965,13 @@ export class OpenSearchTraceRetriever {
               aggs: {
                 by_trace: {
                   terms: { field: TRACE_ID_FIELD, size: todo.length },
-                  aggs: { session: { terms: { field, size: MAX_SESSIONS_PER_TRACE }, aggs: { first: { min: { field: 'startTime' } } } } },
+                  // The session with the earliest span first (ties by value): one bucket is enough.
+                  aggs: {
+                    session: {
+                      terms: { field, size: 1, order: [{ first: 'asc' }, { _key: 'asc' }] },
+                      aggs: { first: { min: { field: 'startTime' } } },
+                    },
+                  },
                 },
               },
             },
@@ -1932,8 +1979,9 @@ export class OpenSearchTraceRetriever {
           const aggs = responseBody(response)['aggregations'] as Record<string, unknown>;
           for (const b of (aggs['by_trace'] as Record<string, unknown>)['buckets'] as Record<string, unknown>[]) {
             for (const v of (b['session'] as Record<string, unknown>)['buckets'] as Record<string, unknown>[]) {
-              const first = new Date(Number((v['first'] as { value?: number }).value)).toISOString();
-              firsts.push({ traceId: String(b['key']), session: String(v['key']), first: timeKey(first) });
+              const value = (v['first'] as { value: number | null }).value;
+              const first = typeof value === 'number' ? timeKey(new Date(value).toISOString()) : LAST;
+              firsts.push({ traceId: String(b['key']), session: String(v['key']), first });
             }
           }
         } else {
@@ -1943,10 +1991,12 @@ export class OpenSearchTraceRetriever {
             `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, todo)} and ${match}` +
               ` | stats min(startTime) as first by traceId, ${fld(field)} | eval ${PPL_SESSION} = ${fld(field)}`,
             [{ field: TRACE_ID_FIELD }, { field: PPL_SESSION }],
-            MAX_ROWS_PER_CALL,
+            // Every (trace, session) pair of the chunk.
+            todo.length * MAX_SESSIONS_PER_TRACE,
           );
           for (const row of rows) {
-            firsts.push({ traceId: String(row[TRACE_ID_FIELD]), session: String(row[PPL_SESSION]), first: timeKey(pplTimeToIso(row['first'])) });
+            const first = row['first'] === null || row['first'] === undefined ? LAST : timeKey(pplTimeToIso(row['first']));
+            firsts.push({ traceId: String(row[TRACE_ID_FIELD]), session: String(row[PPL_SESSION]), first });
           }
         }
         const best = new Map<string, { session: string; first: string }>();
@@ -1993,7 +2043,8 @@ export class OpenSearchTraceRetriever {
       }
       return ids;
     };
-    const { ids: traceIds, capped } = await this._orderedTraceIds(q, sortOf(options.sort, 'desc'), async (settled) => (await sessionsIn(settled)).length >= maxSessions);
+    const walk = await this._orderedTraceIds(q, sortOf(options.sort, 'desc'), async (settled) => (await sessionsIn(settled)).length >= maxSessions);
+    const traceIds = walk.ids;
     const sessionIds = await sessionsIn(traceIds);
     const sessions: SessionRecord[] = [];
     for (const sessionId of sessionIds.slice(0, maxSessions)) {
@@ -2005,8 +2056,11 @@ export class OpenSearchTraceRetriever {
       budget -= session.traces.reduce((n, t) => n + t.spans.length, 0);
       sessions.push(session);
     }
-    // The walk stopped at its cap: newer sessions may exist that it did not reach.
-    if (capped && sessions.length > 0) sessions[sessions.length - 1].truncated = true;
+    // The walk stopped at its cap: matching sessions may exist that it did not reach.
+    if (walk.capped) {
+      if (sessions.length > 0) sessions[sessions.length - 1].truncated = true;
+      else warnCapped('listSessions', walk);
+    }
     return sessions;
   }
 
@@ -2096,7 +2150,9 @@ export class OpenSearchTraceRetriever {
       [{ field: PPL_KEY }, { field: TRACE_ID_FIELD }],
       maxTraces + 1,
     );
-    const traceIds = rows.map((row) => String(row[TRACE_ID_FIELD] ?? '')).filter(Boolean);
+    // Each trace once: a trace whose first start moved between two pages (a span added) can come
+    // back on the next page under its new key.
+    const traceIds = [...new Set(rows.map((row) => String(row[TRACE_ID_FIELD] ?? '')).filter(Boolean))];
     return { traceIds: traceIds.slice(0, maxTraces), more: traceIds.length > maxTraces };
   }
 

@@ -4,7 +4,7 @@
 // listTraces() and listSessions() pick the head of their order whatever the size of the window,
 // and a span budget never drops a trace silently (DSL, against the in-memory _search).
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { OpenSearchTraceRetriever, sortValueTime, WALK_LIMITS } from '../src/retrieval.js';
 import { fakeSearch } from './helpers/fake_opensearch.js';
 
@@ -112,8 +112,28 @@ describe('listTraces() whole-trace reads', () => {
     );
     expect(traces.map((t) => t.spans.length)).toEqual([...Array(22).fill(2), 1]);
     expect(traces[0].traceId).toBe('t29');
-    // One count, one read of the 22 traces that fit, one read of the cut one.
-    expect(search.calls.length - before).toBe(3);
+    // One count, one read of the 22 traces that fit (one span more than counted, so a last page
+    // confirms there is none), one read of the cut one.
+    expect(search.calls.length - before).toBe(4);
+  });
+});
+
+describe('listSessions() session of a trace (the aggregation)', () => {
+  it('UT-RET-107 DSL reads one session bucket per trace, ordered by the earliest span (ties by value); a session with no span time sorts last', async () => {
+    const { startTime: _drop, ...noTime } = span('t', 't-0', 0, { 'gen_ai.conversation.id': 'a-no-time' });
+    const docs = [noTime, span('t', 't-1', 10, { 'gen_ai.conversation.id': 'z-timed' })];
+    const search = fakeSearch(docs);
+    const sessions = await new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' }).listSessions({ ...ALL });
+    expect(sessions.map((x) => x.sessionId)).toEqual(['z-timed']);
+    const sessionAgg = search.calls
+      .map((c) => ((c['body'] as Doc)['aggs'] as { by_trace?: { aggs?: { session?: { terms: Doc } } } } | undefined)?.by_trace?.aggs?.session)
+      .find((x) => x !== undefined)!;
+    expect(sessionAgg.terms).toMatchObject({ size: 1, order: [{ first: 'asc' }, { _key: 'asc' }] });
+    // A trace whose only session has no span time still has that session.
+    const { startTime: _none, ...only } = span('u', 'u-0', 0, { 'gen_ai.conversation.id': 'only-untimed' });
+    const r = new OpenSearchTraceRetriever({ client: { search: fakeSearch([only]) }, queryLanguage: 'dsl' });
+    const found = await (r as unknown as { _sessionIdsOf: (ids: string[]) => Promise<Map<string, string>> })._sessionIdsOf.call(r, ['u']);
+    expect([...found]).toEqual([['u', 'only-untimed']]);
   });
 });
 
@@ -149,14 +169,18 @@ describe('the list read walk', () => {
   });
 
   it('UT-RET-102 the walk stops at its cap and marks the last result truncated (traces and sessions)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const saved = { ...WALK_LIMITS };
     WALK_LIMITS.maxSpans = 300;
     try {
       // Oldest first is an order the filters cannot be pushed into: the walk reads every span.
       const r = new OpenSearchTraceRetriever({ client: { search: fakeSearch([...noise, ...wanted]) }, queryLanguage: 'dsl', pageSize: 100 });
       const traces = await r.listTraces({ ...ALL, agentName: 'wanted', sort: { field: 'startTime', order: 'asc' } });
-      // The cap is reached before w1 and w2 (at 500 and 900): nothing found, nothing to mark.
+      // The cap is reached before w1 and w2 (at 500 and 900): nothing found, so a warning instead.
       expect(traces).toEqual([]);
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
+        '[opensearch-genai-observability-sdk-ts] listTraces(): stopped after 300 spans / 300 traces without finishing; narrow the time range or add filters.',
+      ]);
       WALK_LIMITS.maxSpans = 600;
       const found = await r.listTraces({ ...ALL, agentName: 'wanted', sort: { field: 'startTime', order: 'asc' } });
       expect(found.map((t) => [t.traceId, t.truncated])).toEqual([['w1', true]]);
@@ -164,6 +188,29 @@ describe('the list read walk', () => {
       WALK_LIMITS.maxTraces = 1;
       const sessions = await new OpenSearchTraceRetriever({ client: { search: fakeSearch(wanted) }, queryLanguage: 'dsl', pageSize: 1 }).listSessions({ ...ALL });
       expect(sessions.map((s) => [s.sessionId, s.truncated])).toEqual([['s-w', true]]);
+      // Nothing found at the cap: listSessions() warns too.
+      warn.mockClear();
+      WALK_LIMITS.maxSpans = 10;
+      WALK_LIMITS.maxTraces = 10_000;
+      const none = new OpenSearchTraceRetriever({ client: { search: fakeSearch(noise) }, queryLanguage: 'dsl', pageSize: 10 });
+      expect(await none.listSessions({ ...ALL, sort: { field: 'startTime', order: 'asc' } })).toEqual([]);
+      expect(String(warn.mock.calls[0][0])).toContain('listSessions(): stopped after 10 spans / 10 traces without finishing');
+    } finally {
+      Object.assign(WALK_LIMITS, saved);
+      warn.mockRestore();
+    }
+  });
+
+  it('UT-RET-105 reaching the cap on the last page is no cap: the walk finished, nothing is marked', async () => {
+    const saved = { ...WALK_LIMITS };
+    WALK_LIMITS.maxSpans = 2;
+    try {
+      const r = new OpenSearchTraceRetriever({ client: { search: fakeSearch(wanted) }, queryLanguage: 'dsl', pageSize: 1 });
+      const traces = await r.listTraces({ ...ALL, sort: { field: 'startTime', order: 'asc' } });
+      expect(traces.map((t) => [t.traceId, t.truncated])).toEqual([
+        ['w1', undefined],
+        ['w2', undefined],
+      ]);
     } finally {
       Object.assign(WALK_LIMITS, saved);
     }
@@ -192,5 +239,48 @@ describe('edge cases of the walk and the batched reads', () => {
     const traces = await (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<Array<{ traceId: string }>> })._wholeTraces.call(r, ['ghost', 'a'], 10);
     expect(traces.map((t) => t.traceId)).toEqual(['a']);
     expect((await new OpenSearchTraceRetriever({ client: { search: fakeSearch(docs) }, queryLanguage: 'dsl' }).listSessions({ ...ALL })).map((s) => s.sessionId)).toEqual(['s-b']);
+  });
+});
+
+describe('whole-trace reads and spans added since the count', () => {
+  const docs = [0, 1, 2].map((n) => span('a', `a-${n}`, n)).concat([0, 1, 2].map((n) => span('b', `b-${n}`, 10 + n)));
+  /** A search whose span counts are short for `stale` traces (spans added after counting). */
+  const counting = (stale: Record<string, number>) => {
+    const inner = fakeSearch(docs);
+    return async (params: Doc) => {
+      const response = (await inner(params)) as { body: Doc };
+      const aggs = response.body['aggregations'] as { by_trace: { buckets: Doc[] } } | undefined;
+      const body = params['body'] as Doc;
+      if (aggs && !(body['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs) {
+        for (const b of aggs.by_trace.buckets) if (stale[String(b['key'])] !== undefined) b['doc_count'] = stale[String(b['key'])];
+      }
+      return response;
+    };
+  };
+  const whole = (r: OpenSearchTraceRetriever, ids: string[]) =>
+    (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<Array<{ traceId: string; spans: unknown[]; truncated?: true }>> })._wholeTraces.call(r, ids, 100);
+
+  it('UT-RET-103 a trace that gained spans since the count is marked truncated and the read stops there', async () => {
+    const r = new OpenSearchTraceRetriever({ client: { search: counting({ a: 2 }) }, queryLanguage: 'dsl' });
+    expect((await whole(r, ['a', 'b'])).map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['a', 3, true]]);
+    const late = new OpenSearchTraceRetriever({ client: { search: counting({ b: 2 }) }, queryLanguage: 'dsl' });
+    expect((await whole(late, ['a', 'b'])).map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
+      ['a', 3, undefined],
+      ['b', 2, true],
+    ]);
+  });
+});
+
+describe('a window in the past on a busy index', () => {
+  it('UT-RET-104 the pushed-down walk is bounded on both sides of a start range: newer matching spans are not paged', async () => {
+    // 3000 newer traces of the agent after the window, and two in it.
+    const newer = Array.from({ length: 3000 }, (_, i) => span(`z${String(i).padStart(4, '0')}`, `z${i}-0`, 100_000 + i, { 'gen_ai.agent.name': 'wanted' }));
+    const inWindow = [span('w1', 'w1-0', 100, { 'gen_ai.agent.name': 'wanted' }), span('w2', 'w2-0', 200, { 'gen_ai.agent.name': 'wanted' })];
+    const search = fakeSearch([...newer, ...inWindow]);
+    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl', pageSize: 100 });
+    const traces = await r.listTraces({ fromTime: new Date(BASE), toTime: new Date(BASE + 1000), agentName: 'wanted' });
+    expect(traces.map((t) => t.traceId)).toEqual(['w2', 'w1']);
+    const walks = search.calls.filter((c) => Array.isArray((c['body'] as Doc)['sort']) && !JSON.stringify(c).includes('"terms":{"traceId"'));
+    expect(walks.length).toBeLessThanOrEqual(2);
   });
 });
