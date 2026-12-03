@@ -47,10 +47,17 @@ function matches(doc: Doc, query: Doc | undefined): boolean {
       return (values as unknown[]).includes(valueOf(doc, field));
     }
     case 'range': {
-      const [[field, bounds]] = Object.entries(spec) as [[string, { gte?: string; lt?: string }]];
-      const value = nanos(valueOf(doc, field));
-      if (value === '') return false;
-      return (bounds.gte === undefined || value >= nanos(bounds.gte)) && (bounds.lt === undefined || value < nanos(bounds.lt));
+      const [[field, bounds]] = Object.entries(spec) as [[string, { gte?: unknown; lt?: unknown; lte?: unknown }]];
+      const raw = valueOf(doc, field);
+      if (raw === undefined) return false;
+      // Numbers compare as numbers, times to the nanosecond.
+      const key = (v: unknown) => (typeof v === 'number' ? v : nanos(v));
+      const value = key(raw);
+      return (
+        (bounds.gte === undefined || value >= key(bounds.gte)) &&
+        (bounds.lt === undefined || value < key(bounds.lt)) &&
+        (bounds.lte === undefined || value <= key(bounds.lte))
+      );
     }
     case 'exists':
       return valueOf(doc, String(spec['field'])) !== undefined;
@@ -92,28 +99,36 @@ export interface FakeSearch {
 /** A `search` function over `docs` (span documents, or evaluation events). */
 export function fakeSearch(docs: Doc[]): FakeSearch {
   const calls: Doc[] = [];
-  const search = (async (params: Doc) => {
+  const search = (async (params: Doc): Promise<Doc> => {
     calls.push(params);
     const body = params['body'] as Doc;
     const matching = docs.filter((d) => matches(d, body['query'] as Doc));
     const aggs = body['aggs'] as Doc | undefined;
     if (aggs) {
-      const terms = (aggs['by_trace'] as Doc)['terms'] as { field: string; size: number };
+      const byTrace = aggs['by_trace'] as Doc;
+      const terms = byTrace['terms'] as { field: string; size: number };
+      const sub = byTrace['aggs'] as Record<string, Record<string, { field: string }>> | undefined;
       const groups = new Map<string, Doc[]>();
       for (const d of matching) {
         const key = String(valueOf(d, terms.field));
         groups.set(key, [...(groups.get(key) ?? []), d]);
       }
-      const buckets = [...groups].map(([key, group]) => ({
-        key,
-        first: group.map((d) => nanos(d['startTime'])).sort()[0],
-      }));
+      const buckets = [...groups].map(([key, group]) => {
+        const bucket: Doc & { key: string; first: string } = { key, first: group.map((d) => nanos(d["startTime"])).sort()[0] };
+        for (const [name, spec] of Object.entries(sub ?? {})) {
+          const [[fn, { field }]] = Object.entries(spec);
+          if (name === 'first_start') continue;
+          const times = group.map((d) => valueOf(d, field)).filter((v) => v !== undefined).map((v) => Date.parse(String(v)));
+          bucket[name] = { value: fn === 'min' ? Math.min(...times) : Math.max(...times) };
+        }
+        return bucket;
+      });
       buckets.sort((x, y) => (x.first < y.first ? -1 : x.first > y.first ? 1 : x.key < y.key ? -1 : 1));
       const kept = buckets.slice(0, terms.size);
       return {
         body: {
           aggregations: {
-            by_trace: { buckets: kept.map((b) => ({ key: b.key })), sum_other_doc_count: buckets.length - kept.length },
+            by_trace: { buckets: kept.map(({ first: _first, ...b }) => b), sum_other_doc_count: buckets.length - kept.length },
           },
         },
       };

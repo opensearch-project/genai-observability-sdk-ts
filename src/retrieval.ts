@@ -33,8 +33,7 @@ const SERVICE_FIELD = 'serviceName';
  * One name or a list of names, without duplicates or blank ones, in order: a list that is
  * empty then is no filter (the rule of the Python SDK).
  */
-function namesOf(value: string | string[] | undefined): string[] {
-  if (value === undefined) return [];
+function namesOf(value: string | string[]): string[] {
   const items = (Array.isArray(value) ? value : [value]).map(String);
   return [...new Set(items)].filter((n) => n.trim() !== '');
 }
@@ -614,11 +613,7 @@ const MAX_CANDIDATES = 100_000;
 /** Default rows per request (`pageSize`). */
 const DEFAULT_PAGE_SIZE = 1000;
 /** DSL span order: earliest first, ties by trace and span id (the PPL key order). */
-const SPAN_ORDER = [
-  { startTime: { order: 'asc', unmapped_type: 'date' } },
-  { traceId: { order: 'asc' } },
-  { spanId: { order: 'asc' } },
-];
+const DEFAULT_SORT: ListSort = { field: 'startTime', order: 'asc' };
 /** DSL order of listRootSpans(): newest first, ties by trace and span id. */
 const NEWEST_FIRST = [
   { startTime: { order: 'desc', unmapped_type: 'date' } },
@@ -806,59 +801,157 @@ const UNMAPPED_RECHECK_MS = 60_000;
 // ---------------------------------------------------------------------------
 
 /**
- * A time range on span start (or, for findEvaluatedTraceIds(), result) times: `startTime`
- * inclusive, `endTime` exclusive. Either may be left out; `startTime` must be before `endTime`.
+ * A time range: `fromTime` inclusive, `toTime` exclusive. Either may be left out; `fromTime`
+ * must be before `toTime`. `timeField` is the span field the bounds apply to, `startTime`
+ * (default) or `endTime` (the span document's field names, as OpenSearch Dashboards index
+ * patterns name a time field). Span reads bound each span's own field; trace and session reads
+ * bound the whole trace: its start (earliest span start) or its end (latest span end).
  */
 export interface TimeRange {
-  startTime?: Date;
-  endTime?: Date;
+  fromTime?: Date;
+  toTime?: Date;
+  timeField?: TimeField;
 }
 
+/** The span field a time range applies to. */
+export type TimeField = 'startTime' | 'endTime';
+const TIME_FIELDS: readonly TimeField[] = ['startTime', 'endTime'];
+
+/** A checked time range, with the field it applies to. */
+interface Range {
+  fromTime?: Date;
+  toTime?: Date;
+  field: string;
+}
+const NO_RANGE: Range = { field: 'startTime' };
+
 /**
- * The time window listRootSpans() and getSpans() use when neither `startTime` nor `endTime` is
+ * The time window listRootSpans() and getSpans() use when neither `fromTime` nor `toTime` is
  * given: the last 15 minutes, in milliseconds back from now (undefined would be all time). Reads
  * by id (getTrace, getSession, findEvaluatedTraceIds) have no default window.
  */
 export const DEFAULT_TIME_WINDOW_MS: number | undefined = 15 * 60 * 1000;
 
-export type ListRootSpansOptions = TimeRange & {
-  /** Only spans of these services (the span index's `serviceName`). */
-  services?: string[];
+/**
+ * Options of listRootSpans(): the shared filters (applied to the root spans), the time range on
+ * each root's own time field, and `maxResults`.
+ */
+export type ListRootSpansOptions = TimeRange &
+  SpanOnlyFilters & {
+    /**
+     * @deprecated Use `fromTime`. Only traces with an agent root started at or after this time.
+     * Cannot be combined with `fromTime`.
+     */
+    since?: Date;
+    /** Maximum number of traces (root spans) to return. Default 50. */
+    maxResults?: number;
+  };
+
+/** A string filter: one value or a list (duplicates and blank values are dropped). */
+export type OneOrMany = string | string[];
+
+/**
+ * Filters shared by the list reads (listSpans, listTraces, listSessions, listRootSpans), named
+ * in one place. Each is a plain match on a span field, and all of them must match the same
+ * span (no joins): span reads return the matching spans; trace and session reads return, whole,
+ * the traces with at least one span that matches them all. A filter on a field the index does
+ * not map matches nothing.
+ */
+export interface SpanFilters {
+  /** Trace ids. */
+  traceIds?: OneOrMany;
+  /** Span ids. */
+  spanIds?: OneOrMany;
   /**
-   * @deprecated Use `startTime`. Only traces with an agent root started at or after this time.
-   * Cannot be combined with `startTime`.
+   * Session ids (`gen_ai.conversation.id`, or the attribute older SDKs wrote). Trace and
+   * session reads only: the traces with a span that carries one of them.
    */
-  since?: Date;
-  /** Maximum number of traces (root spans) to return. Default 50. */
-  maxResults?: number;
-  /** Only roots of this agent, or of these agents (`gen_ai.agent.name` of the root span). */
-  agentName?: string | string[];
+  sessionId?: OneOrMany;
+  /** Parent span ids. */
+  parentSpanId?: OneOrMany;
+  /** true: only spans without a parent; false: only spans with one. */
+  isRoot?: boolean;
+  /** Span names. */
+  name?: OneOrMany;
+  /** `gen_ai.operation.name`. */
+  operationName?: OneOrMany;
+  /** true: only spans with an error status (`status.code` 2); false: only spans without. */
+  hasError?: boolean;
+  /** Only spans that took at least this long, in milliseconds (`durationInNanos`). */
+  minDurationMs?: number;
+  /** Only spans that took at most this long, in milliseconds. */
+  maxDurationMs?: number;
+  /** Services (`serviceName`). */
+  services?: OneOrMany;
+  /** `gen_ai.agent.name`. */
+  agentName?: OneOrMany;
+  /** `gen_ai.agent.version`. */
+  agentVersion?: OneOrMany;
+  /** `gen_ai.request.model`. */
+  model?: OneOrMany;
+  /** `deployment.environment.name` (a resource attribute). */
+  environment?: OneOrMany;
+  /** `user.id`. */
+  userId?: OneOrMany;
+  /** Span attributes equal to these values, by attribute name (`{ 'gen_ai.provider.name': 'openai' }`). */
+  attributes?: Record<string, string | number | boolean>;
   /**
-   * Leave out roots that carry `test.suite.run.id`: the agent runs of offline evaluations
-   * (`evaluate()`, `Benchmark.case()`). Default true. Pass false to list them too.
+   * Leave out offline runs (`test.suite.run.id`): for span reads, the spans that carry it; for
+   * trace and session reads, the traces with a span that carries it.
    */
   excludeTestRuns?: boolean;
-};
-
-/** Options of getSpans(). */
-export interface GetSpansOptions extends TimeRange {
-  /** Only spans of this trace. */
-  traceId?: string;
   /**
-   * Only spans that carry this session id (`gen_ai.conversation.id`, or the attribute older SDKs
-   * wrote). For every span of the session's traces, use getSession().
+   * A PPL boolean expression, ANDed with the other filters (a leading `where` or `| where` is
+   * dropped; another `|` outside quotes is rejected). PPL only: with `queryLanguage: 'dsl'` it
+   * throws.
    */
-  sessionId?: string;
-  /** Only spans of these services (`serviceName`). */
-  services?: string[];
-  /** Only spans of this agent, or of these agents (`gen_ai.agent.name`). */
-  agentName?: string | string[];
-  /** Only spans of this operation, or of these operations (`gen_ai.operation.name`). */
-  operationName?: string | string[];
+  pplFilter?: string;
+}
+
+/** The order of a list read: by `startTime` or `endTime`, ascending or descending. */
+export interface ListSort {
+  field: TimeField;
+  order: 'asc' | 'desc';
+}
+
+/** Options of listSpans(). */
+/**
+ * The filters of the span reads (listSpans, listRootSpans): every shared filter but `sessionId`.
+ * A session id is on one span of a trace, so it is a trace and session filter only (as in
+ * Phoenix get_spans and LangSmith list_runs, which have none); use listTraces() or getSession().
+ */
+export type SpanOnlyFilters = Omit<SpanFilters, 'sessionId'>;
+
+export interface ListSpansOptions extends TimeRange, SpanOnlyFilters {
   /** Maximum number of spans. A positive integer, at most 10000. Default 1000. */
   maxResults?: number;
-  /** Leave out spans that carry `test.suite.run.id` (the root spans of offline runs). Default false. */
-  excludeTestRuns?: boolean;
+  /** Span order. Default `{ field: 'startTime', order: 'asc' }`; ties by trace and span id. */
+  sort?: ListSort;
+}
+
+/** Options of listTraces(). */
+export interface ListTracesOptions extends TimeRange, SpanFilters {
+  /** Maximum number of traces. A positive integer, at most 10000. Default 50. */
+  maxTraces?: number;
+  /**
+   * Trace order: by trace start (`startTime`, the earliest span start) or end (`endTime`, the
+   * latest span end). Default `{ field: 'startTime', order: 'desc' }`; ties by trace id.
+   */
+  sort?: ListSort;
+  /** Maximum number of spans, over all traces. A positive integer, at most 10000. Default 10000. */
+  maxSpans?: number;
+}
+
+/** Options of listSessions(). */
+export interface ListSessionsOptions extends TimeRange, SpanFilters {
+  /** Maximum number of sessions. A positive integer, at most 10000. Default 50. */
+  maxSessions?: number;
+  /** Session order, by their first listed trace in this trace order (see listTraces()). */
+  sort?: ListSort;
+  /** Maximum number of traces per session. A positive integer, at most 10000. Default 1000. */
+  maxTraces?: number;
+  /** Maximum number of spans, over all sessions. A positive integer, at most 10000. Default 10000. */
+  maxSpans?: number;
 }
 
 /** Options of getTrace(). */
@@ -878,45 +971,189 @@ export interface GetSessionOptions extends TimeRange {
 /** What spans to read (see `_spanDocs`). */
 interface SpanQuery {
   traceIds?: string[];
-  sessionId?: string;
-  services?: string[];
-  agents?: string[];
-  operations?: string[];
-  range: TimeRange;
+  sessionIds?: string[];
+  /** Field equality filters: a span matches when the field has one of the values. */
+  terms?: Array<[string, Array<string | number | boolean>]>;
+  isRoot?: boolean;
+  hasError?: boolean;
+  minDurationNanos?: number;
+  maxDurationNanos?: number;
+  pplFilter?: string;
+  range: Range;
   excludeTestRuns?: boolean;
+  /** Only spans that carry a test run id. */
+  testRunsOnly?: boolean;
+  /** Only spans that carry a session id. */
+  withSession?: boolean;
 }
 
-/**
- * The name filters of a span query and the span fields they match, in one place: the DSL and
- * PPL readers, getSpans() and listRootSpans() all use this list.
- */
-const SPAN_FILTERS = [
-  { key: 'services', field: SERVICE_FIELD },
-  { key: 'agents', field: AGENT_NAME_FIELD },
-  { key: 'operations', field: OPERATION_FIELD },
-] as const;
+/** The string filters and the span fields they match, in one place. */
+const TERM_FILTERS: ReadonlyArray<[keyof SpanFilters, string]> = [
+  ['spanIds', 'spanId'],
+  ['parentSpanId', 'parentSpanId'],
+  ['name', 'name'],
+  ['operationName', OPERATION_FIELD],
+  ['services', SERVICE_FIELD],
+  ['agentName', AGENT_NAME_FIELD],
+  ['agentVersion', 'attributes.gen_ai.agent.version'],
+  ['model', 'attributes.gen_ai.request.model'],
+  ['environment', 'resource.attributes.deployment.environment.name'],
+  ['userId', 'attributes.user.id'],
+];
+
+/** The error status code of a span (OTLP STATUS_CODE_ERROR). */
+const ERROR_STATUS = 2;
+const STATUS_FIELD = 'status.code';
+const DURATION_FIELD = 'durationInNanos';
+
+/** A PPL expression of `pplFilter`: a leading `where` dropped; no other command. */
+function pplFilterOf(expression: unknown): string {
+  if (typeof expression !== 'string') throw new Error('pplFilter must be a string');
+  const body = expression.trim().replace(/^\|?\s*where(\s+|$)/i, '').trim();
+  if (body === '') throw new Error('pplFilter must be a boolean expression');
+  let quote: string | undefined;
+  for (const ch of body) {
+    if (quote) {
+      if (ch === quote) quote = undefined;
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '|') {
+      throw new Error('pplFilter must be one boolean expression: a | outside quotes would start another command');
+    }
+  }
+  return body;
+}
+
+/** A filter's values: one or a list, duplicates and blanks dropped (an empty list is no filter). */
+function valuesOf(name: string, value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' && !(Array.isArray(value) && value.every((v) => typeof v === 'string'))) {
+    throw new Error(`${name} must be a string or a list of strings`);
+  }
+  const list = namesOf(value as OneOrMany);
+  return list.length > 0 ? list : undefined;
+}
+
+function boolOf(name: string, value: unknown): boolean | undefined {
+  if (value !== undefined && typeof value !== 'boolean') throw new Error(`${name} must be a boolean`);
+  return value as boolean | undefined;
+}
+
+function durationOf(name: string, value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must be a number of milliseconds, 0 or more`);
+  }
+  return Math.round(value * 1_000_000);
+}
+
+/** The span query of the shared filters (see `SpanFilters`), checked. */
+function queryOf(
+  filters: SpanFilters,
+  range: Range,
+  excludeTestRunsDefault: boolean,
+  language: QueryLanguage,
+  spanRead = false,
+): SpanQuery {
+  if (spanRead && filters.sessionId !== undefined) {
+    throw new Error('sessionId is not a span filter: use listTraces({ sessionId }) or getSession()');
+  }
+  const terms: Array<[string, Array<string | number | boolean>]> = [];
+  for (const [key, field] of TERM_FILTERS) {
+    const values = valuesOf(key, filters[key]);
+    if (values) terms.push([field, values]);
+  }
+  if (filters.attributes !== undefined) {
+    if (filters.attributes === null || typeof filters.attributes !== 'object' || Array.isArray(filters.attributes)) {
+      throw new Error('attributes must be an object of attribute names to values');
+    }
+    for (const [key, value] of Object.entries(filters.attributes)) {
+      if (!['string', 'number', 'boolean'].includes(typeof value)) {
+        throw new Error(`attributes: the value of ${JSON.stringify(key)} must be a string, number or boolean`);
+      }
+      terms.push([`attributes.${key}`, [value]]);
+    }
+  }
+  const minDurationNanos = durationOf('minDurationMs', filters.minDurationMs);
+  const maxDurationNanos = durationOf('maxDurationMs', filters.maxDurationMs);
+  if (minDurationNanos !== undefined && maxDurationNanos !== undefined && minDurationNanos > maxDurationNanos) {
+    throw new Error('minDurationMs must not be greater than maxDurationMs');
+  }
+  let pplFilter: string | undefined;
+  if (filters.pplFilter !== undefined) {
+    if (language !== 'ppl') throw new Error("pplFilter needs queryLanguage: 'ppl'");
+    pplFilter = pplFilterOf(filters.pplFilter);
+  }
+  return {
+    traceIds: valuesOf('traceIds', filters.traceIds),
+    sessionIds: valuesOf('sessionId', filters.sessionId),
+    terms,
+    isRoot: boolOf('isRoot', filters.isRoot),
+    hasError: boolOf('hasError', filters.hasError),
+    minDurationNanos,
+    maxDurationNanos,
+    pplFilter,
+    range,
+    excludeTestRuns: boolOf('excludeTestRuns', filters.excludeTestRuns) ?? excludeTestRunsDefault,
+  };
+}
 
 /** The DSL filter and must_not clauses of a span query. */
 function dslFilters(q: SpanQuery): { filter: Record<string, unknown>[]; mustNot: Record<string, unknown>[] } {
   const filter: Record<string, unknown>[] = [];
+  const mustNot: Record<string, unknown>[] = [];
   if (q.traceIds) {
     filter.push(q.traceIds.length === 1 ? { term: { traceId: q.traceIds[0] } } : { terms: { traceId: q.traceIds } });
   }
-  if (q.sessionId !== undefined) {
+  if (q.sessionIds) {
     filter.push({
       bool: {
-        should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({ term: { [field]: q.sessionId } })),
+        should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({ terms: { [field]: q.sessionIds } })),
         minimum_should_match: 1,
       },
     });
   }
-  for (const { key, field } of SPAN_FILTERS) {
-    const values = q[key];
-    if (values?.length) filter.push({ terms: { [field]: values } });
+  if (q.withSession) {
+    filter.push({
+      bool: {
+        should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({ exists: { field } })),
+        minimum_should_match: 1,
+      },
+    });
   }
-  filter.push(...dslRange('startTime', q.range));
-  return { filter, mustNot: q.excludeTestRuns ? [{ exists: { field: TEST_RUN_FIELD } }] : [] };
+  if (q.testRunsOnly) filter.push({ exists: { field: TEST_RUN_FIELD } });
+  for (const [field, values] of q.terms ?? []) filter.push({ terms: { [field]: values } });
+  if (q.isRoot === true) filter.push({ term: { parentSpanId: '' } });
+  if (q.isRoot === false) mustNot.push({ term: { parentSpanId: '' } });
+  if (q.hasError === true) filter.push({ term: { [STATUS_FIELD]: ERROR_STATUS } });
+  if (q.hasError === false) mustNot.push({ term: { [STATUS_FIELD]: ERROR_STATUS } });
+  if (q.minDurationNanos !== undefined || q.maxDurationNanos !== undefined) {
+    filter.push({
+      range: {
+        [DURATION_FIELD]: {
+          ...(q.minDurationNanos !== undefined ? { gte: q.minDurationNanos } : {}),
+          ...(q.maxDurationNanos !== undefined ? { lte: q.maxDurationNanos } : {}),
+        },
+      },
+    });
+  }
+  filter.push(...dslRange(q.range));
+  if (q.excludeTestRuns) mustNot.push({ exists: { field: TEST_RUN_FIELD } });
+  return { filter, mustNot };
 }
+
+/** A checked sort, with the default order. */
+function sortOf(sort: unknown, order: 'asc' | 'desc'): ListSort {
+  if (sort === undefined) return { field: 'startTime', order };
+  const s = sort as Partial<ListSort>;
+  if (typeof sort !== 'object' || sort === null || !TIME_FIELDS.includes(s.field as TimeField) || !['asc', 'desc'].includes(s.order as string)) {
+    throw new Error("sort must be { field: 'startTime' | 'endTime', order: 'asc' | 'desc' }");
+  }
+  return { field: s.field as TimeField, order: s.order as 'asc' | 'desc' };
+}
+
+/** A PPL literal of a filter value. */
+const pplValue = (v: string | number | boolean) => (typeof v === 'string' ? pplQuote(v) : String(v));
 
 /** Warnings logged once per process. */
 const warnedOnce = new Set<string>();
@@ -940,33 +1177,40 @@ function checkDate(name: string, value: unknown): Date | undefined {
 }
 
 /** The time range of a read's options: checked, with the default window when none is given. */
-function rangeOf(options: TimeRange & { since?: Date }, defaultWindow = false): TimeRange {
-  let startTime = checkDate('startTime', options.startTime);
+function rangeOf(options: TimeRange & { since?: Date }, defaultWindow = false, field?: string): Range {
+  let fromTime = checkDate('fromTime', options.fromTime);
   const since = checkDate('since', options.since);
-  const endTime = checkDate('endTime', options.endTime);
+  const toTime = checkDate('toTime', options.toTime);
+  const timeField = options.timeField ?? 'startTime';
+  if (!TIME_FIELDS.includes(timeField)) {
+    throw new Error(`timeField must be 'startTime' or 'endTime'; got ${JSON.stringify(timeField)}`);
+  }
   if (since !== undefined) {
-    if (startTime !== undefined) throw new Error('pass startTime or since (deprecated), not both');
-    warnOnce('since', 'listRootSpans({ since }) is deprecated: pass startTime (the same, inclusive) instead');
-    startTime = since;
+    if (fromTime !== undefined) throw new Error('pass fromTime or since (deprecated), not both');
+    warnOnce('since', 'listRootSpans({ since }) is deprecated: pass fromTime (the same, inclusive) instead');
+    fromTime = since;
   }
-  if (startTime && endTime && startTime.getTime() >= endTime.getTime()) {
-    throw new Error(`startTime must be before endTime; got ${startTime.toISOString()} and ${endTime.toISOString()}`);
+  if (fromTime && toTime && fromTime.getTime() >= toTime.getTime()) {
+    throw new Error(`fromTime must be before toTime; got ${fromTime.toISOString()} and ${toTime.toISOString()}`);
   }
-  if (defaultWindow && !startTime && !endTime && DEFAULT_TIME_WINDOW_MS !== undefined) {
-    return { startTime: new Date(Date.now() - DEFAULT_TIME_WINDOW_MS) };
+  if (defaultWindow && !fromTime && !toTime && DEFAULT_TIME_WINDOW_MS !== undefined) {
+    fromTime = new Date(Date.now() - DEFAULT_TIME_WINDOW_MS);
   }
-  return { startTime, endTime };
+  return { fromTime, toTime, field: field ?? timeField };
 }
 
-/** DSL range filters of a time range on `field`. */
-function dslRange(field: string, range: TimeRange): Record<string, unknown>[] {
-  if (!range.startTime && !range.endTime) return [];
+/** Whether a range bounds anything. */
+const bounded = (range: Range) => range.fromTime !== undefined || range.toTime !== undefined;
+
+/** DSL range filters of a time range. */
+function dslRange(range: Range): Record<string, unknown>[] {
+  if (!bounded(range)) return [];
   return [
     {
       range: {
-        [field]: {
-          ...(range.startTime ? { gte: range.startTime.toISOString() } : {}),
-          ...(range.endTime ? { lt: range.endTime.toISOString() } : {}),
+        [range.field]: {
+          ...(range.fromTime ? { gte: range.fromTime.toISOString() } : {}),
+          ...(range.toTime ? { lt: range.toTime.toISOString() } : {}),
         },
       },
     },
@@ -974,15 +1218,15 @@ function dslRange(field: string, range: TimeRange): Record<string, unknown>[] {
 }
 
 /**
- * PPL conditions of a time range on `field`. Dates have milliseconds and PPL compares a field
- * with a literal to the millisecond, so the bounds are exact.
+ * PPL conditions of a time range. Dates have milliseconds and PPL compares a field with a
+ * literal to the millisecond, so the bounds are exact.
  */
-function pplRange(field: string, range: TimeRange): string[] {
+function pplRange(range: Range): string[] {
   // A plain name as is (`startTime`); one with other characters back-quoted (`@timestamp`).
-  const name = /^\w+$/.test(field) ? field : fld(field);
+  const name = /^\w+$/.test(range.field) ? range.field : fld(range.field);
   return [
-    ...(range.startTime ? [`${name} >= ${pplTimestamp(range.startTime)}`] : []),
-    ...(range.endTime ? [`${name} < ${pplTimestamp(range.endTime)}`] : []),
+    ...(range.fromTime ? [`${name} >= ${pplTimestamp(range.fromTime)}`] : []),
+    ...(range.toTime ? [`${name} < ${pplTimestamp(range.toTime)}`] : []),
   ];
 }
 
@@ -1187,30 +1431,59 @@ export class OpenSearchTraceRetriever {
   }
 
   /**
-   * The spans of one trace, earliest first (ties by span id), or undefined when it has none
-   * (in the time range, when given).
+   * One whole trace: every span, earliest first (ties by span id), or undefined when it has no
+   * span. With a time range, the trace is returned only when its start (earliest span start) or,
+   * with `timeField: 'endTime'`, its end (latest span end) is in the range; its spans are never
+   * cut by the range.
    */
   async getTrace(traceId: string, options: GetTraceOptions = {}): Promise<TraceRecord | undefined> {
     if (typeof traceId !== 'string' || traceId === '') throw new Error('traceId must be a non-empty string');
     const size = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
-    const docs = await this._spanDocs({ traceIds: [traceId], range: rangeOf(options) }, size);
-    return groupByTrace(docs)[0];
+    const range = rangeOf(options);
+    if (bounded(range) && !(await this._tracesInRange([traceId], range)).has(traceId)) return undefined;
+    return groupByTrace(await this._spanDocs({ traceIds: [traceId], range: NO_RANGE }, size))[0];
   }
 
   /**
-   * The traces of a session (`gen_ai.conversation.id`, or the attribute older SDK versions
-   * wrote): the traces with a span of the session, earliest first (at most `maxTraces`), each
-   * with every span of the trace (in the time range, when given), or undefined when no span has
-   * that session id. `truncated` is true when `maxSpans` or `maxTraces` was reached.
+   * The whole traces of a session (`gen_ai.conversation.id`, or the attribute older SDK
+   * versions wrote): the traces with a span of the session, earliest first (at most
+   * `maxTraces`), each with every span, or undefined when there is none. With a time range,
+   * only the traces whose start (or, with `timeField: 'endTime'`, end) is in the range.
+   * `truncated` is true when `maxSpans` or `maxTraces` was reached.
    */
   async getSession(sessionId: string, options: GetSessionOptions = {}): Promise<SessionRecord | undefined> {
     if (typeof sessionId !== 'string' || sessionId === '') throw new Error('sessionId must be a non-empty string');
     const size = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
     const maxTraces = limitOf('maxTraces', options.maxTraces, DEFAULT_MAX_CONVERSATION_TRACES);
-    const range = rangeOf(options);
-    const { traceIds, more } = await this._conversationTraceIds(sessionId, maxTraces, range);
+    return this._session(sessionId, rangeOf(options), maxTraces, size, false);
+  }
+
+  /** A session's whole traces in the range (see getSession()), or undefined. */
+  private async _session(
+    sessionId: string,
+    range: Range,
+    maxTraces: number,
+    size: number,
+    excludeTestRuns: boolean,
+  ): Promise<SessionRecord | undefined> {
+    let { traceIds, more } = await this._conversationTraceIds(
+      sessionId,
+      bounded(range) || excludeTestRuns ? MAX_ROWS_PER_CALL : maxTraces,
+    );
+    if (bounded(range)) {
+      const inRange = await this._tracesInRange(traceIds, range);
+      traceIds = traceIds.filter((id) => inRange.has(id));
+    }
+    if (excludeTestRuns && traceIds.length > 0) {
+      const runs = await this._traceIdsWhere(traceIds, { range: NO_RANGE, testRunsOnly: true });
+      traceIds = traceIds.filter((id) => !runs.has(id));
+    }
+    if (bounded(range) || excludeTestRuns) {
+      more = traceIds.length > maxTraces;
+      traceIds = traceIds.slice(0, maxTraces);
+    }
     if (traceIds.length === 0) return undefined;
-    const docs = await this._spanDocs({ traceIds, range }, size + 1);
+    const docs = await this._spanDocs({ traceIds, range: NO_RANGE }, size + 1);
     return {
       sessionId,
       traces: groupByTrace(docs.slice(0, size)),
@@ -1219,26 +1492,213 @@ export class OpenSearchTraceRetriever {
   }
 
   /**
-   * Spans matching every filter given, earliest first (ties by trace and span id), at most
-   * `maxResults` (default 1000). Filters on fields an index does not map match nothing.
+   * The traces of `traceIds` whose start (earliest span `startTime`) or end (latest span
+   * `endTime`, with `range.field` endTime) is in the range, decided on span fields so the bounds
+   * are exact to the nanosecond: a trace starts at or after `fromTime` when no span starts
+   * before it, and before `toTime` when some span does; it ends at or after `fromTime` when some
+   * span ends at or after it, and before `toTime` when none does.
    */
-  async getSpans(options: GetSpansOptions = {}): Promise<SpanRecord[]> {
-    const limit = limitOf('maxResults', options.maxResults, 1000);
-    for (const key of ['traceId', 'sessionId'] as const) {
-      const v = options[key];
-      if (v !== undefined && (typeof v !== 'string' || v === '')) throw new Error(`${key} must be a non-empty string`);
+  private async _tracesInRange(traceIds: string[], range: Range): Promise<Set<string>> {
+    const kept = new Set(traceIds);
+    const withSpans = (bound: Range) => this._traceIdsWithSpans(traceIds, bound);
+    const field = range.field;
+    if (field === 'startTime') {
+      if (range.fromTime) for (const id of await withSpans({ field, toTime: range.fromTime })) kept.delete(id);
+      if (range.toTime) {
+        const started = await withSpans({ field, toTime: range.toTime });
+        for (const id of [...kept]) if (!started.has(id)) kept.delete(id);
+      }
+    } else {
+      if (range.fromTime) {
+        const ended = await withSpans({ field, fromTime: range.fromTime });
+        for (const id of [...kept]) if (!ended.has(id)) kept.delete(id);
+      }
+      if (range.toTime) for (const id of await withSpans({ field, fromTime: range.toTime })) kept.delete(id);
     }
+    return kept;
+  }
+
+  /** The traces of `traceIds` with a span in the range, `pageSize` ids at a time. */
+  private _traceIdsWithSpans(traceIds: string[], range: Range): Promise<Set<string>> {
+    return this._traceIdsWhere(traceIds, { range });
+  }
+
+  /**
+   * The traces with a span matching `q`, among `traceIds` (`pageSize` ids at a time) or, without
+   * them, in the whole index (at most `limit`), each once.
+   */
+  private async _traceIdsWhere(traceIds: string[] | undefined, q: SpanQuery, limit = MAX_ROWS_PER_CALL): Promise<Set<string>> {
+    const found = new Set<string>();
+    const chunks = traceIds ? Array.from({ length: Math.ceil(traceIds.length / this._pageSize) }, (_, i) => traceIds.slice(i * this._pageSize, (i + 1) * this._pageSize)) : [undefined];
+    for (const chunk of chunks) {
+      const query: SpanQuery = chunk ? { ...q, traceIds: chunk } : q;
+      const size = chunk ? chunk.length : limit;
+      if (this._queryLanguage === 'dsl') {
+        const { client, search } = await this._search();
+        const response = await search.call(client, {
+          index: this._index,
+          body: { size: 0, query: this._dslSpanQuery(query), aggs: { by_trace: { terms: { field: TRACE_ID_FIELD, size } } } },
+        });
+        const aggs = responseBody(response)['aggregations'] as Record<string, unknown> | undefined;
+        const buckets = ((aggs?.['by_trace'] as Record<string, unknown> | undefined)?.['buckets'] as Record<string, unknown>[]) ?? [];
+        for (const b of buckets) found.add(String(b['key']));
+      } else {
+        const where = await this._pplSpanWhere(query);
+        if (where === undefined) continue;
+        const rows = await this._pplKeyset(
+          `source=${this._index}${where === null ? '' : ` | where ${where}`} | stats count() as spans by traceId`,
+          [{ field: TRACE_ID_FIELD }],
+          size,
+        );
+        for (const row of rows) found.add(String(row[TRACE_ID_FIELD] ?? ''));
+      }
+    }
+    found.delete('');
+    return found;
+  }
+
+  /**
+   * The start (earliest span `startTime`) or end (latest span `endTime`) of each trace of
+   * `traceIds`, as a sortable key (to the millisecond, as aggregations give it).
+   */
+  private async _traceBounds(traceIds: string[], field: TimeField): Promise<Map<string, string>> {
+    const bounds = new Map<string, string>();
+    const fn = field === 'startTime' ? 'min' : 'max';
+    for (let i = 0; i < traceIds.length; i += this._pageSize) {
+      const chunk = traceIds.slice(i, i + this._pageSize);
+      if (this._queryLanguage === 'dsl') {
+        const { client, search } = await this._search();
+        const response = await search.call(client, {
+          index: this._index,
+          body: {
+            size: 0,
+            query: { terms: { [TRACE_ID_FIELD]: chunk } },
+            aggs: { by_trace: { terms: { field: TRACE_ID_FIELD, size: chunk.length }, aggs: { bound: { [fn]: { field } } } } },
+          },
+        });
+        const aggs = responseBody(response)['aggregations'] as Record<string, unknown> | undefined;
+        const buckets = ((aggs?.['by_trace'] as Record<string, unknown> | undefined)?.['buckets'] as Record<string, unknown>[]) ?? [];
+        for (const b of buckets) {
+          const bound = b['bound'] as { value?: number } | undefined;
+          bounds.set(String(b['key']), timeKey(new Date(Number(bound?.value ?? 0)).toISOString()));
+        }
+      } else {
+        const rows = await this._pplKeyset(
+          `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, chunk)} | stats ${fn}(${field}) as bound by traceId`,
+          [{ field: TRACE_ID_FIELD }],
+          chunk.length,
+        );
+        for (const row of rows) bounds.set(String(row[TRACE_ID_FIELD] ?? ''), timeKey(pplTimeToIso(row['bound'])));
+      }
+    }
+    return bounds;
+  }
+
+  /**
+   * The ids of the whole traces a list read selects: traces with a span matching the filters,
+   * whose start (or end, per `timeField`) is in the range, without offline runs when asked,
+   * newest first (by trace start, ties by trace id), at most `limit`.
+   */
+  private async _listTraceIds(q: SpanQuery, limit: number, sort: ListSort): Promise<string[]> {
+    const filters: SpanQuery = { ...q, range: NO_RANGE, excludeTestRuns: false };
+    let ids: string[];
+    if (bounded(q.range)) {
+      // Any trace in range has a span with its time field in the range.
+      const near = [...(await this._traceIdsWhere(q.traceIds, { traceIds: q.traceIds, range: q.range }))];
+      const matching = [...(await this._traceIdsWhere(near, filters))];
+      const inRange = await this._tracesInRange(matching, q.range);
+      ids = matching.filter((id) => inRange.has(id));
+    } else {
+      ids = [...(await this._traceIdsWhere(q.traceIds, filters))];
+    }
+    if (q.excludeTestRuns && ids.length > 0) {
+      const runs = await this._traceIdsWhere(ids, { range: NO_RANGE, testRunsOnly: true });
+      ids = ids.filter((id) => !runs.has(id));
+    }
+    // Aggregations give times to the millisecond in both languages, so both order alike.
+    const bounds = await this._traceBounds(ids, sort.field);
+    const sign = sort.order === 'desc' ? 1 : -1;
+    ids.sort((x, y) => sign * (compareDesc(bounds.get(x) ?? '', bounds.get(y) ?? '') || compareDesc(x, y)));
+    return ids.slice(0, limit);
+  }
+
+  /**
+   * Whole traces, newest first (by trace start, ties by trace id): the traces with a span
+   * matching the filters whose start (earliest span start) or, with `timeField: 'endTime'`, end
+   * (latest span end) is in the time range (default: the last 15 minutes), each with every span.
+   * `excludeTestRuns` (default true) leaves out traces of offline runs. At most `maxTraces`
+   * (default 50) traces and `maxSpans` (default 10000) spans in all.
+   */
+  async listTraces(options: ListTracesOptions = {}): Promise<TraceRecord[]> {
+    const maxTraces = limitOf('maxTraces', options.maxTraces, 50);
+    const maxSpans = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
+    const ids = await this._listTraceIds(
+      queryOf(options, rangeOf(options, true), true, this._queryLanguage),
+      maxTraces,
+      sortOf(options.sort, 'desc'),
+    );
+    if (ids.length === 0) return [];
+    const byTrace = new Map(groupByTrace(await this._spanDocs({ traceIds: ids, range: NO_RANGE }, maxSpans)).map((t) => [t.traceId, t]));
+    return ids.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!);
+  }
+
+  /**
+   * Sessions, newest first (by their newest listed trace): the sessions of the traces
+   * listTraces() would select (a session id on any of their spans), or the given `sessionIds`.
+   * Each holds its whole traces in the time range, earliest first (as getSession()), at most
+   * `maxTraces` (default 1000) per session; at most `maxSessions` (default 50) sessions and
+   * `maxSpans` (default 10000) spans in all. `truncated` is true for a session cut by a limit.
+   */
+  async listSessions(options: ListSessionsOptions = {}): Promise<SessionRecord[]> {
+    const maxSessions = limitOf('maxSessions', options.maxSessions, 50);
+    const maxTraces = limitOf('maxTraces', options.maxTraces, DEFAULT_MAX_CONVERSATION_TRACES);
+    let budget = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
+    const range = rangeOf(options, true);
+    const q = queryOf(options, range, true, this._queryLanguage);
+    // The session ids of the selected traces, in the order of their first trace in the sort.
+    const traceIds = await this._listTraceIds({ ...q, sessionIds: undefined }, MAX_ROWS_PER_CALL, sortOf(options.sort, 'desc'));
+    const sessionIds: string[] = [];
+    if (traceIds.length > 0) {
+      const docs = await this._spanDocs({ traceIds, sessionIds: q.sessionIds, withSession: true, range: NO_RANGE }, MAX_ROWS_PER_CALL);
+      const sessionOf = new Map<string, string>();
+      for (const doc of docs) {
+        // The query asks for spans with a session id, so they have attributes.
+        const attrs = doc['attributes'] as Record<string, unknown>;
+        const id = [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS]
+          .map((f) => attrs[f.slice('attributes.'.length)])
+          .find((v) => v !== undefined && v !== '');
+        if (id !== undefined && !sessionOf.has(String(doc[TRACE_ID_FIELD]))) sessionOf.set(String(doc[TRACE_ID_FIELD]), String(id));
+      }
+      for (const traceId of traceIds) {
+        const id = sessionOf.get(traceId);
+        if (id !== undefined && !sessionIds.includes(id)) sessionIds.push(id);
+      }
+    }
+    const sessions: SessionRecord[] = [];
+    for (const sessionId of sessionIds.slice(0, maxSessions)) {
+      if (budget <= 0) break;
+      const session = await this._session(sessionId, range, maxTraces, budget, q.excludeTestRuns!);
+      // The session holds at least the listed trace, which is in the range.
+      /* v8 ignore next */
+      if (!session) continue;
+      budget -= session.traces.reduce((n, t) => n + t.spans.length, 0);
+      sessions.push(session);
+    }
+    return sessions;
+  }
+
+  /**
+   * Spans matching every filter given, earliest first (ties by trace and span id), each span's
+   * own `startTime` (or `endTime`, per `timeField`) in the time range (default: the last 15
+   * minutes), at most `maxResults` (default 1000). `excludeTestRuns` (default false) leaves out
+   * spans that carry a test run id. A filter on a field the index does not map matches nothing.
+   */
+  async listSpans(options: ListSpansOptions = {}): Promise<SpanRecord[]> {
+    const limit = limitOf('maxResults', options.maxResults, 1000);
     const docs = await this._spanDocs(
-      {
-        traceIds: options.traceId !== undefined ? [options.traceId] : undefined,
-        sessionId: options.sessionId,
-        services: namesOf(options.services),
-        agents: namesOf(options.agentName),
-        operations: namesOf(options.operationName),
-        range: rangeOf(options, true),
-        excludeTestRuns: options.excludeTestRuns ?? false,
-      },
+      queryOf(options, rangeOf(options, true), false, this._queryLanguage, true),
       limit,
+      sortOf(options.sort, 'asc'),
     );
     return docs.map(mapSpanDoc);
   }
@@ -1260,8 +1720,8 @@ export class OpenSearchTraceRetriever {
     warnOnce('getTraces', 'getTraces() is deprecated: use getSession(sessionId) or getTrace(traceId)');
     const size = limitOf('maxSpans', maxSpans, MAX_ROWS_PER_CALL);
     const maxTraces = limitOf('maxTraces', options?.maxTraces, DEFAULT_MAX_CONVERSATION_TRACES);
-    const { traceIds, more } = await this._conversationTraceIds(identifier, maxTraces, {});
-    const docs = await this._spanDocs({ traceIds: traceIds.length > 0 ? traceIds : [identifier], range: {} }, size + 1);
+    const { traceIds, more } = await this._conversationTraceIds(identifier, maxTraces);
+    const docs = await this._spanDocs({ traceIds: traceIds.length > 0 ? traceIds : [identifier], range: NO_RANGE }, size + 1);
     return {
       sessionId: identifier,
       traces: groupByTrace(docs.slice(0, size)),
@@ -1273,11 +1733,7 @@ export class OpenSearchTraceRetriever {
    * The traces with a span of a conversation (in the time range), by their first span, earliest
    * first, ties by trace id, at most `maxTraces`; `more` when there are more.
    */
-  private async _conversationTraceIds(
-    id: string,
-    maxTraces: number,
-    range: TimeRange,
-  ): Promise<{ traceIds: string[]; more: boolean }> {
+  private async _conversationTraceIds(id: string, maxTraces: number): Promise<{ traceIds: string[]; more: boolean }> {
     if (this._queryLanguage === 'dsl') {
       const { client, search } = await this._search();
       const lookup = await search.call(client, {
@@ -1288,7 +1744,6 @@ export class OpenSearchTraceRetriever {
             bool: {
               should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({ term: { [field]: id } })),
               minimum_should_match: 1,
-              ...(range.startTime || range.endTime ? { filter: dslRange('startTime', range) } : {}),
             },
           },
           aggs: {
@@ -1310,8 +1765,7 @@ export class OpenSearchTraceRetriever {
     const fields = [...(await this._mappedFields(index, [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS]))];
     if (fields.length === 0) return { traceIds: [], more: false };
     const match = fields.map((f) => `${fld(f)} = ${pplQuote(id)}`).join(' or ');
-    const bounds = pplRange('startTime', range);
-    const where = bounds.length > 0 ? [`(${match})`, ...bounds].join(' and ') : match;
+    const where = match;
     // Traces by their first span, earliest first; ties by trace id, as the DSL terms order.
     const rows = await this._pplKeyset(
       `source=${index} | where ${where}` +
@@ -1324,10 +1778,10 @@ export class OpenSearchTraceRetriever {
   }
 
   /** The spans a query matches, `limit` at most, earliest first, in pages, each once. */
-  private async _spanDocs(q: SpanQuery, limit: number): Promise<Record<string, unknown>[]> {
-    if (this._queryLanguage === 'dsl') return this._dslSpans(this._dslSpanQuery(q), limit);
-    const where = await this._pplSpanWhere(q);
-    return where === undefined ? [] : this._pplSpans(where, limit);
+  private async _spanDocs(q: SpanQuery, limit: number, sort: ListSort = DEFAULT_SORT): Promise<Record<string, unknown>[]> {
+    if (this._queryLanguage === 'dsl') return this._dslSpans(this._dslSpanQuery(q), limit, sort);
+    const where = await this._pplSpanWhere(q, sort.field);
+    return where === undefined ? [] : this._pplSpans(where, limit, sort);
   }
 
   private _dslSpanQuery(q: SpanQuery): Record<string, unknown> {
@@ -1339,12 +1793,13 @@ export class OpenSearchTraceRetriever {
    * The PPL condition of a span query (null: no condition), naming only mapped fields;
    * undefined when nothing can match (a filter on a field the index does not map).
    */
-  private async _pplSpanWhere(q: SpanQuery): Promise<string | null | undefined> {
-    if (!(await this._mapped(this._index, 'startTime'))) return undefined;
+  private async _pplSpanWhere(q: SpanQuery, sortField: TimeField = 'startTime'): Promise<string | null | undefined> {
+    if (!(await this._mapped(this._index, sortField))) return undefined;
     const conditions = await this._pplConditions(q);
     if (conditions === undefined) return undefined;
     return conditions.length > 0 ? conditions.join(' and ') : null;
   }
+
 
   /**
    * The PPL conditions of a span query's filters (see `SPAN_FILTERS`), naming only mapped
@@ -1352,26 +1807,50 @@ export class OpenSearchTraceRetriever {
    */
   private async _pplConditions(q: SpanQuery): Promise<string[] | undefined> {
     const index = this._index;
+    // Every field a filter names must be mapped: PPL rejects an unmapped field (DSL matches nothing).
+    const need = async (field: string) => this._mapped(index, field);
     const conditions: string[] = [];
     if (q.traceIds) conditions.push(pplEq(TRACE_ID_FIELD, q.traceIds));
-    if (q.sessionId !== undefined) {
+    if (q.sessionIds || q.withSession) {
       const fields = [...(await this._mappedFields(index, [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS]))];
       if (fields.length === 0) return undefined;
-      conditions.push(`(${fields.map((f) => `${fld(f)} = ${pplQuote(q.sessionId!)}`).join(' or ')})`);
+      const one = (f: string) => (q.sessionIds ? pplEq(f, q.sessionIds) : `isnotnull(${fld(f)})`);
+      conditions.push(`(${fields.map(one).join(' or ')})`);
     }
-    for (const { key, field } of SPAN_FILTERS) {
-      const values = q[key];
-      if (!values?.length) continue;
-      // No span has the field yet: nothing matches (DSL matches nothing on an unmapped field).
-      if (!(await this._mapped(index, field))) return undefined;
-      conditions.push(pplIn(field, values));
+    if (q.testRunsOnly) {
+      if (!(await need(TEST_RUN_FIELD))) return undefined;
+      conditions.push(`isnotnull(${fld(TEST_RUN_FIELD)})`);
     }
-    if (q.excludeTestRuns && (await this._mapped(index, TEST_RUN_FIELD))) {
+    for (const [field, values] of q.terms ?? []) {
+      if (!(await need(field))) return undefined;
+      conditions.push(`${fld(field)} in (${values.map(pplValue).join(', ')})`);
+    }
+    if (q.isRoot !== undefined) conditions.push(q.isRoot ? "parentSpanId = ''" : "parentSpanId != ''");
+    if (q.hasError !== undefined) {
+      const mapped = await need(STATUS_FIELD);
+      if (q.hasError) {
+        if (!mapped) return undefined;
+        conditions.push(`${fld(STATUS_FIELD)} = ${ERROR_STATUS}`);
+      } else if (mapped) {
+        conditions.push(`(isnull(${fld(STATUS_FIELD)}) or ${fld(STATUS_FIELD)} != ${ERROR_STATUS})`);
+      }
+    }
+    if (q.minDurationNanos !== undefined || q.maxDurationNanos !== undefined) {
+      if (!(await need(DURATION_FIELD))) return undefined;
+      if (q.minDurationNanos !== undefined) conditions.push(`${DURATION_FIELD} >= ${q.minDurationNanos}`);
+      if (q.maxDurationNanos !== undefined) conditions.push(`${DURATION_FIELD} <= ${q.maxDurationNanos}`);
+    }
+    if (q.pplFilter !== undefined) conditions.push(`(${q.pplFilter})`);
+    if (q.excludeTestRuns && (await need(TEST_RUN_FIELD))) {
       conditions.push(`isnull(${fld(TEST_RUN_FIELD)})`);
     }
-    conditions.push(...pplRange('startTime', q.range));
+    if (bounded(q.range)) {
+      if (!(await need(q.range.field))) return undefined;
+      conditions.push(...pplRange(q.range));
+    }
     return conditions;
   }
+
 
 
   /**
@@ -1422,9 +1901,18 @@ export class OpenSearchTraceRetriever {
   }
 
   /** The spans matching a DSL query, `limit` at most, earliest first, in pages, each once. */
-  private async _dslSpans(query: Record<string, unknown>, limit: number): Promise<Record<string, unknown>[]> {
+  private async _dslSpans(
+    query: Record<string, unknown>,
+    limit: number,
+    sort: ListSort = DEFAULT_SORT,
+  ): Promise<Record<string, unknown>[]> {
     const docs = new SpanList();
-    await this._dslPages(this._index, query, SPAN_ORDER, limit, (page) => {
+    const order = [
+      { [sort.field]: { order: sort.order, unmapped_type: 'date' } },
+      { traceId: { order: sort.order } },
+      { spanId: { order: sort.order } },
+    ];
+    await this._dslPages(this._index, query, order, limit, (page) => {
       docs.add(page);
       return limit - docs.length;
     });
@@ -1466,10 +1954,11 @@ export class OpenSearchTraceRetriever {
    * The spans matching a PPL condition, `limit` at most, earliest first (ties by trace and span
    * id), as span documents: read in keyset pages (see `_pplKeyset`), each span once.
    */
-  private async _pplSpans(where: string | null, limit: number): Promise<Record<string, unknown>[]> {
+  private async _pplSpans(where: string | null, limit: number, sort: ListSort = DEFAULT_SORT): Promise<Record<string, unknown>[]> {
+    const desc = sort.order === 'desc';
     const rows = await this._pplKeyset(
-      `source=${this._index}${where === null ? '' : ` | where ${where}`} | eval ${PPL_KEY} = cast(startTime as string)`,
-      [{ field: PPL_KEY }, { field: TRACE_ID_FIELD }, { field: 'spanId' }],
+      `source=${this._index}${where === null ? '' : ` | where ${where}`} | eval ${PPL_KEY} = cast(${sort.field} as string)`,
+      [{ field: PPL_KEY, desc }, { field: TRACE_ID_FIELD, desc }, { field: 'spanId', desc }],
       limit,
     );
     const docs = new SpanList();
@@ -1508,12 +1997,7 @@ export class OpenSearchTraceRetriever {
     }
     if (maxResults <= 0) return [];
     const filters: RootFilters = {
-      query: {
-        services: namesOf(options.services),
-        agents: namesOf(options.agentName),
-        range: rangeOf(options, true),
-        excludeTestRuns: options.excludeTestRuns ?? true,
-      },
+      query: queryOf(options, rangeOf(options, true), true, this._queryLanguage, true),
       maxResults: Math.min(Math.floor(maxResults), MAX_ROWS_PER_CALL) || 1,
     };
     const roots =
@@ -1528,7 +2012,7 @@ export class OpenSearchTraceRetriever {
   /** The roots, in order, or undefined when no trace has one. */
   private async _listRootDocsDsl(f: RootFilters): Promise<Record<string, unknown>[] | undefined> {
     const inRange = dslFilters(f.query);
-    const anyTime = dslFilters({ ...f.query, range: {} });
+    const anyTime = dslFilters({ ...f.query, range: NO_RANGE });
     const bool = (filters: Record<string, unknown>[]) => ({
       bool: inRange.mustNot.length > 0 ? { filter: filters, must_not: inRange.mustNot } : { filter: filters },
     });
@@ -1580,10 +2064,11 @@ export class OpenSearchTraceRetriever {
     const index = this._index;
     const root = await this._pplRootCondition();
     if (root === undefined) return undefined;
-    const filters = await this._pplConditions({ ...f.query, range: {} });
+    const filters = await this._pplConditions({ ...f.query, range: NO_RANGE });
     if (filters === undefined) return undefined;
     const where = [root, ...filters].join(' and ');
-    const since = pplRange('startTime', f.query.range).map((c) => ` and ${c}`).join('');
+    if (bounded(f.query.range) && !(await this._mapped(index, f.query.range.field))) return undefined;
+    const since = pplRange(f.query.range).map((c) => ` and ${c}`).join('');
 
     // 1. Up to maxResults distinct traces with an agent root (since `since`), newest first.
     // PPL aggregates timestamps to the millisecond: when the page is full, the traces tied with
@@ -1623,7 +2108,7 @@ export class OpenSearchTraceRetriever {
    */
   async findEvaluatedTraceIds(
     traceIds: string[],
-    options?: TimeRange & {
+    options?: Omit<TimeRange, 'timeField'> & {
       /**
        * Only count results of this evaluator (`opensearch.gen_ai.evaluation.evaluator.name`,
        * the `evaluator` of `score()`).
@@ -1634,7 +2119,7 @@ export class OpenSearchTraceRetriever {
     },
   ): Promise<Set<string>> {
     // Only results emitted in the range count (the result's @timestamp), when given.
-    const range = rangeOf(options ?? {});
+    const range = rangeOf({ fromTime: options?.fromTime, toTime: options?.toTime }, false, RESULT_TIME_FIELD);
     if (!Array.isArray(traceIds)) throw new Error('traceIds must be an array of trace ids');
     const wanted = [...new Set(traceIds.filter((id) => typeof id === 'string' && id !== ''))];
     const found = new Set<string>();
@@ -1653,7 +2138,7 @@ export class OpenSearchTraceRetriever {
   private async _evaluatedDsl(
     traceIds: string[],
     options: { evaluator?: string; evaluationName?: string },
-    range: TimeRange,
+    range: Range,
   ): Promise<string[]> {
     const { client, search } = await this._search();
     const filter: Record<string, unknown>[] = [
@@ -1664,7 +2149,7 @@ export class OpenSearchTraceRetriever {
     if (options.evaluationName) {
       filter.push({ term: { [EVALUATION_NAME_FIELD]: options.evaluationName } });
     }
-    filter.push(...dslRange(RESULT_TIME_FIELD, range));
+    filter.push(...dslRange(range));
 
     const response = await search.call(client, {
       index: this._evaluationIndex,
@@ -1690,7 +2175,7 @@ export class OpenSearchTraceRetriever {
   private async _evaluatedPpl(
     traceIds: string[],
     options: { evaluator?: string; evaluationName?: string },
-    range: TimeRange,
+    range: Range,
   ): Promise<string[] | undefined> {
     const index = this._evaluationIndex;
     const filters: Array<[string, string]> = [['eventName', EVALUATION_RESULT_EVENT]];
@@ -1698,13 +2183,13 @@ export class OpenSearchTraceRetriever {
     if (options.evaluationName) filters.push([EVALUATION_NAME_FIELD, options.evaluationName]);
     // A missing index, or one without a filtered field, has no matching result.
     const needed = [TRACE_ID_FIELD, ...filters.map(([field]) => field)];
-    if (range.startTime || range.endTime) needed.push(RESULT_TIME_FIELD);
+    if (bounded(range)) needed.push(RESULT_TIME_FIELD);
     const mapped = await this._mappedFields(index, needed);
     if (mapped.size < needed.length) return undefined;
     const where = [
       ...filters.map(([field, value]) => `${fld(field)} = ${pplQuote(value)}`),
       pplIn(TRACE_ID_FIELD, traceIds),
-      ...pplRange(RESULT_TIME_FIELD, range),
+      ...pplRange(range),
     ].join(' and ');
     const rows = await this._pplKeyset(
       `source=${index} | where ${where} | stats count() as results by traceId`,

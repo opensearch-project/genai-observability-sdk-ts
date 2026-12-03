@@ -317,7 +317,7 @@ describe('listRootSpans (PPL)', () => {
   });
 
   it('UT-RET-028 names only mapped fields: no marker, no test run id yet', async () => {
-    const { retriever, data } = pplStub(() => traceIdsResult([]), ['attributes.gen_ai.operation.name']);
+    const { retriever, data } = pplStub(() => traceIdsResult([]), ['startTime', 'attributes.gen_ai.operation.name']);
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     try {
       expect(await retriever.listRootSpans()).toEqual([]);
@@ -333,7 +333,7 @@ describe('listRootSpans (PPL)', () => {
   });
 
   it('UT-RET-028 a marker without an operation field matches marked spans', async () => {
-    const { retriever, data } = pplStub(() => traceIdsResult([]), ['attributes.derived.gen_ai.is_root']);
+    const { retriever, data } = pplStub(() => traceIdsResult([]), ['startTime', 'attributes.derived.gen_ai.is_root']);
     vi.spyOn(console, 'info').mockImplementationOnce(() => {});
     await retriever.listRootSpans();
     expect(data()[0]).toContain("where ((`attributes.derived.gen_ai.is_root` = true)) and startTime >= '2026-01-01 00:00:00.000' |");
@@ -361,20 +361,20 @@ describe('listRootSpans (PPL)', () => {
   it('UT-RET-063 remembers mapped fields, and checks unmapped ones again after a minute', async () => {
     vi.useFakeTimers();
     try {
-      const mapping = ['attributes.gen_ai.operation.name', 'attributes.derived.gen_ai.is_root', 'attributes.gen_ai.agent.name'];
+      const mapping = ['startTime', 'attributes.gen_ai.operation.name', 'attributes.derived.gen_ai.is_root', 'attributes.gen_ai.agent.name'];
       const { retriever, queries } = pplStub(() => traceIdsResult([]), mapping);
       vi.spyOn(console, 'info').mockImplementation(() => {});
       const checks = () => queries.filter((q) => q.includes('| fields '));
       await retriever.listRootSpans({ agentName: 'A' });
       // operation, marker, agent name, test run id
-      expect(checks()).toHaveLength(4);
+      expect(checks()).toHaveLength(5);
       await retriever.listRootSpans({ agentName: 'A' });
-      expect(checks()).toHaveLength(4);
+      expect(checks()).toHaveLength(5);
       vi.advanceTimersByTime(61_000);
       await retriever.listRootSpans({ agentName: 'A' });
       // Only the unmapped test run id is checked again.
-      expect(checks()).toHaveLength(5);
-      expect(checks()[4]).toContain('attributes.test.suite.run.id');
+      expect(checks()).toHaveLength(6);
+      expect(checks()[5]).toContain('attributes.test.suite.run.id');
     } finally {
       vi.useRealTimers();
       vi.restoreAllMocks();
@@ -557,6 +557,7 @@ describe('PPL service filter', () => {
 
   it('UT-RET-020 drops duplicate and blank names in PPL too', async () => {
     const { retriever, data } = pplStub(() => traceIdsResult([]), [
+      'startTime',
       'attributes.gen_ai.operation.name',
       'serviceName',
       'attributes.gen_ai.agent.name',
@@ -567,92 +568,222 @@ describe('PPL service filter', () => {
   });
 });
 
-describe('explicit reads and time ranges (PPL)', () => {
-  const MAPPED_SPAN_FIELDS = [
+describe('list reads, filters and time ranges (PPL)', () => {
+  const MAPPED = [
     'startTime',
+    'endTime',
+    'spanId',
+    'parentSpanId',
+    'name',
+    'status.code',
+    'durationInNanos',
     'serviceName',
     'attributes.gen_ai.agent.name',
+    'attributes.gen_ai.agent.version',
+    'attributes.gen_ai.request.model',
+    'resource.attributes.deployment.environment.name',
+    'attributes.user.id',
+    'attributes.retries',
     'attributes.gen_ai.operation.name',
     'attributes.gen_ai.conversation.id',
     'attributes.test.suite.run.id',
   ];
   const T0 = new Date('2026-01-01T00:00:00.124Z');
   const T1 = new Date('2026-01-01T00:00:01Z');
+  const SPAN_SORT = ' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId';
 
-  it('UT-RET-075 getSpans sends every filter and the range in one condition (PPL)', async () => {
-    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, [spanRow({ traceId: 't', spanId: 's' })]), MAPPED_SPAN_FIELDS);
-    const spans = await retriever.getSpans({
-      traceId: 't',
-      sessionId: 'c',
-      services: ['svc'],
-      agentName: 'A',
+  it('UT-RET-083 UT-RET-084 UT-RET-085 listSpans sends every filter and the range in one condition (PPL)', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, [spanRow({ traceId: 't', spanId: 's' })]), MAPPED);
+    const spans = await retriever.listSpans({
+      traceIds: 't',
+      spanIds: ['s', 'r'],
+      parentSpanId: 'p',
+      isRoot: false,
+      name: 'n',
       operationName: ['chat'],
+      hasError: true,
+      minDurationMs: 1.5,
+      maxDurationMs: 10,
+      services: 'svc',
+      agentName: 'A',
+      agentVersion: 'v1',
+      model: 'gpt',
+      environment: 'prod',
+      userId: 'u',
+      attributes: { retries: 2 },
       excludeTestRuns: true,
-      startTime: T0,
-      endTime: T1,
+      pplFilter: "| where `name` != 'x | y'",
+      fromTime: T0,
+      toTime: T1,
       maxResults: 5,
     });
     expect(spans.map((s) => s.spanId)).toEqual(['s']);
     expect(data()[0]).toBe(
-      "source=otel-v1-apm-span-* | where `traceId` = 't' and (`attributes.gen_ai.conversation.id` = 'c') and " +
-        "`serviceName` in ('svc') and `attributes.gen_ai.agent.name` in ('A') and `attributes.gen_ai.operation.name` in ('chat') and " +
+      "source=otel-v1-apm-span-* | where `traceId` = 't' and " +
+        "`spanId` in ('s', 'r') and `parentSpanId` in ('p') and `name` in ('n') and `attributes.gen_ai.operation.name` in ('chat') and " +
+        "`serviceName` in ('svc') and `attributes.gen_ai.agent.name` in ('A') and `attributes.gen_ai.agent.version` in ('v1') and " +
+        "`attributes.gen_ai.request.model` in ('gpt') and `resource.attributes.deployment.environment.name` in ('prod') and " +
+        "`attributes.user.id` in ('u') and `attributes.retries` in (2) and parentSpanId != '' and `status.code` = 2 and " +
+        "durationInNanos >= 1500000 and durationInNanos <= 10000000 and (`name` != 'x | y') and " +
         "isnull(`attributes.test.suite.run.id`) and startTime >= '2026-01-01 00:00:00.124' and startTime < '2026-01-01 00:00:01.000'" +
-        ' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 5',
+        `${SPAN_SORT} | head 5`,
     );
+  });
+
+  it('UT-RET-083 UT-RET-084 the other forms of root, error and time filters (PPL)', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
+    await retriever.listSpans({ isRoot: true, hasError: false, timeField: 'endTime', fromTime: T0, sort: { field: 'endTime', order: 'desc' } });
+    expect(data()[0]).toBe(
+      "source=otel-v1-apm-span-* | where parentSpanId = '' and (isnull(`status.code`) or `status.code` != 2) and " +
+        "endTime >= '2026-01-01 00:00:00.124' | eval sdk_page_key = cast(endTime as string) | sort - sdk_page_key, - traceId, - spanId | head 1000",
+    );
+    // Without a status field, no span has an error: hasError false is no condition.
+    const noStatus = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
+    await noStatus.retriever.listSpans({ hasError: false, fromTime: T0 });
+    expect(noStatus.data()[0]).toContain("where startTime >= '2026-01-01 00:00:00.124' | eval");
   });
 
   it('UT-RET-075 a filter on a field the index does not map matches nothing, without a data query (PPL)', async () => {
-    for (const options of [{ agentName: 'A' }, { sessionId: 'c' }, { operationName: 'chat' }]) {
+    for (const options of [
+      { agentName: 'A' },
+      { hasError: true },
+      { minDurationMs: 1 },
+      { timeField: 'endTime' as const },
+      { attributes: { x: 'y' } },
+    ]) {
       const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, [spanRow({ traceId: 't', spanId: 's' })]), ['startTime']);
-      expect(await retriever.getSpans({ ...options, startTime: T0 })).toEqual([]);
+      expect(await retriever.listSpans({ ...options, fromTime: T0 })).toEqual([]);
       expect(data()).toEqual([]);
     }
-    // No filter at all: no where command.
+    // A sort on an unmapped field reads nothing either.
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
-    await retriever.getSpans({ excludeTestRuns: true, startTime: T0 });
-    await retriever.getTrace('t');
-    expect(data()[1]).toBe(
-      "source=otel-v1-apm-span-* | where `traceId` = 't' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000",
-    );
-    const none = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
-    await none.retriever.getTrace('t', { maxSpans: 3 });
-    expect(none.data()[0]).toContain("where `traceId` = 't' | eval");
+    expect(await retriever.listSpans({ fromTime: T0, sort: { field: 'endTime', order: 'asc' } })).toEqual([]);
+    expect(data()).toEqual([]);
   });
 
-  it('UT-RET-074 getSession looks the session up in the range, then reads its traces (PPL)', async () => {
-    const { retriever, data } = pplStub(
-      (q) =>
-        q.includes('stats min')
-          ? result([{ name: 'traceId' }], [['t1'], ['t2']])
-          : result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'a' }), spanRow({ traceId: 't2', spanId: 'b' })]),
-      ['startTime', 'attributes.gen_ai.conversation.id', 'attributes.conversation_id'],
-    );
-    const session = await retriever.getSession('c', { startTime: T0 });
-    expect(session?.traces.map((t) => t.traceId)).toEqual(['t1', 't2']);
-    expect(data()[0]).toContain(
-      "where (`attributes.gen_ai.conversation.id` = 'c' or `attributes.conversation_id` = 'c') and startTime >= '2026-01-01 00:00:00.124' | stats min",
-    );
-    expect(data()[1]).toContain("where `traceId` in ('t1', 't2') and startTime >= '2026-01-01 00:00:00.124' | eval");
-    const missing = pplStub(() => result([], []), ['startTime']);
-    expect(await missing.retriever.getSession('c')).toBeUndefined();
+  it('UT-RET-091 pplFilter: a leading where is dropped, another command is rejected', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
+    await retriever.listSpans({ fromTime: T0, pplFilter: 'where durationInNanos > 5' });
+    await retriever.listSpans({ fromTime: T0, pplFilter: '  `name` = "a|b"  ' });
+    expect(data()[0]).toContain('where (durationInNanos > 5) and startTime');
+    expect(data()[1]).toContain('where (`name` = "a|b") and startTime');
+    await expect(retriever.listSpans({ pplFilter: 'a = 1 | head 5' })).rejects.toThrow(/a \| outside quotes/);
+    await expect(retriever.listSpans({ pplFilter: '| where  ' })).rejects.toThrow('pplFilter must be a boolean expression');
+    await expect(retriever.listSpans({ pplFilter: 5 as never })).rejects.toThrow('pplFilter must be a string');
   });
 
-  it('UT-RET-079 findEvaluatedTraceIds bounds the result time, when the index maps it (PPL)', async () => {
-    const fields = ['traceId', 'eventName', '@timestamp'];
-    const { retriever, data } = pplStub(() => result([{ name: 'traceId' }], [['t1']]), fields);
-    expect([...(await retriever.findEvaluatedTraceIds(['t1'], { startTime: T0, endTime: T1 }))]).toEqual(['t1']);
-    expect(data()[0]).toContain("`traceId` in ('t1') and `@timestamp` >= '2026-01-01 00:00:00.124' and `@timestamp` < '2026-01-01 00:00:01.000'");
-    const noTime = pplStub(() => result([{ name: 'traceId' }], [['t1']]), ['traceId', 'eventName']);
-    expect((await noTime.retriever.findEvaluatedTraceIds(['t1'], { startTime: T0 })).size).toBe(0);
-    expect(noTime.data()).toEqual([]);
+  it('UT-RET-082 getTrace and getSession match traces by span bounds, then read them whole (PPL)', async () => {
+    const counts: string[] = [];
+    const { retriever, data } = pplStub((q) => {
+      if (q.includes('stats count() as spans by traceId')) {
+        counts.push(q);
+        // A span starts before the from bound: the trace is out.
+        return result([{ name: 'traceId' }], q.includes('startTime < ') ? [['t1']] : []);
+      }
+      if (q.includes('stats min')) return result([{ name: 'traceId' }], [['t1'], ['t2']]);
+      return result(SPAN_SCHEMA, [spanRow({ traceId: 't2', spanId: 'b' })]);
+    }, ['startTime', 'endTime', 'attributes.gen_ai.conversation.id']);
+    expect(await retriever.getTrace('t1', { fromTime: T0 })).toBeUndefined();
+    expect(counts[0]).toBe(
+      "source=otel-v1-apm-span-* | where `traceId` = 't1' and startTime < '2026-01-01 00:00:00.124' | stats count() as spans by traceId | sort traceId | head 1",
+    );
+    const session = await retriever.getSession('c', { fromTime: T0 });
+    expect(session?.traces.map((t) => t.traceId)).toEqual(['t2']);
+    // Whole traces: the span read has no time bound.
+    expect(data().at(-1)).toBe(`source=otel-v1-apm-span-* | where \`traceId\` = 't2'${SPAN_SORT} | head 1000`);
+    // By the end: a trace ends in range when a span ends at or after fromTime, and none at or after toTime.
+    counts.length = 0;
+    await retriever.getTrace('t1', { timeField: 'endTime', fromTime: T0, toTime: T1 });
+    expect(counts.map((q) => q.match(/endTime >= '[^']*'/)?.[0])).toEqual(["endTime >= '2026-01-01 00:00:00.124'", "endTime >= '2026-01-01 00:00:01.000'"]);
+    // An unmapped time field: nothing has spans there, so no trace ends in the range.
+    const noEnd = pplStub(() => result([{ name: 'traceId' }], [['t1']]), ['startTime']);
+    expect(await noEnd.retriever.getTrace('t1', { timeField: 'endTime', fromTime: T0 })).toBeUndefined();
+  });
+
+  it('UT-RET-088 listTraces orders whole traces by their PPL bound, and listSessions groups them (PPL)', async () => {
+    const { retriever, data } = pplStub((q) => {
+      if (q.includes('stats count() as spans by traceId')) {
+        if (q.includes('isnotnull(`attributes.test.suite.run.id`)')) return result([{ name: 'traceId' }], [['t3']]);
+        if (q.includes('startTime < ')) return result([{ name: 'traceId' }], []);
+        return result([{ name: 'traceId' }], [['t1'], ['t2'], ['t3']]);
+      }
+      if (q.includes('stats min(startTime) as bound')) {
+        return result([{ name: 'bound', type: 'timestamp' }, { name: 'traceId' }], [['2026-01-01 00:00:00.5', 't1'], ['2026-01-01 00:00:00.5', 't2'], ['2026-01-01 00:00:01', 't3']]);
+      }
+      if (q.includes('stats min(startTime) as first_start')) return result([{ name: 'traceId' }], [['t1'], ['t2']]);
+      if (q.includes('isnotnull(`attributes.gen_ai.conversation.id`)')) {
+        return result(
+          [{ name: 'traceId' }, { name: 'spanId' }, { name: 'startTime', type: 'timestamp' }, { name: 'attributes', type: 'struct' }],
+          [['t2', 'b', '2026-01-01 00:00:00.5', { gen_ai: { conversation: { id: 's' } } }]],
+        );
+      }
+      return result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'a' }), spanRow({ traceId: 't2', spanId: 'b' })]);
+    }, MAPPED);
+    const traces = await retriever.listTraces({ fromTime: T0 });
+    // Same start: ties by trace id, newest (largest) first; the offline run t3 is left out.
+    expect(traces.map((t) => t.traceId)).toEqual(['t2', 't1']);
+    expect(data().some((q) => q.includes('stats min(startTime) as bound by traceId'))).toBe(true);
+    const sessions = await retriever.listSessions({ fromTime: T0 });
+    expect(sessions.map((s) => s.sessionId)).toEqual(['s']);
+    await retriever.listTraces({ fromTime: T0, sort: { field: 'endTime', order: 'asc' } });
+    expect(data().some((q) => q.includes('stats max(endTime) as bound by traceId'))).toBe(true);
   });
 });
 
 describe('a span read with no condition (PPL)', () => {
   it('UT-RET-075 has no where command (reachable when the default window is no bound)', async () => {
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
-    const spanDocs = (retriever as unknown as { _spanDocs: (q: { range: object }, limit: number) => Promise<unknown[]> })._spanDocs.bind(retriever);
-    expect(await spanDocs({ range: {} }, 5)).toEqual([]);
-    expect(data()[0]).toBe('source=otel-v1-apm-span-* | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 5');
+    const r = retriever as unknown as {
+      _spanDocs: (q: { range: object }, limit: number) => Promise<unknown[]>;
+      _traceIdsWhere: (ids: undefined, q: { range: object }) => Promise<Set<string>>;
+    };
+    expect(await r._spanDocs.call(retriever, { range: { field: 'startTime' } }, 5)).toEqual([]);
+    expect(data()[0]).toBe(`source=otel-v1-apm-span-*${' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId'} | head 5`);
+    await r._traceIdsWhere.call(retriever, undefined, { range: { field: 'startTime' } });
+    expect(data()[1]).toBe('source=otel-v1-apm-span-* | stats count() as spans by traceId | sort traceId | head 1000');
+  });
+});
+
+describe('PPL list read edge cases', () => {
+  const T0 = new Date('2026-01-01T00:00:00Z');
+  it('UT-RET-088 rows without a trace id, traces without a bound, and test runs on an index without the field (PPL)', async () => {
+    const { retriever } = pplStub((q) => {
+      if (q.includes('stats count() as spans by traceId')) {
+        return result([{ name: 'traceId' }], q.includes('startTime < ') ? [] : [[null], ['t1'], ['t2']]);
+      }
+      if (q.includes('as bound by traceId')) return result([{ name: 'bound', type: 'timestamp' }, { name: 'traceId' }], [['2026-01-01 00:00:01', null], ['2026-01-01 00:00:01', 't1']]);
+      return result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'a' }), spanRow({ traceId: 't2', spanId: 'b' })]);
+    }, ['startTime']);
+    // t2 has no bound (sorts last when newest first); no test run field: nothing is left out.
+    expect((await retriever.listTraces({ fromTime: T0 })).map((t) => t.traceId)).toEqual(['t1', 't2']);
+  });
+
+  it('UT-RET-074 a session filter in PPL, and none when the index maps no session field', async () => {
+    const mapped = ['startTime', 'attributes.gen_ai.conversation.id'];
+    const { retriever, data } = pplStub(
+      (q) => result([{ name: 'traceId' }], q.includes('startTime < ') || q.includes('conversation') ? [] : [['t1']]),
+      mapped,
+    );
+    await retriever.listTraces({ fromTime: T0, sessionId: ['s1', 's2'] });
+    expect(data().some((q) => q.includes("(`attributes.gen_ai.conversation.id` in ('s1', 's2'))"))).toBe(true);
+    const none = pplStub(() => result([{ name: 'traceId' }], [['t1']]), ['startTime']);
+    expect(await none.retriever.listTraces({ fromTime: T0, sessionId: 's1' })).toEqual([]);
+    expect(await none.retriever.listSessions({ fromTime: T0 })).toEqual([]);
+  });
+
+  it('UT-RET-076 list root spans by an end time the index does not map lists nothing (PPL)', async () => {
+    const { retriever, data } = pplStub(() => result([{ name: 'traceId' }], [['t']]), ['startTime', 'attributes.gen_ai.operation.name']);
+    vi.spyOn(console, 'info').mockImplementationOnce(() => {});
+    expect(await retriever.listRootSpans({ timeField: 'endTime', fromTime: T0 })).toEqual([]);
+    expect(data()).toEqual([]);
+  });
+
+  it('UT-RET-079 findEvaluatedTraceIds bounds the result time when the index maps it (PPL)', async () => {
+    const T1 = new Date('2026-01-01T00:00:01Z');
+    const { retriever, data } = pplStub(() => result([{ name: 'traceId' }], [['t1']]), ['traceId', 'eventName', '@timestamp']);
+    expect([...(await retriever.findEvaluatedTraceIds(['t1'], { fromTime: T0, toTime: T1 }))]).toEqual(['t1']);
+    expect(data()[0]).toContain("`traceId` in ('t1') and `@timestamp` >= '2026-01-01 00:00:00.000' and `@timestamp` < '2026-01-01 00:00:01.000'");
+    const noTime = pplStub(() => result([{ name: 'traceId' }], [['t1']]), ['traceId', 'eventName']);
+    expect((await noTime.retriever.findEvaluatedTraceIds(['t1'], { fromTime: T0 })).size).toBe(0);
   });
 });
