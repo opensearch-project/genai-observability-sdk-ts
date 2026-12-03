@@ -10,7 +10,7 @@ listed here has no test, or a test names an id that is not listed.
 |---|---|
 | UT-RET-001 | SigV4 signs every request with the region, service and credentials given |
 | UT-RET-002 | SigV4 shorthand signs with the default credential chain, in AWS_DEFAULT_REGION, else AWS_REGION |
-| UT-RET-003 | the SigV4 service is aoss for a *.aoss.amazonaws.com host, else es |
+| UT-RET-003 | the SigV4 service is aoss for a *.aoss.amazonaws.com or *.aoss-fips.amazonaws.com host, else es |
 | UT-RET-004 | SigV4 without a region fails at construction with the shared message |
 | UT-RET-005 | SigV4 when the default chain finds no credentials fails with the shared message |
 | UT-RET-006 | requestTimeout, maxRetries and clientOptions reach the client |
@@ -530,3 +530,4 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 |---|---|
 | UT-REG-044 | a second global register with invalid options throws, as a first one does |
 | UT-REG-045 | after the first setup is shut down, the next register is a first one: a new provider that becomes the global, without a warning |
+| UT-RET-092 | a credential chain failure other than finding no credentials (an expired SSO token, AccessDenied, an IMDS timeout) keeps its own message |

@@ -122,4 +122,30 @@ describe('credentials', () => {
     expect(error.message).toBe(NO_CREDENTIALS_MESSAGE);
     expect(String((error.cause as Error).message)).toContain('Could not load credentials');
   });
+
+  it.each([
+    ['an expired SSO token', 'The SSO session associated with this profile has expired or is otherwise invalid.'],
+    ['AccessDenied on the assumed role', 'User: arn:aws:iam::123456789012:user/u is not authorized to perform: sts:AssumeRole'],
+    ['an IMDS timeout', 'TimeoutError: socket hang up'],
+  ])('UT-RET-092 a chain failure other than "no credentials" (%s) keeps its own message', async (_kind, message) => {
+    optionalModules.credentialProviders = async () => ({
+      fromNodeProviderChain: () => async () => {
+        throw Object.assign(new Error(message), { name: 'CredentialsProviderError' });
+      },
+    });
+    const retriever = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1', queryLanguage: 'dsl', maxRetries: 0, auth: { type: 'awsSigV4', region: 'us-east-1' } });
+    const error = (await retriever.listRootSpans().catch((e: Error) => e)) as Error;
+    expect(error.message).toBe(`Loading AWS credentials failed: ${message}`);
+    expect((error.cause as Error).message).toBe(message);
+  });
+
+  it('UT-RET-092 a value that is not an Error keeps its text too', async () => {
+    optionalModules.credentialProviders = async () => ({
+      fromNodeProviderChain: () => async () => {
+        throw 'imds down';
+      },
+    });
+    const retriever = new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1', queryLanguage: 'dsl', maxRetries: 0, auth: { type: 'awsSigV4', region: 'us-east-1' } });
+    expect(((await retriever.listRootSpans().catch((e: Error) => e)) as Error).message).toBe('Loading AWS credentials failed: imds down');
+  });
 });

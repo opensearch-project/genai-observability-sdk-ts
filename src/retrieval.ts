@@ -412,7 +412,10 @@ export const NO_CREDENTIALS_MESSAGE =
 /** The client's default `maxRetries`. */
 const CLIENT_MAX_RETRIES = 3;
 
-/** @internal The SigV4 service of a host: `aoss` for OpenSearch Serverless, else `es`. */
+/**
+ * @internal The SigV4 service of a host: `aoss` for OpenSearch Serverless (also its FIPS
+ * endpoints, `*.aoss-fips.amazonaws.com`), else `es`.
+ */
 export function sigV4ServiceForHost(host: string): 'es' | 'aoss' {
   let hostname: string;
   try {
@@ -420,7 +423,7 @@ export function sigV4ServiceForHost(host: string): 'es' | 'aoss' {
   } catch {
     hostname = host;
   }
-  return /\.aoss\.amazonaws\.com\.?$/i.test(hostname) ? 'aoss' : 'es';
+  return /\.aoss(?:-fips)?\.amazonaws\.com\.?$/i.test(hostname) ? 'aoss' : 'es';
 }
 
 function sigV4Of(auth: OpenSearchTraceRetrieverOptions['auth']): RetrieverSigV4Auth | undefined {
@@ -577,6 +580,15 @@ async function loadSigner(): Promise<SignerFactory> {
 }
 
 /** The credentials function of a SigV4 config: the given ones, else the AWS SDK's default chain. */
+/**
+ * Whether `error` from the AWS SDK's default chain means that no provider found credentials:
+ * the chain's own error ("Could not load credentials from any providers"), a CredentialsProviderError.
+ */
+function isNoCredentialsError(error: unknown): boolean {
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return /Could not load credentials from any providers/i.test(String(message));
+}
+
 async function credentialsFunction(sigV4: RetrieverSigV4Auth): Promise<() => Promise<AwsCredentials>> {
   const given = sigV4.credentials;
   if (typeof given === 'function') return given;
@@ -596,7 +608,11 @@ async function credentialsFunction(sigV4: RetrieverSigV4Auth): Promise<() => Pro
     try {
       return await chain();
     } catch (error) {
-      throw new Error(NO_CREDENTIALS_MESSAGE, { cause: error });
+      // Only "no provider has credentials" is that: an expired SSO token, AccessDenied on an
+      // assumed role or an IMDS timeout keeps its own message.
+      if (isNoCredentialsError(error)) throw new Error(NO_CREDENTIALS_MESSAGE, { cause: error });
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Loading AWS credentials failed: ${message}`, { cause: error });
     }
   };
 }

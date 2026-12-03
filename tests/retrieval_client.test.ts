@@ -31,6 +31,10 @@ describe('sigV4ServiceForHost', () => {
     expect(sigV4ServiceForHost('https://abc123.us-east-1.aoss.amazonaws.com')).toBe('aoss');
     expect(sigV4ServiceForHost('https://ABC.us-east-1.AOSS.amazonaws.com:443/')).toBe('aoss');
     expect(sigV4ServiceForHost('https://search-d.us-east-1.es.amazonaws.com')).toBe('es');
+    // FIPS endpoints of OpenSearch Serverless.
+    expect(sigV4ServiceForHost('https://abc123.us-east-1.aoss-fips.amazonaws.com')).toBe('aoss');
+    expect(sigV4ServiceForHost('abc.us-gov-west-1.AOSS-FIPS.amazonaws.com')).toBe('aoss');
+    expect(sigV4ServiceForHost('https://search-d.us-east-1.es-fips.amazonaws.com')).toBe('es');
     expect(sigV4ServiceForHost('https://localhost:9200')).toBe('es');
     // Not a URL: matched as a host name.
     expect(sigV4ServiceForHost('abc.eu-west-1.aoss.amazonaws.com')).toBe('aoss');
