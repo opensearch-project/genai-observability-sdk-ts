@@ -284,7 +284,12 @@ describe('retryOnTimeout', () => {
     return {
       url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
       count: () => n,
-      close: () => new Promise((resolve) => server.close(resolve)),
+      // Node 18's close() waits for the client's keep-alive sockets; later versions close idle ones.
+      close: () =>
+        new Promise((resolve) => {
+          server.close(resolve);
+          server.closeAllConnections();
+        }),
     };
   }
   const read = (r: OpenSearchTraceRetriever) => r.listRootSpans();

@@ -155,6 +155,11 @@ export async function startSigV4Stub(
   return {
     url: `http://127.0.0.1:${address.port}`,
     received,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    // Node 18's close() waits for the client's keep-alive sockets; later versions close idle ones.
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
   };
 }

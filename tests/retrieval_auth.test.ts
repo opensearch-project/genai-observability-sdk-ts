@@ -41,7 +41,14 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
-afterAll(() => new Promise((resolve) => server.close(resolve)));
+// Node 18's close() waits for the client's keep-alive sockets; later versions close idle ones.
+afterAll(
+  () =>
+    new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    }),
+);
 
 describe('headers', () => {
   it('UT-RET-064 static headers are sent on every request, in both query languages', async () => {

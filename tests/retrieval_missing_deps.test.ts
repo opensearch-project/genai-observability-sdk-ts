@@ -8,6 +8,12 @@ import { NO_CREDENTIALS_MESSAGE, OpenSearchTraceRetriever, optionalModules } fro
 import { startSigV4Stub } from './helpers/sigv4.js';
 
 const real = { ...optionalModules };
+// The current @aws-sdk/credential-providers needs Node 20, so package managers skip this optional
+// dependency on Node 18: the real chain is read only where it is installed.
+const PROVIDERS_INSTALLED = await real.credentialProviders().then(
+  () => true,
+  () => false,
+);
 afterEach(() => {
   Object.assign(optionalModules, real);
   vi.unstubAllEnvs();
@@ -78,10 +84,19 @@ describe('optional dependencies', () => {
     }
   });
 
-  it('UT-RET-002 the real default chain reads credentials from the environment', async () => {
+  it.runIf(PROVIDERS_INSTALLED)('UT-RET-002 the real default chain reads credentials from the environment', async () => {
+    // Hermetic: environment credentials only, no profile files, SSO or instance metadata.
     vi.stubEnv('AWS_ACCESS_KEY_ID', 'AKIDENVEXAMPLE');
     vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'env-secret-key');
     vi.stubEnv('AWS_SESSION_TOKEN', 'env-token');
+    vi.stubEnv('AWS_EC2_METADATA_DISABLED', 'true');
+    vi.stubEnv('AWS_PROFILE', undefined);
+    vi.stubEnv('AWS_DEFAULT_PROFILE', undefined);
+    vi.stubEnv('AWS_CONFIG_FILE', '/nonexistent/aws-config');
+    vi.stubEnv('AWS_SHARED_CREDENTIALS_FILE', '/nonexistent/aws-credentials');
+    vi.stubEnv('AWS_WEB_IDENTITY_TOKEN_FILE', undefined);
+    vi.stubEnv('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', undefined);
+    vi.stubEnv('AWS_CONTAINER_CREDENTIALS_FULL_URI', undefined);
     const stub = await startSigV4Stub(
       { accessKeyId: 'AKIDENVEXAMPLE', secretAccessKey: 'env-secret-key', sessionToken: 'env-token', region: 'us-east-2', service: 'aoss' },
       { reply: () => ({}) },
