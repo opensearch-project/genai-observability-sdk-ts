@@ -153,8 +153,9 @@ export interface RegisterOptions {
    * Turn one off when you register it yourself. A function another
    * instrumentation already patched (your own `OpenAIInstrumentation`
    * enabled before register()) is left to it, with one warning; one you
-   * enable after register() takes the patch over, so a call is traced once. The instrumentations are process-wide: they send to the provider of the
-   * register() that turned them on last, a `setGlobal: false` one included. A package that is
+   * enable after register() takes the patch over, so a call is traced once. The instrumentations are process-wide and the first wins: they send to the
+   * provider of the register() that turned them on first (a `setGlobal: false` one included),
+   * and a later register() leaves them there until that provider is shut down. A package that is
    * not installed is skipped with an OTel `diag` debug message; one that fails to load or to
    * instrument logs one error (with the error and its stack) and is skipped: register() still
    * resolves.
@@ -174,7 +175,9 @@ export interface RegisterOptions {
    * OpenTelemetry's "first wins": while the provider of a first global register() is still the
    * global one, another global register() builds nothing, warns once per process
    * ("register() was already called; the first setup stays active. ...") and returns that first
-   * provider unchanged. Pass `setGlobal: false` for a separate pipeline.
+   * provider unchanged. To replace it, call `shutdown()` on it and `trace.disable()` first; the
+   * next register() then counts as first (the instrumentations move to it). Pass
+   * `setGlobal: false` for a separate pipeline.
    */
   setGlobal?: boolean;
   /**
@@ -493,7 +496,7 @@ function warnNoLogsDestinationOnce(): void {
 
 /** Logged once per process when register() is called again for the globals. */
 export const SECOND_REGISTER_MESSAGE =
-  "register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.";
+  "register() was already called; the first setup stays active. Call shutdown() on the returned provider and trace.disable() first to replace it, or use setGlobal: false for a separate pipeline.";
 
 let warnedSecondRegister = false;
 
@@ -746,6 +749,11 @@ interface InstrumentationLike {
 const instrumentations = new Map<string, InstrumentationLike>();
 /** Package#export keys that failed to load or enable: logged once, not tried again. */
 const failedInstrumentations = new Set<string>();
+/**
+ * The live provider each instrumentation (by package#export key) sends its spans to. First
+ * wins: a later call leaves it there, until register()'s provider is shut down.
+ */
+const instrumentationTargets = new Map<string, TracerProvider>();
 
 /** The specifier a Node resolver error names: `Cannot find module 'x'` / `Cannot find package 'x'`. */
 const NODE_MISSING_RE = /Cannot find (?:module|package) ['"]([^'"]+)['"]/;
@@ -878,8 +886,10 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
  * installed is skipped with a debug message (OTel `diag`); one that fails to load
  * (for example a release built for a newer `@opentelemetry/api`) or to instrument
  * logs an error once per process, with the error, naming the supported versions,
- * and never throws. Each package is instantiated once per process; a later call
- * only switches it to the new provider. Returns the package names that are on.
+ * and never throws. Each package is instantiated once per process, and the first
+ * call wins: while the provider it sends to is live (a register() provider not shut
+ * down), a later call leaves it there and logs "Already instrumented: <package>" at
+ * debug. Returns the package names that are on.
  *
  * Patching happens when the instrumented library is loaded, so this must run
  * before the library is imported (see https://github.com/opensearch-project/genai-observability-sdk-ts/blob/main/docs/configuration.md#load-order).
@@ -893,6 +903,12 @@ export async function autoInstrument(
     const key = instrumentationKey(spec);
     if (failedInstrumentations.has(key)) continue;
     let instrumentation = instrumentations.get(key);
+    if (instrumentation?.isEnabled?.() === true && instrumentationTargets.has(key)) {
+      // First wins (OTel Python's BaseInstrumentor is a singleton): it keeps its provider.
+      diag.debug(`Already instrumented: ${spec.packageName}`);
+      enabled.push(spec.packageName);
+      continue;
+    }
     if (!instrumentation) {
       instrumentation = await loadInstrumentation(spec);
       if (!instrumentation) continue;
@@ -901,10 +917,12 @@ export async function autoInstrument(
     try {
       // What registerInstrumentations({ instrumentations, tracerProvider }) does.
       instrumentation.setTracerProvider(provider);
+      instrumentationTargets.set(key, provider);
       if (instrumentation.isEnabled?.() !== true) instrumentation.enable();
     } catch (err) {
       // A patch error (an incompatible, already loaded library) must not fail register().
       instrumentations.delete(key);
+      instrumentationTargets.delete(key);
       instrumentationFailed(spec, `failed to instrument: ${reasonOf(err)}`, err);
       continue;
     }
@@ -1028,11 +1046,20 @@ export async function register(
     chainLoggerProvider(provider, loggerProvider);
   }
 
+  // Once shut down, the provider no longer holds the instrumentations: the next register() takes them.
+  const shutdownProvider = provider.shutdown.bind(provider);
+  provider.shutdown = async () => {
+    for (const [key, target] of instrumentationTargets) {
+      if (target === provider) instrumentationTargets.delete(key);
+    }
+    await shutdownProvider();
+  };
+
   const specs = instrumentationsFor(options.autoInstrument);
   if (specs.length > 0) {
     try {
-      // The process-wide instrumentations send to the pipeline that turned them on last,
-      // also a setGlobal: false one.
+      // The process-wide instrumentations stay with the live pipeline that turned them on
+      // first, also a setGlobal: false one.
       await autoInstrument(provider, specs);
     } catch (err) {
       // autoInstrument() logs per package; this only guards register() itself.

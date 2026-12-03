@@ -5,7 +5,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { Readable } from 'node:stream';
-import { diag, DiagLogLevel } from '@opentelemetry/api';
+import { diag, DiagLogLevel, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { register, autoInstrument } from '../src/register.js';
 
@@ -62,36 +62,49 @@ describe('register() auto-instrumentation', () => {
     expect(chat[0].attributes['gen_ai.usage.input_tokens']).toBe(3);
   });
 
-  it('UT-AUTO-008 does not patch twice when register() runs again, and follows the newest global provider', async () => {
-    const first = new InMemorySpanExporter();
-    const second = new InMemorySpanExporter();
-    const p1 = await register({ exporter: first, batch: false, logs: false, setGlobal: false });
-    provider = await register({ exporter: second, batch: false, logs: false });
-    await chatWithOpenAI();
-    // Read before shutdown: an InMemorySpanExporter forgets its spans when shut down.
-    expect(first.getFinishedSpans()).toHaveLength(0);
-    expect(second.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat')).toHaveLength(1);
-    await p1.shutdown();
-  });
-
-  it('UT-AUTO-008 a side pipeline (setGlobal: false) with auto-instrumentation instruments with its own provider; autoInstrument: false leaves them', async () => {
-    const primary = new InMemorySpanExporter();
-    const debug = new InMemorySpanExporter();
-    const quiet = new InMemorySpanExporter();
-    provider = await register({ exporter: primary, batch: false, logs: false });
-    const side = await register({ exporter: debug, batch: false, logs: false, setGlobal: false });
-    const untouched = await register({ exporter: quiet, batch: false, logs: false, setGlobal: false, autoInstrument: false });
+  it('UT-AUTO-008 the first register() wins: a later one, global or not, does not patch twice or repoint; autoInstrument: false leaves them', async () => {
     const chats = (e: InMemorySpanExporter) => e.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat');
+    const debug = vi.fn();
+    diag.setLogger({ debug, verbose() {}, info() {}, warn() {}, error() {} }, DiagLogLevel.DEBUG);
+    const side = new InMemorySpanExporter();
+    const main = new InMemorySpanExporter();
+    const quiet = new InMemorySpanExporter();
+    // A setGlobal: false pipeline that registers first instruments with its provider.
+    const p1 = await register({ exporter: side, batch: false, logs: false, setGlobal: false });
+    trace.disable();
+    provider = await register({ exporter: main, batch: false, logs: false });
+    const p3 = await register({ exporter: quiet, batch: false, logs: false, setGlobal: false });
     try {
       await chatWithOpenAI();
       // Read before shutdown: an InMemorySpanExporter forgets its spans when shut down.
-      expect(chats(debug)).toHaveLength(1);
-      expect(chats(primary)).toHaveLength(0);
+      expect(chats(side)).toHaveLength(1);
+      expect(chats(main)).toHaveLength(0);
       expect(chats(quiet)).toHaveLength(0);
+      expect(debug.mock.calls.map((c) => String(c[0]))).toContain('Already instrumented: @opentelemetry/instrumentation-openai');
     } finally {
-      await side.shutdown();
-      await untouched.shutdown();
+      diag.disable();
+      await p3.shutdown();
+      await p1.shutdown();
+      trace.disable();
     }
+  });
+
+  it('UT-AUTO-008 after shutdown() and trace.disable(), the next register() counts as first and takes the instrumentations', async () => {
+    const chats = (e: InMemorySpanExporter) => e.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const first = new InMemorySpanExporter();
+    const second = new InMemorySpanExporter();
+    const p1 = await register({ exporter: first, batch: false, logs: false });
+    await chatWithOpenAI();
+    expect(chats(first)).toHaveLength(1);
+    await p1.shutdown();
+    trace.disable();
+    provider = await register({ exporter: second, batch: false, logs: false });
+    expect(provider).not.toBe(p1);
+    await chatWithOpenAI();
+    expect(chats(second)).toHaveLength(1);
+    expect(warn.mock.calls.flat().some((m) => String(m).includes('already called'))).toBe(false);
+    trace.disable();
   });
 
   it('UT-AUTO-001 patches the AWS SDK with autoInstrument: { awsSdk: true }: a Bedrock Converse call becomes a span', async () => {

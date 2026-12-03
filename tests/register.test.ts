@@ -857,7 +857,7 @@ describe('register - custom span exporter without a logs destination', () => {
     expect(secondSpans.getFinishedSpans()).toEqual([]);
     expect(warnSpy.mock.calls).toEqual([[`[opensearch-genai-observability-sdk-ts] ${SECOND_REGISTER_MESSAGE}`]]);
     expect(SECOND_REGISTER_MESSAGE).toBe(
-      'register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.',
+      'register() was already called; the first setup stays active. Call shutdown() on the returned provider and trace.disable() first to replace it, or use setGlobal: false for a separate pipeline.',
     );
     const sideSpans = new InMemorySpanExporter();
     const side = await register({ exporter: sideSpans, batch: false, logs: false, setGlobal: false, autoInstrument: false });

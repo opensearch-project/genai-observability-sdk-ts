@@ -112,16 +112,16 @@ describe('register() auto-instrumentation into OpenSearch', () => {
       const again = await register({ endpoint: OTLP_HTTP_URL, serviceName: unique('it-auto-ignored'), autoInstrument: { awsSdk: true } });
       expect(again).toBe(first);
       expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
-        '[opensearch-genai-observability-sdk-ts] register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.',
+        '[opensearch-genai-observability-sdk-ts] register() was already called; the first setup stays active. Call shutdown() on the returned provider and trace.disable() first to replace it, or use setGlobal: false for a separate pipeline.',
       ]);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it('IT-AUTO-007 a register() after the globals are reset takes the instrumentations; { awsSdk: true } adds Bedrock', async () => {
+  it('IT-AUTO-007 after shutdown() and trace.disable(), a new register() takes the instrumentations; { awsSdk: true } adds Bedrock', async () => {
+    // The documented replace path: the first setup is shut down and the globals reset.
     await first.shutdown();
-    // OpenTelemetry's "first wins": only after a reset is a new global register() a first one.
     trace.disable();
     second = (await register({
       endpoint: OTLP_HTTP_URL,
@@ -142,30 +142,24 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     expect(attrs(bedrock)['gen_ai.usage.input_tokens']).toBe(5);
   });
 
-  it('IT-AUTO-008 a setGlobal: false pipeline with auto-instrumentation instruments with its own provider', async () => {
+  it('IT-AUTO-008 a later setGlobal: false pipeline leaves the instrumentations on the live global one', async () => {
     const debug = new InMemorySpanExporter();
     const side = await register({ exporter: debug, batch: false, logs: false, setGlobal: false, autoInstrument: true });
     try {
       await agentCalling('side_agent', chat)();
       // Read before shutdown: an InMemorySpanExporter forgets its spans when shut down.
-      const chats = debug.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat');
-      expect(chats.map((s) => s.attributes['gen_ai.request.model'])).toEqual(['mock-gpt']);
+      expect(debug.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat')).toEqual([]);
     } finally {
       await side.shutdown();
     }
-    // Handed back to the global pipeline, the next call is traced there.
-    await autoInstrument(second);
-    await chat();
     await second.forceFlush();
     const spans = await waitFor(
       () => spansOf(secondService),
-      (s) => s.filter((d) => attrs(d)['gen_ai.request.model'] === 'mock-gpt').length >= 2,
-      { what: 'the call after the hand back, on the global pipeline' },
+      (s) => s.some((d) => d['name'] === 'invoke_agent side_agent') && s.filter((d) => attrs(d)['gen_ai.request.model'] === 'mock-gpt').length >= 2,
+      { what: 'the side call on the global pipeline' },
     );
-    // The side call went to the side pipeline only: its agent span is in OpenSearch, its chat span is not.
     const sideAgent = spans.find((d) => d['name'] === 'invoke_agent side_agent')!;
-    expect(sideAgent).toBeDefined();
-    expect(spans.filter((d) => d['parentSpanId'] === sideAgent['spanId'])).toEqual([]);
+    expect(spans.filter((d) => d['parentSpanId'] === sideAgent['spanId']).map((d) => d['name'])).toEqual(['chat mock-gpt']);
   });
 
   it('IT-AUTO-003 autoInstrument() skips a package that is not installed (debug) and logs an error for one that fails to load', async () => {
