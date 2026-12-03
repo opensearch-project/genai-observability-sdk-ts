@@ -54,7 +54,7 @@
   },
   "UT-AUTO-005": {
     "languages": ["py"],
-    "reason": "The TypeScript SDK has no instrumentor discovery: a library that is not installed is skipped quietly (UT-AUTO-002), so there is nothing to warn about."
+    "reason": "The TypeScript SDK has no instrumentor discovery: a library that is not installed is skipped with a debug message (UT-AUTO-002), so there is nothing to warn about."
   },
   "UT-AUTO-007": {
     "languages": ["ts"],
