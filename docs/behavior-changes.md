@@ -1,0 +1,38 @@
+# Behavior changes
+
+Release-notes list for the next release, relative to the previous one. Only one change is breaking: it adds a value to an output type. The others change defaults or behavior and keep every signature.
+
+## Breaking change
+
+- **New `scored` case status.** `TestCaseStatus` (the `resultStatus` of a case in `evaluate()` and `Benchmark` results) has a new value, `"scored"`. A case whose scores carry no pass/fail verdict now has the status `"scored"`, where it was `"pass"`. Code that switches on the status needs a branch for it.
+
+## Behavior changes
+
+### Trace retrieval (`OpenSearchTraceRetriever`)
+
+- **PPL by default.** Reads go through PPL (`POST /_plugins/_ppl`). Pass `queryLanguage: "dsl"` to read through `_search` as before. A cluster without the SQL/PPL plugin fails the first read with `OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, or pass queryLanguage: 'dsl'`.
+- **15-minute default window.** List reads (`listRootSpans()`, `listSpans()`, `listTraces()`, `listSessions()`) without `fromTime` / `toTime` (or `since`) read the last 15 minutes, not all time. Pass `fromTime` for a longer window. Reads by id (`getTrace()`, `getSession()`) have no default window.
+- **Offline runs left out by default.** `listRootSpans()` and `listTraces()` leave out traces of offline runs (roots that carry `test.suite.run.id`, from `evaluate()` and `Benchmark.case()`): `excludeTestRuns` defaults to `true`. Pass `excludeTestRuns: false` to list them.
+- **Agent roots only.** `listRootSpans()` no longer lists marked model or tool spans as roots, such as a traced judge's `chat` span.
+- **Ordering and paging.** `listRootSpans()` orders traces by their newest matching span, to the nanosecond, ties by trace id, in both query languages. Reads page through all rows (PPL with a keyset, DSL with `search_after`), so they are no longer capped by `plugins.query.size_limit` or `index.max_result_window`.
+- **Defaults aligned with the Python SDK.** `getTraces()` reads up to 10000 spans by default (was 1000). Duplicate and blank names in `agentName` and `services` are dropped; a list that is then empty is no filter. A service filter on an index that does not map `serviceName` matches nothing.
+- **`clientOptions.headers` rejected.** Pass `headers` to the retriever instead; `clientOptions` also rejects the other options the retriever sets (`node`, `nodes`, `ssl`, `auth`, `requestTimeout`, `maxRetries`, `Connection`, `Transport`).
+- **Missing client package fails at construction.** Without `@opensearch-project/opensearch`, `new OpenSearchTraceRetriever()` throws the install hint (unless you pass `client`), where it threw at the first read.
+- **`getTraces()` is deprecated.** It still works and warns once; use `getTrace()`, `listSpans()` or `listTraces()`. `since` is a deprecated alias of `fromTime`.
+
+### Setup (`register()`)
+
+- **One global setup ("first wins").** While the provider of the first global `register()` is still the global tracer provider, another `register()` with `setGlobal: true` (the default) replaces nothing: it logs `register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.` once and returns the first provider. Before, a second call replaced the logs pipeline and the agent defaults while the tracer provider stayed the first one. Use `setGlobal: false` for a separate pipeline.
+- **Config errors fail at setup.** `register()` throws for a `protocol` that contradicts the URL scheme (`Conflicting protocol: ...`) and for `sigv4` values or keys it does not support, which it accepted before.
+- **Service identity from the environment.** `service.name` is `serviceName`, else `projectName`, else `OTEL_SERVICE_NAME`, else `OPENSEARCH_PROJECT`, else `"unknown_service"`; `service.version` is `serviceVersion`, else `OTEL_SERVICE_VERSION`.
+- **Auto-instrumentation logs at OpenTelemetry's levels.** A package that is not installed is a debug message through OTel `diag` (`Skipped instrumentor <package>: library not importable (...)`). One that fails to load or to instrument is logged with `console.error`, once per process, with the error and its stack, where it was a `console.warn`. Nothing throws.
+- **A `setGlobal: false` pipeline takes the instrumentations.** With `autoInstrument` on (the default), the instrumentations send to the provider of the `register()` that turned them on last, a `setGlobal: false` one included. Pass `autoInstrument: false` to a side pipeline to keep them on the main one.
+- **Baggage copied onto spans.** `register()` adds a span processor that copies the baggage entries `gen_ai.conversation.id`, `user.id` and `gen_ai.agent.version` (and the metadata keys of `propagateAttributes()`) onto every span. More keys with `register({ baggageKeyPredicate })`.
+
+### Evaluation and telemetry calls
+
+- **`scored` not counted as passed.** A case with no pass/fail verdict is no longer counted in `passCount`; `BenchmarkSummary` adds `scoredCount` and `passRate` (pass / (pass + fail)).
+- **Bad telemetry input warns instead of throwing.** `score()` with a `spanId` and no `traceId` ignores both ids and warns once (it threw). `Benchmark.log()` warns once for trace or span ids that are not hex and sends the results without trace context. `Benchmark.close()` is idempotent: a second call returns the same summary (it threw). `observe()` skips an input or output that JSON cannot represent instead of recording `"[object Object]"`.
+- **Default `score()` level.** The level defaults to `"span"` for a result on an evaluated span, then `"trace"` for a trace id alone, then `"session"` for a conversation id alone. An explicit level wins.
+- **Pass/fail label over a threshold.** `score()` warns once per evaluation name when a pass/fail label wins over a threshold that disagrees.
+- **Shared warning without `addSpanProcessor`.** `evaluate()` and `Benchmark.case()` on a global tracer provider that cannot take span processors (OTel JS 2.x) warn once: `evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes`.
