@@ -880,6 +880,8 @@ describe('register - custom span exporter without a logs destination', () => {
     await expect(register({ exporter: new InMemorySpanExporter(), logExporter: new InMemoryLogRecordExporter(), timeoutMillis: -1 })).resolves.toBe(first);
     await expect(register({ timeoutMillis: -1 })).rejects.toThrow(/timeoutMillis must be a positive number/);
     await expect(register({ endpoint: 'grpc://c:4317', sigv4: true })).rejects.toThrow(/sigv4 signs OTLP\/HTTP/);
+    // The logs signal alone, behind a custom span exporter.
+    await expect(register({ exporter: new InMemorySpanExporter(), logsEndpoint: 'grpc://c:4317', sigv4: true })).rejects.toThrow(/logs resolved to gRPC/);
     // Valid options still return the first setup.
     expect(await register({ exporter: new InMemorySpanExporter(), logs: false })).toBe(first);
     warnSpy.mockRestore();
