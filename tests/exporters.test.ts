@@ -148,6 +148,12 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(make().region).toBe('ca-central-1;x');
     process.env.AWS_PROFILE = 'third';
     expect(make().region).toBe('il-central-1');
+    // A value that starts with # or ; is a comment: no region from that line.
+    writeFileSync(join(dir, 'cfg'), '[profile fourth]\nregion=#us-east-1\n[profile fifth]\nregion =;eu-west-3\nregion = eu-south-2\n');
+    process.env.AWS_PROFILE = 'fourth';
+    expect(make).toThrow(NO_REGION_MESSAGE);
+    process.env.AWS_PROFILE = 'fifth';
+    expect(make().region).toBe('eu-south-2');
     rmSync(dir, { recursive: true, force: true });
   });
 

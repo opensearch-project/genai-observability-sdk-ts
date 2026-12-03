@@ -9,7 +9,7 @@
 
 import { context, propagation, ROOT_CONTEXT, SpanKind } from '@opentelemetry/api';
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { enrich, observe, Op, OpenSearchTraceRetriever, propagateAttributes, register, SESSION_ID_KEY, USER_ID_KEY } from '../src/index.js';
 import { attrs, OPENSEARCH_URL, OTLP_HTTP_URL, spansOf, unique, waitFor } from './helpers.js';
 
@@ -96,3 +96,78 @@ describe.each(['dsl', 'ppl'] as const)('propagateAttributes (%s)', (queryLanguag
     expect(traces).toHaveLength(2);
   });
 });
+
+describe('propagateAttributes on generators and invalid values', () => {
+  const GEN = unique('it-prop-gen');
+  const SESSION_GEN = unique('session-gen');
+  let provider: BasicTracerProvider;
+
+  beforeAll(async () => {
+    provider = (await register({ endpoint: OTLP_HTTP_URL, serviceName: GEN, autoInstrument: false, batch: false, setGlobal: false, logs: false })) as unknown as BasicTracerProvider;
+  });
+  afterAll(async () => {
+    await provider?.shutdown();
+  });
+
+  it('IT-PRP-003 a streaming agent (sync and async generators) stamps the spans of every step, and they reach OpenSearch', async () => {
+    const tracer = provider.getTracer('it-prop-gen');
+    const stream = propagateAttributes({ sessionId: SESSION_GEN, userId: 'gen-user', metadata: { 'app.step': 1 } }, function* () {
+      tracer.startSpan('gen step 1').end();
+      yield 'a';
+      tracer.startSpan('gen step 2').end();
+      yield 'b';
+    });
+    expect([...stream]).toEqual(['a', 'b']);
+    const asyncStream = propagateAttributes({ sessionId: SESSION_GEN }, async function* () {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      tracer.startSpan('async gen step').end();
+      yield 'c';
+    });
+    const got: string[] = [];
+    for await (const item of asyncStream) got.push(item);
+    expect(got).toEqual(['c']);
+    // A consumer that stops early, or throws into the stream: the body's cleanup runs in the scope.
+    const early = propagateAttributes({ sessionId: SESSION_GEN }, async function* () {
+      try {
+        yield 1;
+        yield 2;
+      } finally {
+        tracer.startSpan('async gen cleanup').end();
+      }
+    });
+    for await (const n of early) if (n === 1) break;
+    const thrown = propagateAttributes({ sessionId: SESSION_GEN }, async function* () {
+      try {
+        yield 1;
+      } catch {
+        tracer.startSpan('async gen caught').end();
+      }
+    });
+    await thrown.next();
+    await thrown.throw(new Error('stop'));
+    await provider.forceFlush();
+    const spans = await waitFor(() => spansOf(GEN), (s) => s.length >= 5, { what: 'the generator spans' });
+    for (const span of spans) expect(attrs(span)['gen_ai.conversation.id']).toBe(SESSION_GEN);
+    expect(attrs(spans.find((s) => s['name'] === 'gen step 1')!)).toMatchObject({ 'user.id': 'gen-user', 'app.step': '1' });
+  });
+
+  it('IT-PRP-004 invalid values are dropped with a warning and the call goes on', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(
+        propagateAttributes(
+          { sessionId: 'x'.repeat(201), userId: 5 as never, metadata: { 'gen_ai.conversation.id': 'no', ' ': 'blank', ok: 'yes' } },
+          () => 'ran',
+        ),
+      ).toBe('ran');
+      expect(propagateAttributes({ metadata: [] as never }, () => 1)).toBe(1);
+      const text = warn.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(text).toContain('propagateAttributes(): dropped');
+      expect(text).toContain('the SDK sets this key');
+      expect(text).toContain('metadata must be an object');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+

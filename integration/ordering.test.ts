@@ -10,6 +10,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OpenSearchTraceRetriever } from '../src/index.js';
+import { WALK_LIMITS } from '../src/retrieval.js';
 import { OPENSEARCH_URL, unique } from './helpers.js';
 
 const MANY = unique('it-order-many');
@@ -112,6 +113,26 @@ describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLangu
   it('IT-RET-049 list sessions finds the newest session when every span carries the session id and the window holds more spans than one read', async () => {
     const sessions = await read(SESSIONS).listSessions({ ...ALL_TIME, maxSessions: 1 });
     expect(sessions.map((s) => [s.sessionId, s.traces.map((t) => t.traceId)])).toEqual([['s-new', ['new']]]);
+  });
+
+  it('IT-RET-051 the walk takes the filters and the session id, every sort order, and stops at its cap marking the last result', async () => {
+    const r = read(SESSIONS);
+    expect((await r.listSessions({ ...ALL_TIME, sessionId: 's-old', maxSessions: 1 })).map((s) => s.sessionId)).toEqual(['s-old']);
+    expect((await r.listTraces({ ...ALL_TIME, sessionId: 's-new' })).map((t) => t.traceId)).toEqual(['new']);
+    expect((await r.listTraces({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'startTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['new']);
+    expect((await r.listTraces({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'endTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['new']);
+    expect((await r.listTraces({ ...ALL_TIME, timeField: 'endTime', maxTraces: 1, sort: { field: 'endTime', order: 'desc' } })).map((t) => t.traceId)).toEqual(['new']);
+    const saved = { ...WALK_LIMITS };
+    WALK_LIMITS.maxSpans = 50;
+    try {
+      // Oldest first reads every span: the cap is reached among the old traces.
+      const capped = await r.listTraces({ ...ALL_TIME, maxTraces: 50, sort: { field: 'startTime', order: 'asc' } });
+      expect(capped.at(-1)?.truncated).toBe(true);
+      const sessions = await r.listSessions({ ...ALL_TIME, maxSessions: 5, sort: { field: 'startTime', order: 'asc' } });
+      expect(sessions.at(-1)?.truncated).toBe(true);
+    } finally {
+      Object.assign(WALK_LIMITS, saved);
+    }
   });
 
   it('IT-RET-050 with a to time, roots are ordered by their newest span in the range', async () => {

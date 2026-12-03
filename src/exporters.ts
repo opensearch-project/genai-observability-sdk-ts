@@ -67,8 +67,8 @@ function homeDirectory(): string {
  * @internal The region of the profile in the AWS shared config file, as botocore and the AWS
  * SDKs read it, or undefined when there is none. The file is AWS_CONFIG_FILE (a leading `~/` is
  * the home directory), else ~/.aws/config; the profile AWS_DEFAULT_PROFILE, else AWS_PROFILE,
- * else `default` (botocore's order). A `#` or `;` starts a comment at the start of a line or
- * after whitespace (`a#b` is a value).
+ * else `default` (botocore's order). A `#` or `;` starts a comment at the start of a line, at the
+ * start of a value, or after whitespace (`a#b` is a value).
  */
 export function sharedConfigRegion(): string | undefined {
   const configured = process.env.AWS_CONFIG_FILE;
@@ -93,8 +93,12 @@ export function sharedConfigRegion(): string | undefined {
       continue;
     }
     if (!inProfile) continue;
-    const entry = /^region\s*=\s*(\S+)$/.exec(line);
-    if (entry) return entry[1];
+    // A comment also starts at the start of the value (`region=#x` sets no region).
+    const entry = /^region\s*=(.*)$/.exec(line);
+    if (entry) {
+      const value = entry[1].replace(/^\s*[#;].*$/, '').trim();
+      if (/^\S+$/.test(value)) return value;
+    }
   }
   return undefined;
 }
