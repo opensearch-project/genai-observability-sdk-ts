@@ -59,7 +59,8 @@ function matches(doc: Doc, query: Doc | undefined): boolean {
       const raw = valueOf(doc, field);
       if (raw === undefined) return false;
       // Numbers compare as numbers, times to the nanosecond.
-      const key = (v: unknown) => (typeof v === 'number' ? v : nanos(v));
+      const time = field === 'startTime' || field === 'endTime' || field === '@timestamp';
+      const key = (v: unknown) => (typeof v === 'number' && !time ? v : nanos(v));
       const value = key(raw);
       return (
         (bounds.gte === undefined || value >= key(bounds.gte)) &&
@@ -77,16 +78,26 @@ function matches(doc: Doc, query: Doc | undefined): boolean {
 }
 
 /** Nanoseconds since the epoch of an ISO time, as a sortable string (like date_nanos). */
+/**
+ * A time as epoch nanoseconds (a string of digits that sorts like the time), as OpenSearch sorts a
+ * date_nanos field: ISO with Z or an offset (+00:00), or epoch milliseconds (a number).
+ */
 function nanos(value: unknown): string {
-  const m = /^(.*?)(?:\.(\d+))?Z$/.exec(String(value ?? ''));
+  if (typeof value === 'number') return `${String(Math.floor(value / 1000)).padStart(12, '0')}${String((value % 1000) * 1_000_000).padStart(9, '0')}`;
+  const m = /^(.*?)(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(String(value ?? ''));
   if (!m) return '';
-  return `${String(Date.parse(`${m[1]}Z`) / 1000).padStart(12, '0')}${(m[2] ?? '').padEnd(9, '0')}`;
+  return `${String(Date.parse(`${m[1]}${m[3]}`) / 1000).padStart(12, '0')}${(m[2] ?? '').padEnd(9, '0')}`;
+}
+
+/** A time as epoch milliseconds (aggregations give min / max that way). */
+function millis(value: unknown): number {
+  return typeof value === 'number' ? value : Date.parse(String(value));
 }
 
 function sortKey(doc: Doc, sort: Doc[]): unknown[] {
   return sort.map((s) => {
     const [field] = Object.keys(s);
-    return field === 'startTime' ? nanos(doc[field]) : String(valueOf(doc, field) ?? '');
+    return field === 'startTime' || field === 'endTime' ? nanos(doc[field]) : String(valueOf(doc, field) ?? '');
   });
 }
 
@@ -138,7 +149,7 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
             bucket[name] = { buckets: keys.map(([key, doc_count]) => ({ key, doc_count })) };
             continue;
           }
-          const times = group.map((d) => valueOf(d, field)).filter((v) => v !== undefined).map((v) => Date.parse(String(v)));
+          const times = group.map((d) => valueOf(d, field)).filter((v) => v !== undefined).map(millis);
           bucket[name] = { value: fn === 'min' ? Math.min(...times) : Math.max(...times) };
         }
         return bucket;

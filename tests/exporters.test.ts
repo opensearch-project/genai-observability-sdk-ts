@@ -70,6 +70,7 @@ describe('AWSSigV4OTLPExporter', () => {
     delete process.env.AWS_DEFAULT_REGION;
     delete process.env.AWS_REGION;
     delete process.env.AWS_PROFILE;
+    delete process.env.AWS_DEFAULT_PROFILE;
   });
 
   afterEach(() => {
@@ -126,6 +127,27 @@ describe('AWSSigV4OTLPExporter', () => {
     delete process.env.HOME;
     process.env.USERPROFILE = join(dir, 'home');
     expect(make().region).toBe('me-south-1');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('UT-EXP-017 shared config: AWS_DEFAULT_PROFILE before AWS_PROFILE, a leading ~/ in AWS_CONFIG_FILE, comments only at line start or after whitespace', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk-aws-config-'));
+    mkdirSync(join(dir, '.aws'), { recursive: true });
+    writeFileSync(
+      join(dir, 'cfg'),
+      '# a comment line\n[profile first]\nregion = us-east-2 # trailing comment\n[profile second]\nregion=ca-central-1;x\n[profile third]\n; region = ignored\nregion = il-central-1\t;comment\n',
+    );
+    process.env.HOME = dir;
+    process.env.AWS_CONFIG_FILE = '~/cfg';
+    const make = () => new AWSSigV4OTLPExporter({ endpoint: 'https://pipeline.osis.amazonaws.com/v1/traces' });
+    process.env.AWS_PROFILE = 'second';
+    process.env.AWS_DEFAULT_PROFILE = 'first';
+    expect(make().region).toBe('us-east-2');
+    delete process.env.AWS_DEFAULT_PROFILE;
+    // ; not after whitespace is part of the value.
+    expect(make().region).toBe('ca-central-1;x');
+    process.env.AWS_PROFILE = 'third';
+    expect(make().region).toBe('il-central-1');
     rmSync(dir, { recursive: true, force: true });
   });
 

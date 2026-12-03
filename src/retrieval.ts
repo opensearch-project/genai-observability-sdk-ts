@@ -583,7 +583,6 @@ async function loadSigner(): Promise<SignerFactory> {
   return signer as SignerFactory;
 }
 
-/** The credentials function of a SigV4 config: the given ones, else the AWS SDK's default chain. */
 /**
  * Whether `error` from the AWS SDK's default chain means that no provider found credentials:
  * the chain's own error ("Could not load credentials from any providers"), a CredentialsProviderError.
@@ -593,6 +592,7 @@ function isNoCredentialsError(error: unknown): boolean {
   return /Could not load credentials from any providers/i.test(String(message));
 }
 
+/** The credentials function of a SigV4 config: the given ones, else the AWS SDK's default chain. */
 async function credentialsFunction(sigV4: RetrieverSigV4Auth): Promise<() => Promise<AwsCredentials>> {
   const given = sigV4.credentials;
   if (typeof given === 'function') return given;
@@ -775,6 +775,16 @@ function keysetAfter(keys: Array<{ field: string; desc?: boolean }>, row: Record
 function timeKey(value: unknown): string {
   const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z?$/.exec(String(value ?? ''));
   return m ? `${m[1]} ${m[2]}.${(m[3] ?? '').padEnd(9, '0')}` : String(value ?? '');
+}
+
+/**
+ * The ISO time of a DSL sort value of a time field: epoch milliseconds (a date) or nanoseconds
+ * (date_nanos), as a number or a string of digits, to the millisecond (what the walk compares).
+ */
+function sortValueTime(value: unknown): string {
+  const n = Number(value);
+  // Nanoseconds since the epoch are above 1e15; milliseconds stay below it until the year 33658.
+  return new Date(Math.abs(n) >= 1e15 ? Math.floor(n / 1e6) : n).toISOString();
 }
 
 function compareDesc(a: string, b: string): number {
@@ -1679,9 +1689,13 @@ export class OpenSearchTraceRetriever {
       if (qualifying.length > 0) {
         // Aggregations give times to the millisecond in both languages, so both order alike.
         const found = await this._traceBounds(qualifying, sort.field);
-        // A trace deleted since it was found has no bound: it sorts last.
-        for (const id of qualifying) bounds.set(id, found.get(id) ?? '');
-        picked.push(...qualifying);
+        // A trace deleted since it was found has no bound: it takes no slot.
+        for (const id of qualifying) {
+          const bound = found.get(id);
+          if (bound === undefined) continue;
+          bounds.set(id, bound);
+          picked.push(id);
+        }
         picked.sort(order);
       }
       // A trace not seen yet has its bound at or past the cursor: the traces strictly before it
@@ -1741,7 +1755,9 @@ export class OpenSearchTraceRetriever {
         if (hits.length === 0) return;
         const docs = hits.map((hit) => hit['_source'] as Record<string, unknown>);
         after = hits[hits.length - 1]['sort'] as unknown[];
-        if (!(await take(docs, docs[docs.length - 1][sort.field]))) return;
+        // The cursor from the hit's sort value, which OpenSearch normalizes (epoch milliseconds for
+        // a date, nanoseconds for date_nanos), not from _source, whatever format the document has.
+        if (!(await take(docs, sortValueTime(after[0])))) return;
       }
     }
     const where = await this._pplSpanWhere(q, sort.field);
@@ -2301,8 +2317,9 @@ export class OpenSearchTraceRetriever {
     // a range, a span after it must not move (or cut) a trace.
     // (List reads are always bounded: by the range, else the default window.)
     const inRange = pickRoots(await this._pplSpans(`${where}${since} and ${pplIn(TRACE_ID_FIELD, traceIds)}`, MAX_CANDIDATES));
-    // Step 1 picked each trace by a matching span in the range, which this read finds again.
-    const newest = (id: string) => inRange.get(id)!.newest;
+    // Step 1 picked each trace by a matching span in the range, which this read normally finds
+    // again; past the read's cap, or after a deletion between the reads, the newest at any time.
+    const newest = (id: string) => (inRange.get(id) ?? byTrace.get(id)!).newest;
     const ordered = traceIds
       .filter((id) => byTrace.has(id))
       .sort((x, y) => compareDesc(newest(x), newest(y)) || compareDesc(x, y));

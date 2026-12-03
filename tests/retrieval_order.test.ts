@@ -54,6 +54,19 @@ describe('listTraces() order', () => {
   });
 });
 
+describe('listTraces() time formats', () => {
+  it('UT-RET-099 the walk cursor comes from the sort value, whatever format _source has (epoch milliseconds, an offset)', async () => {
+    // t-long starts first but has the newest span; t-short starts later: t-short is the newest trace.
+    const asMillis = (d: Doc) => ({ ...d, startTime: Date.parse(String(d['startTime'])), endTime: Date.parse(String(d['endTime'])) });
+    const asOffset = (d: Doc) => ({ ...d, startTime: String(d['startTime']).replace('Z', '+00:00'), endTime: String(d['endTime']).replace('Z', '+00:00') });
+    const docs = [span('t-long', 't-long-0', 0), span('t-long', 't-long-1', 500), span('t-short', 't-short-0', 100)];
+    for (const shape of [asMillis, asOffset]) {
+      const r = new OpenSearchTraceRetriever({ client: { search: fakeSearch(docs.map(shape)) }, queryLanguage: 'dsl', pageSize: 1 });
+      expect((await r.listTraces({ ...ALL, maxTraces: 1 })).map((t) => t.traceId)).toEqual(['t-short']);
+    }
+  });
+});
+
 describe('listTraces() span budget', () => {
   const docs = ['a', 'b', 'c'].flatMap((t, i) => [0, 1, 2].map((n) => span(t, `${t}-${n}`, i * 100 + n)));
 

@@ -348,6 +348,19 @@ describe('listRootSpans (PPL)', () => {
     expect(roots.map((r) => r.traceId)).toEqual(['t1', 't2']);
   });
 
+  it('UT-RET-097 a trace the in-range read does not return again (its cap, or a deletion) is ordered by its newest span at any time, without an error', async () => {
+    const { retriever } = pplStub((q) => {
+      if (q.includes('stats max')) return traceIdsResult(['t1', 't2']);
+      if (q.includes("startTime < '2026-01-01 00:10:00.000'")) return result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'r1', start: '2026-01-01 00:02:00' })]);
+      return result(SPAN_SCHEMA, [
+        spanRow({ traceId: 't1', spanId: 'r1', start: '2026-01-01 00:02:00' }),
+        spanRow({ traceId: 't2', spanId: 'r2', start: '2026-01-01 00:01:00' }),
+      ]);
+    });
+    const roots = await retriever.listRootSpans({ fromTime: new Date('2026-01-01T00:00:00Z'), toTime: new Date('2026-01-01T00:10:00Z'), maxResults: 2 });
+    expect(roots.map((r) => r.traceId)).toEqual(['t1', 't2']);
+  });
+
   it('UT-RET-020 lists test runs when asked, and a single agent name', async () => {
     const { retriever, data } = pplStub((q) =>
       q.includes('stats') ? traceIdsResult(['t1']) : result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'r' })]),
@@ -794,7 +807,7 @@ describe('a span read with no condition (PPL)', () => {
     expect(unmapped.data()).toEqual([]);
   });
 
-  it('UT-RET-094 the walk stops once the head of the order is settled; a trace with no bound sorts last (PPL)', async () => {
+  it('UT-RET-094 the walk stops once the head of the order is settled; a trace with no bound takes no slot (PPL)', async () => {
     const walk = (q: string) => q.includes('| eval sdk_page_key = cast(startTime as string) | sort - sdk_page_key');
     const { retriever, data } = pplStub((q) => {
       if (walk(q)) {
@@ -812,7 +825,7 @@ describe('a span read with no condition (PPL)', () => {
         if (q.includes('startTime < ')) return result([{ name: 'traceId' }], []);
         return result([{ name: 'traceId' }], [['t2'], ['t1'], ['t0']]);
       }
-      // t0 has no bound (deleted since): it sorts last.
+      // t0 has no bound (deleted since): it takes no slot.
       if (q.includes('as bound by traceId')) {
         return result([{ name: 'bound', type: 'timestamp' }, { name: 'traceId' }], [['2026-01-01 00:00:05', 't2'], ['2026-01-01 00:00:01', 't1']]);
       }
@@ -824,7 +837,7 @@ describe('a span read with no condition (PPL)', () => {
     expect(data().filter(walk)).toHaveLength(1);
     const r = retriever as unknown as { _orderedTraceIds: (q: object, sort: object, enough: () => Promise<boolean>) => Promise<string[]> };
     const all = await r._orderedTraceIds.call(retriever, { range: { field: 'startTime', fromTime: new Date('2026-01-01T00:00:00Z') } }, { field: 'startTime', order: 'desc' }, async () => false);
-    expect(all).toEqual(['t2', 't1', 't0']);
+    expect(all).toEqual(['t2', 't1']);
   });
 
   it('UT-RET-096 list sessions of a given session id reads one session id per trace among them (PPL)', async () => {
@@ -856,8 +869,9 @@ describe('PPL list read edge cases', () => {
       if (q.includes('as bound by traceId')) return result([{ name: 'bound', type: 'timestamp' }, { name: 'traceId' }], [['2026-01-01 00:00:01', null], ['2026-01-01 00:00:01', 't1']]);
       return result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'a' }), spanRow({ traceId: 't2', spanId: 'b' })]);
     }, ['startTime']);
-    // t2 has no bound (sorts last when newest first); no test run field: nothing is left out.
-    expect((await retriever.listTraces({ fromTime: T0 })).map((t) => t.traceId)).toEqual(['t1', 't2']);
+    // t2 has no bound (deleted since it was found): it takes no slot; no test run field: nothing else is left out.
+    expect((await retriever.listTraces({ fromTime: T0 })).map((t) => t.traceId)).toEqual(['t1']);
+    expect((await retriever.listTraces({ fromTime: T0, sort: { field: 'startTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['t1']);
   });
 
   it('UT-RET-074 a session filter in PPL, and none when the index maps no session field', async () => {
