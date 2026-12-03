@@ -129,6 +129,11 @@ export interface SpanRecord {
 export interface TraceRecord {
   traceId: string;
   spans: SpanRecord[];
+  /**
+   * True when `maxSpans` cut this trace's spans. In listTraces() it is the last trace returned:
+   * the traces after it were not read. Absent otherwise.
+   */
+  truncated?: true;
 }
 
 export interface SessionRecord {
@@ -232,14 +237,13 @@ export function mapSpanDoc(doc: Record<string, unknown>): SpanRecord {
   const { inputMessages, outputMessages } = extractMessagesFromDoc(doc);
 
   return {
-    traceId: String(doc['traceId'] ?? doc['trace_id'] ?? ''),
-    spanId: String(doc['spanId'] ?? doc['span_id'] ?? ''),
-    parentSpanId: String(
-      doc['parentSpanId'] ?? doc['parent_span_id'] ?? '',
-    ),
+    // The Data Prepper span document fields (camelCase); the reads query these fields only.
+    traceId: String(doc['traceId'] ?? ''),
+    spanId: String(doc['spanId'] ?? ''),
+    parentSpanId: String(doc['parentSpanId'] ?? ''),
     name: String(doc['name'] ?? ''),
-    startTime: String(doc['startTime'] ?? doc['start_time'] ?? ''),
-    endTime: String(doc['endTime'] ?? doc['end_time'] ?? ''),
+    startTime: String(doc['startTime'] ?? ''),
+    endTime: String(doc['endTime'] ?? ''),
     operationName: String(attrs['gen_ai.operation.name'] ?? ''),
     agentName: String(attrs['gen_ai.agent.name'] ?? ''),
     agentVersion: String(attrs['gen_ai.agent.version'] ?? ''),
@@ -1013,8 +1017,6 @@ interface SpanQuery {
   excludeTestRuns?: boolean;
   /** Only spans that carry a test run id. */
   testRunsOnly?: boolean;
-  /** Only spans that carry a session id. */
-  withSession?: boolean;
 }
 
 /** The string filters and the span fields they match, in one place. */
@@ -1145,14 +1147,6 @@ function dslFilters(q: SpanQuery): { filter: Record<string, unknown>[]; mustNot:
     filter.push({
       bool: {
         should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({ terms: { [field]: q.sessionIds } })),
-        minimum_should_match: 1,
-      },
-    });
-  }
-  if (q.withSession) {
-    filter.push({
-      bool: {
-        should: [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS].map((field) => ({ exists: { field } })),
         minimum_should_match: 1,
       },
     });
@@ -1479,7 +1473,7 @@ export class OpenSearchTraceRetriever {
     const size = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
     const range = rangeOf(options);
     if (bounded(range) && !(await this._tracesInRange([traceId], range)).has(traceId)) return undefined;
-    return groupByTrace(await this._spanDocs({ traceIds: [traceId], range: NO_RANGE }, size))[0];
+    return (await this._wholeTraces([traceId], size))[0];
   }
 
   /**
@@ -1634,30 +1628,135 @@ export class OpenSearchTraceRetriever {
 
   /**
    * The ids of the whole traces a list read selects: traces with a span matching the filters,
-   * whose start (or end, per `timeField`) is in the range, without offline runs when asked,
-   * newest first (by trace start, ties by trace id), at most `limit`.
+   * whose start (or end, per `timeField`) is in the range, without offline runs when asked, in
+   * the order of `sort` (by trace start, the earliest span start, or trace end, the latest span
+   * end; ties by trace id), at most `limit`.
+   *
+   * The candidates come from a walk over the spans in the `sort` order, so the first traces
+   * found are near the head of the order whatever the size of the window. A trace not yet seen
+   * has its bound at or past the walk's cursor (all its spans come later in the walk), so the walk
+   * stops once `limit` traces qualify and the cursor is past the last of them, at the
+   * millisecond the aggregations give bounds to.
    */
   private async _listTraceIds(q: SpanQuery, limit: number, sort: ListSort): Promise<string[]> {
+    const ids = await this._orderedTraceIds(q, sort, async (settled) => settled.length >= limit);
+    return ids.slice(0, limit);
+  }
+
+  /**
+   * The traces `_listTraceIds()` selects, in order, walking until `enough(settled)` is true for
+   * the settled head of the order (the traces no trace not seen yet can come before), or the
+   * spans run out. Returns every trace found, ordered.
+   */
+  private async _orderedTraceIds(q: SpanQuery, sort: ListSort, enough: (settled: string[]) => Promise<boolean>): Promise<string[]> {
     const filters: SpanQuery = { ...q, range: NO_RANGE, excludeTestRuns: false };
-    let ids: string[];
-    if (bounded(q.range)) {
-      // Any trace in range has a span with its time field in the range.
-      const near = [...(await this._traceIdsWhere(q.traceIds, { traceIds: q.traceIds, range: q.range }))];
-      const matching = [...(await this._traceIdsWhere(near, filters))];
-      const inRange = await this._tracesInRange(matching, q.range);
-      ids = matching.filter((id) => inRange.has(id));
-    } else {
-      ids = [...(await this._traceIdsWhere(q.traceIds, filters))];
+    const range = q.range;
+    // Spans that can belong to a trace in range: with the range on the walk's own field, the
+    // trace's bounding span is in it; on the other field, only the side every span keeps.
+    const walkRange: Range =
+      !bounded(range) || range.field === sort.field
+        ? range
+        : range.field === 'startTime'
+          ? { field: 'startTime', fromTime: range.fromTime }
+          : { field: 'endTime', toTime: range.toTime };
+    const desc = sort.order === 'desc';
+    const seen = new Set<string>();
+    const picked: string[] = [];
+    const bounds = new Map<string, string>();
+    const ms = (key: string) => key.slice(0, 23);
+    const order = (x: string, y: string) =>
+      (desc ? 1 : -1) * (compareDesc(bounds.get(x)!, bounds.get(y)!) || compareDesc(x, y));
+    await this._walkSpans({ traceIds: q.traceIds, range: walkRange }, sort, async (docs, cursor) => {
+      const fresh: string[] = [];
+      for (const doc of docs) {
+        const id = String(doc[TRACE_ID_FIELD]);
+        if (!seen.has(id)) {
+          seen.add(id);
+          fresh.push(id);
+        }
+      }
+      const qualifying = await this._qualifyingTraces(fresh, filters, range, q.excludeTestRuns === true);
+      if (qualifying.length > 0) {
+        // Aggregations give times to the millisecond in both languages, so both order alike.
+        const found = await this._traceBounds(qualifying, sort.field);
+        // A trace deleted since it was found has no bound: it sorts last.
+        for (const id of qualifying) bounds.set(id, found.get(id) ?? '');
+        picked.push(...qualifying);
+        picked.sort(order);
+      }
+      // A trace not seen yet has its bound at or past the cursor: the traces strictly before it
+      // (at the millisecond) are settled.
+      const at = ms(timeKey(cursor));
+      const settledCount = picked.findIndex((id) => (desc ? ms(bounds.get(id)!) <= at : ms(bounds.get(id)!) >= at));
+      const settled = settledCount === -1 ? picked : picked.slice(0, settledCount);
+      return !(await enough(settled));
+    });
+    return picked;
+  }
+
+  /**
+   * The traces of `traceIds`, in order, with a span matching `filters`, whose start (or end) is
+   * in `range`, and without a test run id when `excludeTestRuns`.
+   */
+  private async _qualifyingTraces(traceIds: string[], filters: SpanQuery, range: Range, excludeTestRuns: boolean): Promise<string[]> {
+    if (traceIds.length === 0) return [];
+    const matching = await this._traceIdsWhere(traceIds, filters);
+    let ids = traceIds.filter((id) => matching.has(id));
+    if (bounded(range) && ids.length > 0) {
+      const inRange = await this._tracesInRange(ids, range);
+      ids = ids.filter((id) => inRange.has(id));
     }
-    if (q.excludeTestRuns && ids.length > 0) {
+    if (excludeTestRuns && ids.length > 0) {
       const runs = await this._traceIdsWhere(ids, { range: NO_RANGE, testRunsOnly: true });
       ids = ids.filter((id) => !runs.has(id));
     }
-    // Aggregations give times to the millisecond in both languages, so both order alike.
-    const bounds = await this._traceBounds(ids, sort.field);
-    const sign = sort.order === 'desc' ? 1 : -1;
-    ids.sort((x, y) => sign * (compareDesc(bounds.get(x) ?? '', bounds.get(y) ?? '') || compareDesc(x, y)));
-    return ids.slice(0, limit);
+    return ids;
+  }
+
+  /**
+   * Walk the spans a query matches in the order of `sort` (ties by trace and span id), a page
+   * of `pageSize` at a time, until `take(page, cursor)` returns false or the spans run out.
+   * `cursor` is the sort field of the page's last span.
+   */
+  private async _walkSpans(
+    q: SpanQuery,
+    sort: ListSort,
+    take: (docs: Record<string, unknown>[], cursor: unknown) => Promise<boolean>,
+  ): Promise<void> {
+    const desc = sort.order === 'desc';
+    if (this._queryLanguage === 'dsl') {
+      const { client, search } = await this._search();
+      const order = [
+        { [sort.field]: { order: sort.order, unmapped_type: 'date' } },
+        { traceId: { order: sort.order } },
+        { spanId: { order: sort.order } },
+      ];
+      let after: unknown[] | undefined;
+      for (;;) {
+        const response = await search.call(client, {
+          index: this._index,
+          body: { size: this._pageSize, query: this._dslSpanQuery(q), sort: order, ...(after ? { search_after: after } : {}) },
+        });
+        const hits = (responseBody(response)['hits'] as Record<string, unknown>)['hits'] as Record<string, unknown>[];
+        if (hits.length === 0) return;
+        const docs = hits.map((hit) => hit['_source'] as Record<string, unknown>);
+        after = hits[hits.length - 1]['sort'] as unknown[];
+        if (!(await take(docs, docs[docs.length - 1][sort.field]))) return;
+      }
+    }
+    const where = await this._pplSpanWhere(q, sort.field);
+    if (where === undefined) return;
+    const keys = [{ field: PPL_KEY, desc }, { field: TRACE_ID_FIELD, desc }, { field: 'spanId', desc }];
+    const prefix = `source=${this._index}${where === null ? '' : ` | where ${where}`} | eval ${PPL_KEY} = cast(${sort.field} as string)`;
+    const order = keys.map((k) => `${k.desc ? '- ' : ''}${k.field}`).join(', ');
+    let last: Record<string, unknown> | undefined;
+    for (;;) {
+      const next = last ? ` | where ${keysetAfter(keys, last)}` : '';
+      const rows = pplRows(await this._ppl(`${prefix}${next} | sort ${order} | head ${this._pageSize}`));
+      if (rows.length === 0) return;
+      last = rows[rows.length - 1];
+      if (!(await take(rows, last[PPL_KEY]))) return;
+    }
   }
 
   /**
@@ -1675,9 +1774,79 @@ export class OpenSearchTraceRetriever {
       maxTraces,
       sortOf(options.sort, 'desc'),
     );
-    if (ids.length === 0) return [];
-    const byTrace = new Map(groupByTrace(await this._spanDocs({ traceIds: ids, range: NO_RANGE }, maxSpans)).map((t) => [t.traceId, t]));
-    return ids.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!);
+    return this._wholeTraces(ids, maxSpans);
+  }
+
+  /**
+   * The traces of `traceIds`, in that order, each with its spans (earliest first), within a
+   * budget of `maxSpans` spans in all. A trace the budget cuts is returned with
+   * `truncated: true`, and the traces after it are not read: no trace is dropped silently.
+   */
+  private async _wholeTraces(traceIds: string[], maxSpans: number): Promise<TraceRecord[]> {
+    const traces: TraceRecord[] = [];
+    let budget = maxSpans;
+    for (const traceId of traceIds) {
+      const docs = await this._spanDocs({ traceIds: [traceId], range: NO_RANGE }, budget + 1);
+      // A trace found by the walk has spans; one deleted since is skipped.
+      if (docs.length === 0) continue;
+      const cut = docs.length > budget;
+      const trace: TraceRecord = { traceId, spans: docs.slice(0, budget).map(mapSpanDoc) };
+      if (cut) trace.truncated = true;
+      traces.push(trace);
+      budget -= trace.spans.length;
+      if (cut) break;
+    }
+    return traces;
+  }
+
+  /**
+   * One session id per trace of `traceIds` (`gen_ai.conversation.id`, else an older SDK's
+   * attribute; among `sessionIds` when given), read by aggregation, `pageSize` traces at a time.
+   */
+  private async _sessionIdsOf(traceIds: string[], sessionIds?: string[]): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    const fields = [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS];
+    for (let i = 0; i < traceIds.length; i += this._pageSize) {
+      const chunk = traceIds.slice(i, i + this._pageSize);
+      for (const field of fields) {
+        const todo = chunk.filter((id) => !found.has(id));
+        if (todo.length === 0) break;
+        if (this._queryLanguage === 'dsl') {
+          const { client, search } = await this._search();
+          const filter: Record<string, unknown>[] = [{ terms: { [TRACE_ID_FIELD]: todo } }, { exists: { field } }];
+          if (sessionIds) filter.push({ terms: { [field]: sessionIds } });
+          const response = await search.call(client, {
+            index: this._index,
+            body: {
+              size: 0,
+              query: { bool: { filter } },
+              aggs: { by_trace: { terms: { field: TRACE_ID_FIELD, size: todo.length }, aggs: { session: { terms: { field, size: 1 } } } } },
+            },
+          });
+          const aggs = responseBody(response)['aggregations'] as Record<string, unknown> | undefined;
+          const buckets = (aggs!['by_trace'] as Record<string, unknown>)['buckets'] as Record<string, unknown>[];
+          for (const b of buckets) {
+            const session = ((b['session'] as Record<string, unknown> | undefined)?.['buckets'] as Record<string, unknown>[] | undefined)?.[0];
+            if (session !== undefined && String(session['key']) !== '') found.set(String(b['key']), String(session['key']));
+          }
+        } else {
+          if (!(await this._mapped(this._index, field))) continue;
+          const match = sessionIds ? pplEq(field, sessionIds) : `isnotnull(${fld(field)}) and ${fld(field)} != ''`;
+          const rows = await this._pplKeyset(
+            `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, todo)} and ${match} | stats count() as spans by traceId, ${fld(field)}`,
+            // One row per trace is enough: the next page starts after the last trace.
+            [{ field: TRACE_ID_FIELD }],
+            MAX_ROWS_PER_CALL,
+          );
+          for (const row of rows) {
+            const traceId = String(row[TRACE_ID_FIELD]);
+            const value = row[field] ?? (row['attributes'] as Record<string, unknown> | undefined)?.[field.slice('attributes.'.length)];
+            if (value !== undefined && value !== null && !found.has(traceId)) found.set(traceId, String(value));
+          }
+        }
+      }
+    }
+    return found;
   }
 
   /**
@@ -1693,25 +1862,25 @@ export class OpenSearchTraceRetriever {
     let budget = limitOf('maxSpans', options.maxSpans, MAX_ROWS_PER_CALL);
     const range = rangeOf(options, true);
     const q = queryOf(options, range, true, this._queryLanguage);
-    // The session ids of the selected traces, in the order of their first trace in the sort.
-    const traceIds = await this._listTraceIds({ ...q, sessionIds: undefined }, MAX_ROWS_PER_CALL, sortOf(options.sort, 'desc'));
-    const sessionIds: string[] = [];
-    if (traceIds.length > 0) {
-      const docs = await this._spanDocs({ traceIds, sessionIds: q.sessionIds, withSession: true, range: NO_RANGE }, MAX_ROWS_PER_CALL);
-      const sessionOf = new Map<string, string>();
-      for (const doc of docs) {
-        // The query asks for spans with a session id, so they have attributes.
-        const attrs = doc['attributes'] as Record<string, unknown>;
-        const id = [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS]
-          .map((f) => attrs[f.slice('attributes.'.length)])
-          .find((v) => v !== undefined && v !== '');
-        if (id !== undefined && !sessionOf.has(String(doc[TRACE_ID_FIELD]))) sessionOf.set(String(doc[TRACE_ID_FIELD]), String(id));
+    // The session ids of the selected traces, in the order of their first trace in the sort: the
+    // walk goes on until maxSessions sessions are settled (one session id per trace, read by
+    // aggregation, so a session whose every span carries its id costs one row per trace).
+    const sessionOf = new Map<string, string | undefined>();
+    const sessionsIn = async (traceIds: string[]) => {
+      const unknown = traceIds.filter((id) => !sessionOf.has(id));
+      if (unknown.length > 0) {
+        const found = await this._sessionIdsOf(unknown, q.sessionIds);
+        for (const id of unknown) sessionOf.set(id, found.get(id));
       }
+      const ids: string[] = [];
       for (const traceId of traceIds) {
         const id = sessionOf.get(traceId);
-        if (id !== undefined && !sessionIds.includes(id)) sessionIds.push(id);
+        if (id !== undefined && !ids.includes(id)) ids.push(id);
       }
-    }
+      return ids;
+    };
+    const traceIds = await this._orderedTraceIds({ ...q, sessionIds: undefined }, sortOf(options.sort, 'desc'), async (settled) => (await sessionsIn(settled)).length >= maxSessions);
+    const sessionIds = await sessionsIn(traceIds);
     const sessions: SessionRecord[] = [];
     for (const sessionId of sessionIds.slice(0, maxSessions)) {
       if (budget <= 0) break;
@@ -1849,11 +2018,11 @@ export class OpenSearchTraceRetriever {
     const need = async (field: string) => this._mapped(index, field);
     const conditions: string[] = [];
     if (q.traceIds) conditions.push(pplEq(TRACE_ID_FIELD, q.traceIds));
-    if (q.sessionIds || q.withSession) {
+    if (q.sessionIds) {
+      const sessionIds = q.sessionIds;
       const fields = [...(await this._mappedFields(index, [CONVERSATION_FIELD, ...LEGACY_CONVERSATION_FIELDS]))];
       if (fields.length === 0) return undefined;
-      const one = (f: string) => (q.sessionIds ? pplEq(f, q.sessionIds) : `isnotnull(${fld(f)})`);
-      conditions.push(`(${fields.map(one).join(' or ')})`);
+      conditions.push(`(${fields.map((f) => pplEq(f, sessionIds)).join(' or ')})`);
     }
     if (q.testRunsOnly) {
       if (!(await need(TEST_RUN_FIELD))) return undefined;
@@ -2128,9 +2297,15 @@ export class OpenSearchTraceRetriever {
     // agent root, else its earliest marked span; the traces are ordered by their newest matching
     // span, to the nanosecond, then by trace id, as DSL orders them.
     const byTrace = pickRoots(await this._pplSpans(`${where} and ${pplIn(TRACE_ID_FIELD, traceIds)}`, MAX_CANDIDATES));
+    // The order is by the newest matching span in the range, as step 1 and DSL pick them: with
+    // a range, a span after it must not move (or cut) a trace.
+    // (List reads are always bounded: by the range, else the default window.)
+    const inRange = pickRoots(await this._pplSpans(`${where}${since} and ${pplIn(TRACE_ID_FIELD, traceIds)}`, MAX_CANDIDATES));
+    // Step 1 picked each trace by a matching span in the range, which this read finds again.
+    const newest = (id: string) => inRange.get(id)!.newest;
     const ordered = traceIds
       .filter((id) => byTrace.has(id))
-      .sort((x, y) => compareDesc(byTrace.get(x)!.newest, byTrace.get(y)!.newest) || compareDesc(x, y));
+      .sort((x, y) => compareDesc(newest(x), newest(y)) || compareDesc(x, y));
     return ordered.slice(0, f.maxResults).map((id) => byTrace.get(id)!.doc);
   }
 
@@ -2254,7 +2429,7 @@ class SpanList {
 
   add(docs: Record<string, unknown>[]): void {
     for (const doc of docs) {
-      const id = JSON.stringify([doc[TRACE_ID_FIELD] ?? doc['trace_id'], doc['spanId'] ?? doc['span_id']]);
+      const id = JSON.stringify([doc[TRACE_ID_FIELD], doc['spanId']]);
       if (this.seen.has(id)) continue;
       this.seen.add(id);
       this.items.push(doc);

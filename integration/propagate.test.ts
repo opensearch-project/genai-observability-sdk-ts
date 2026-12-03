@@ -7,7 +7,7 @@
  * another service in the W3C baggage header.
  */
 
-import { context, propagation, SpanKind } from '@opentelemetry/api';
+import { context, propagation, ROOT_CONTEXT, SpanKind } from '@opentelemetry/api';
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { enrich, observe, Op, OpenSearchTraceRetriever, propagateAttributes, register, SESSION_ID_KEY, USER_ID_KEY } from '../src/index.js';
@@ -40,7 +40,8 @@ beforeAll(async () => {
   });
   /** The downstream service: extracts the request headers and handles the call. */
   const backend = (headers: Record<string, string>) =>
-    context.with(propagation.extract(context.active(), headers), () =>
+    // From the root context, as in another process: only the headers carry anything.
+    context.with(propagation.extract(ROOT_CONTEXT, headers), () =>
       back.getTracer('backend').startActiveSpan('POST /search', { kind: SpanKind.SERVER }, (span) => {
         span.end();
       }),

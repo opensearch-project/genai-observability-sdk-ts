@@ -5,7 +5,7 @@
  * An in-memory stand-in for the `_search` API, enough for the queries OpenSearchTraceRetriever
  * sends: bool (filter, should + minimum_should_match, must_not), term, terms, range (gte, lt),
  * exists, constant_score; sort with search_after; size; and the by_trace terms aggregation
- * (with a min sub-aggregation, ordered by it). Documents keep attribute keys flat, as Data
+ * (with min, max and terms sub-aggregations, ordered by the first start). Documents keep attribute keys flat, as Data
  * Prepper writes them (`attributes['gen_ai.agent.name']`).
  */
 
@@ -21,6 +21,14 @@ function valueOf(doc: Doc, field: string): unknown {
     }
   }
   return field.split('.').reduce<unknown>((o, k) => (o as Doc | undefined)?.[k], doc);
+}
+
+/** The values of a terms query as a Set, built once per query array (a fast lookup on big indexes). */
+const valueSets = new WeakMap<unknown[], Set<unknown>>();
+function setOf(values: unknown[]): Set<unknown> {
+  let set = valueSets.get(values);
+  if (!set) valueSets.set(values, (set = new Set(values)));
+  return set;
 }
 
 function matches(doc: Doc, query: Doc | undefined): boolean {
@@ -44,7 +52,7 @@ function matches(doc: Doc, query: Doc | undefined): boolean {
     }
     case 'terms': {
       const [[field, values]] = Object.entries(spec);
-      return (values as unknown[]).includes(valueOf(doc, field));
+      return setOf(values as unknown[]).has(valueOf(doc, field));
     }
     case 'range': {
       const [[field, bounds]] = Object.entries(spec) as [[string, { gte?: unknown; lt?: unknown; lte?: unknown }]];
@@ -118,6 +126,18 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
         for (const [name, spec] of Object.entries(sub ?? {})) {
           const [[fn, { field }]] = Object.entries(spec);
           if (name === 'first_start') continue;
+          if (fn === 'terms') {
+            // A terms sub-aggregation: the most frequent values, ties by value.
+            const counts = new Map<string, number>();
+            for (const d of group) {
+              const v = valueOf(d, field);
+              if (v !== undefined) counts.set(String(v), (counts.get(String(v)) ?? 0) + 1);
+            }
+            const size = (spec[fn] as unknown as { size?: number }).size ?? 10;
+            const keys = [...counts].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).slice(0, size);
+            bucket[name] = { buckets: keys.map(([key, doc_count]) => ({ key, doc_count })) };
+            continue;
+          }
           const times = group.map((d) => valueOf(d, field)).filter((v) => v !== undefined).map((v) => Date.parse(String(v)));
           bucket[name] = { value: fn === 'min' ? Math.min(...times) : Math.max(...times) };
         }

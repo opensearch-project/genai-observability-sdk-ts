@@ -127,7 +127,7 @@ Integration scenarios the Python SDK tested without an id. Same rules as above.
 | IT-RET-026 | offline runs in a service are not listed as its traffic, and are listed on request |
 | IT-RET-027 | the logs index has no agent roots, traces or evaluated spans, in both languages |
 | IT-RET-028 | a tiny request timeout times out |
-| IT-RET-029 | snake_case span ids and times are read, in both languages |
+| IT-RET-029 | a document's snake_case span ids and times are not read, in both languages |
 | IT-RET-030 | a conversation is found by the attribute older SDK versions wrote, in both languages |
 | IT-RET-031 | getting traces by a trace id returns that trace |
 | IT-RET-032 | an unknown conversation or trace id returns nothing |
@@ -330,6 +330,15 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | ID | Scenario |
 |---|---|
 | IT-AUTO-012 | the standard disabled/enabled instrumentation env vars are honored, and an explicit option wins over them |
+
+## Added in round 11 (review fixes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-RET-047 | list traces returns the head of its order with more traces in the window than one aggregation returns, in both languages |
+| IT-RET-048 | the span budget of list traces reads traces in result order; a cut trace is marked truncated and none is dropped silently |
+| IT-RET-049 | list sessions finds the newest session when every span carries the session id and the window holds more spans than one read |
+| IT-RET-050 | with a to time, roots are ordered by their newest span in the range, in both languages |
 
 ## Python only (integrations with other Python libraries)
 

@@ -228,20 +228,15 @@ describe('mapSpanDoc', () => {
     expect(span.model).toBe('gpt-4-turbo');
   });
 
-  it('UT-RET-032 supports snake_case field names', () => {
-    const doc = {
+  it('UT-RET-032 reads span ids and times from the Data Prepper (camelCase) fields only; snake_case fields are not read', () => {
+    const span = mapSpanDoc({
       trace_id: 'trace-2',
       span_id: 'span-2',
       parent_span_id: 'parent-2',
       start_time: '2024-01-01T00:00:00Z',
       end_time: '2024-01-01T00:00:01Z',
-    };
-    const span = mapSpanDoc(doc);
-    expect(span.traceId).toBe('trace-2');
-    expect(span.spanId).toBe('span-2');
-    expect(span.parentSpanId).toBe('parent-2');
-    expect(span.startTime).toBe('2024-01-01T00:00:00Z');
-    expect(span.endTime).toBe('2024-01-01T00:00:01Z');
+    });
+    expect([span.traceId, span.spanId, span.parentSpanId, span.startTime, span.endTime]).toEqual(['', '', '', '', '']);
   });
 
   it('UT-RET-047 includes raw document reference', () => {

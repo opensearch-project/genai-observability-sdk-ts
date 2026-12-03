@@ -291,6 +291,9 @@ describe('deprecated forms', () => {
     await expect(r.listRootSpans({ since: at('2026-01-01T00:00:00Z'), fromTime: at('2026-01-01T00:00:00Z') })).rejects.toThrow(
       'pass fromTime or since (deprecated), not both',
     );
+    // since is the from bound: at or after toTime is rejected like fromTime.
+    await expect(r.listRootSpans({ since: at('2026-01-01T00:00:05Z'), toTime: at('2026-01-01T00:00:05Z') })).rejects.toThrow(/fromTime must be before toTime/);
+    await expect(r.listRootSpans({ since: at('2026-01-01T00:00:06Z'), toTime: at('2026-01-01T00:00:05Z') })).rejects.toThrow(/fromTime must be before toTime/);
   });
 });
 

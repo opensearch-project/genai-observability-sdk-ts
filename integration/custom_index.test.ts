@@ -71,7 +71,7 @@ const keywordIds = {
 beforeAll(async () => {
   await os('PUT', `/${MARKER_ONLY}`, { mappings: keywordIds });
   await os('PUT', `/${OPS_ONLY}`, { mappings: keywordIds });
-  // snake_case ids and end time, no name, no parentSpanId: listed by the marker alone.
+  // snake_case ids and end time (not read), no name, no parentSpanId: listed by the marker alone.
   await bulk(MARKER_ONLY, [
     {
       traceId: 'a'.repeat(32),
@@ -135,14 +135,14 @@ afterAll(async () => {
 });
 
 describe.each(['dsl', 'ppl'] as const)('custom span indices (%s)', (queryLanguage) => {
-  it('IT-RET-029 lists a marked span of an index without operation names, read from snake_case fields', async () => {
+  it('IT-RET-029 lists a marked span of an index without operation names; its snake_case span ids and times are not read', async () => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index: MARKER_ONLY, queryLanguage });
     const [root] = await retriever.listRootSpans(ALL_TIME);
     expect(root).toMatchObject({
       traceId: 'a'.repeat(32),
-      spanId: 'b'.repeat(16),
-      parentSpanId: 'c'.repeat(16),
-      endTime: '2026-01-01T00:00:01Z',
+      spanId: '',
+      parentSpanId: '',
+      endTime: '',
       name: '',
       operationName: '',
     });
