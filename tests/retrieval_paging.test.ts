@@ -340,7 +340,7 @@ describe('page reads: final review', () => {
       const response = (await inner(params)) as { body: { aggregations?: { by_trace: { buckets: Doc[] } }; hits?: { hits: Doc[] } } };
       const body = params['body'] as Doc;
       const aggs = response.body.aggregations;
-      const isCount = aggs && !(body['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs;
+      const isCount = aggs && 'trace_start' in ((body['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs ?? {});
       if (isCount) {
         counted += 1;
         aggs!.by_trace.buckets = aggs!.by_trace.buckets.filter((b) => !(o.goneFromCounts ?? []).includes(String(b['key'])));
@@ -402,7 +402,7 @@ describe('page reads: final review', () => {
       [100, 300, [['s-z'], ['s-a']]],
     ] as const) {
       const sdocs = [...three('a', aAt, { 'gen_ai.conversation.id': 's-a' }), ...three('z', zAt, { 'gen_ai.conversation.id': 's-z' })];
-      const sr = new OpenSearchTraceRetriever({ client: { search: lying(sdocs, { stale: { a: 1, z: 1 } }) }, queryLanguage: 'dsl' });
+      const sr = new OpenSearchTraceRetriever({ client: { search: lying(sdocs, { stale: { a: 1, z: 1 }, times: 1 }) }, queryLanguage: 'dsl' });
       const one = await sr.pageSessions({ ...ALL, maxSpans: 3 });
       const two = await sr.pageSessions({ ...ALL, maxSpans: 3, cursor: one.nextCursor });
       expect([one.sessions, two.sessions].map((ss) => ss.map((x) => x.sessionId))).toEqual(pages);
@@ -431,9 +431,9 @@ describe('page reads: final review', () => {
     const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { gone: ['x1'] }) }, queryLanguage: 'dsl' });
     expect((await r.pageTraces({ ...ALL })).traces.map((t) => t.traceId)).toEqual(['a1']);
     expect((await r.pageSessions({ ...ALL })).sessions.map((x) => x.sessionId)).toEqual(['s-a']);
-    // A first trace over the budget, deleted after the count: an empty page, the next one goes on.
+    // A first trace over the budget, deleted after the count: skipped, and the walk goes on.
     const over = await r.pageTraces({ ...ALL, maxSpans: 2 });
-    expect([over.traces, (await r.pageTraces({ ...ALL, maxSpans: 2, cursor: over.nextCursor })).traces.map((t) => [t.traceId, t.truncated])]).toEqual([[], [['a1', true]]]);
+    expect(over.traces.map((t) => [t.traceId, t.truncated])).toEqual([['a1', true]]);
     // Gone before the count: the trace or session is skipped and the walk continues.
     const counted = new OpenSearchTraceRetriever({ client: { search: lying(docs, { goneFromCounts: ['x1'] }) }, queryLanguage: 'dsl' });
     expect((await counted.pageTraces({ ...ALL })).traces.map((t) => t.traceId)).toEqual(['a1']);
@@ -487,6 +487,15 @@ describe('page reads: final review', () => {
     expect([session?.traces.length, session?.truncated]).toEqual([10, true]);
     const unmapped = new OpenSearchTraceRetriever({ client: fakePplClient([]).client, queryLanguage: 'ppl' });
     expect(await unmapped.getTrace('a')).toBeUndefined();
+    // Paged by end over an index that does not map startTime: the count finds no spans, an empty page.
+    const fake = fakePplClient(three('e', 0)).client;
+    const answer = fake.transport.request;
+    fake.transport.request = async (params) => {
+      if (/fields `startTime` \| head 1$/.test(params.body.query)) throw Object.assign(new Error('Response Error'), { meta: { statusCode: 400, body: { error: { reason: 'Field [startTime] not found.', code: 'FIELD_NOT_FOUND' } } } });
+      return answer(params);
+    };
+    const noStart = new OpenSearchTraceRetriever({ client: fake, queryLanguage: 'ppl' });
+    expect((await noStart.pageTraces({ ...ALL, timeField: 'endTime', sort: { field: 'endTime', order: 'desc' } })).traces).toEqual([]);
   }, 60_000);
 
   it('UT-RET-113 a session\'s traces are ordered by their normalized start time, whatever digits the times have', async () => {
@@ -587,4 +596,130 @@ describe('pageSessions()', () => {
       expect((await r.pageSessions({ ...ALL })).sessions.map((s) => [s.traces.length, s.truncated])).toEqual([[3, false]]);
     }
   });
+});
+
+describe('page reads: v2 review', () => {
+  const lying = (docs: Doc[], o: { stale?: Record<string, number>; times?: number; gone?: string[]; noAggs?: boolean }) => {
+    const inner = fakeSearch(docs);
+    let counted = 0;
+    return async (params: Doc) => {
+      const response = (await inner(params)) as { body: { aggregations?: { by_trace?: { buckets: Doc[] } }; hits?: { hits: Doc[] } } };
+      const body = params['body'] as Doc;
+      const isCount = response.body.aggregations && 'trace_start' in ((body['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs ?? {});
+      if (isCount) {
+        counted += 1;
+        if (o.noAggs) {
+          if (counted === 1) delete response.body.aggregations;
+          else response.body.aggregations = {};
+          return response;
+        }
+        if (counted <= (o.times ?? Infinity)) {
+          for (const b of response.body.aggregations!.by_trace!.buckets) if (o.stale?.[String(b['key'])] !== undefined) b['doc_count'] = o.stale[String(b['key'])];
+        }
+      }
+      if (response.body.hits) response.body.hits.hits = response.body.hits.hits.filter((h) => !(o.gone ?? []).includes(String((h['_source'] as Doc)['traceId'])));
+      return response;
+    };
+  };
+  const three = (t: string, ms: number, attrs: Doc = {}, endMs?: number) =>
+    [0, 1, 2].map((n) => span(t, `${t}-${n}`, ms + n, attrs, { parent: n === 0 ? '' : `${t}-0`, ...(endMs !== undefined && n === 0 ? { endMs } : {}) }));
+  const shape = (traces: Array<{ traceId: string; spans: unknown[]; truncated?: boolean }>) => traces.map((t) => [t.traceId, t.spans.length, t.truncated]);
+  const inS = (id: string) => ({ 'gen_ai.conversation.id': id });
+
+  it('UT-RET-123 get session fits its traces earliest first by span count; the one the budget cuts is truncated', async () => {
+    const docs = [...three('b', 100, inS('s')), ...three('a', 200, inS('s'))];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const session = await r.getSession('s', { maxSpans: 4 });
+      expect([shape(session!.traces), session!.truncated]).toEqual([[['b', 3, undefined], ['a', 1, true]], true]);
+    }
+    // Ties at the start by trace id; a trace without a start time sorts first.
+    const tied = [span('y', 'y-0', 50, inS('t')), span('x', 'x-0', 50, inS('t')), { ...span('u', 'u-0', 0, inS('t')), startTime: undefined }];
+    expect((await dsl(tied).getSession('t'))!.traces.map((t) => t.traceId)).toEqual(['u', 'x', 'y']);
+  });
+
+  it('UT-RET-123 a first session over the budget fits its traces by start time, whatever the sort key', async () => {
+    // By end, a (ends 203) is before b (ends 1000) in key order; by start, b is first.
+    const docs = [...three('b', 100, inS('s'), 1000), ...three('a', 200, inS('s'))];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const page = await r.pageSessions({ ...ALL, sort: { field: 'endTime', order: 'desc' }, maxSpans: 4 });
+      expect(page.sessions.map((x) => [x.truncated, shape(x.traces)])).toEqual([[true, [['b', 3, undefined], ['a', 1, true]]]]);
+    }
+  });
+
+  it('UT-RET-123 a first session over the budget never reads more than maxSpans, even with spans arriving after the count', async () => {
+    const docs = [...three('b', 100, inS('s')), ...three('a', 200, inS('s')), ...three('c', 300, inS('s'))];
+    // b counts 1 but holds 3: b and a fit 4 of 5 by count; the read of them is limited to 4 and cuts b; c gets the last 1.
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { b: 1 } }) }, queryLanguage: 'dsl' });
+    const page = await r.pageSessions({ ...ALL, maxSpans: 5 });
+    expect(page.sessions.map((x) => [x.truncated, shape(x.traces)])).toEqual([[true, [['b', 1, true], ['a', 3, undefined], ['c', 1, true]]]]);
+  });
+
+  it('UT-RET-123 an overflow inside the first fitted session re-reads it by start time', async () => {
+    const docs = [...three('b', 100, inS('s')), ...three('a', 200, inS('s')), ...three('z', 300, inS('s'))];
+    // The first count misses spans: all three fit 4; the read by id cuts b and leaves z unread.
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { a: 1, b: 1, z: 1 }, times: 1 }) }, queryLanguage: 'dsl' });
+    const page = await r.pageSessions({ ...ALL, maxSpans: 4 });
+    expect([page.sessions.map((x) => [x.truncated, shape(x.traces)]), page.nextCursor]).toEqual([[[true, [['b', 3, undefined], ['a', 1, true]]]], undefined]);
+  });
+
+  it('UT-RET-121 a trace the overflow left unread and that is gone is skipped; the page keeps the traces read', async () => {
+    const docs = [...three('z', 300), ...three('a', 200), ...three('m', 100)];
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { a: 1, m: 1 }, gone: ['z'] }) }, queryLanguage: 'dsl' });
+    const page = await r.pageTraces({ ...ALL, maxSpans: 5 });
+    expect([shape(page.traces), page.nextCursor]).toEqual([[['a', 3, undefined], ['m', 2, true]], undefined]);
+  });
+
+  it('UT-RET-121 a count answered without aggregations finds no spans', async () => {
+    const docs = three('a', 100);
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { noAggs: true }) }, queryLanguage: 'dsl' });
+    expect((await r.pageTraces({ ...ALL })).traces).toEqual([]);
+    expect((await r.pageTraces({ ...ALL })).traces).toEqual([]);
+  });
+
+  it('UT-RET-122 a read whose budget fills within the first 1000 ids sends no more chunks', async () => {
+    // 1500 traces of 2 spans, each counted 1: all fit 1500 by count, and the read fills in the first chunk.
+    const docs = Array.from({ length: 1500 }, (_, i) => `k${String(i).padStart(4, '0')}`).flatMap((t, i) => [span(t, `${t}-0`, i), span(t, `${t}-1`, i, {}, { parent: `${t}-0` })]);
+    const stale = Object.fromEntries(docs.map((d) => [String(d['traceId']), 1]));
+    const search = lying(docs, { stale });
+    const page = await new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' }).pageTraces({ ...ALL, pageSize: 1500, maxSpans: 1500 });
+    // The read stops at k0750 (by id), so the newest, k1499, is unread: the page is it, read alone.
+    expect(shape(page.traces)).toEqual([['k1499', 2, undefined]]);
+  }, 120_000);
+
+  it('UT-RET-122 list root spans reads its id chunks one at a time', async () => {
+    const docs = Array.from({ length: 1500 }, (_, i) => span(`r${String(i).padStart(4, '0')}`, `r${i}-0`, i, { 'gen_ai.operation.name': 'invoke_agent' }));
+    const inner = fakeSearch(docs);
+    let open = 0;
+    let most = 0;
+    const search = async (params: Doc) => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      try {
+        return await inner(params);
+      } finally {
+        open -= 1;
+      }
+    };
+    const roots = await new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' }).listRootSpans({ ...ALL, maxResults: 1500 });
+    expect([roots.length, most]).toEqual([1500, 1]);
+    const client = fakePplClient(docs).client;
+    const transport = client.transport.request.bind(client.transport);
+    open = 0;
+    most = 0;
+    client.transport.request = async (params: Doc) => {
+      // The chunk reads only (the mapping probes run side by side).
+      if (!String((params['body'] as { query?: string } | undefined)?.query).includes('`traceId` in (')) return transport(params);
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      try {
+        return await transport(params);
+      } finally {
+        open -= 1;
+      }
+    };
+    const pplRoots = await new OpenSearchTraceRetriever({ client, queryLanguage: 'ppl' }).listRootSpans({ ...ALL, maxResults: 1500 });
+    expect([pplRoots.length, most]).toEqual([1500, 1]);
+  }, 120_000);
 });

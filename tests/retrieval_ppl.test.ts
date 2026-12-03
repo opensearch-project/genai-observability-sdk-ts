@@ -84,8 +84,8 @@ function pplStub(answer: (query: string) => unknown, mapping?: string[] | 'missi
     const answered = (await answer(query)) as { body?: { schema?: Schema; datarows?: unknown[][] } } | undefined;
     // A span count (the whole-trace reads ask for one) of a stub that gives none: 1 span per trace.
     const body = answered?.body;
-    if (/\| stats count\(\) as spans by traceId( \||$)/.test(query) && body?.schema && !body.schema.some((c) => c.name === 'spans')) {
-      return result([{ name: 'spans' }, ...body.schema], (body.datarows ?? []).map((row) => [1, ...row]));
+    if (/\| stats count\(\) as spans, min\(startTime\) as trace_start by traceId( \||$)/.test(query) && body?.schema && !body.schema.some((c) => c.name === 'spans')) {
+      return result([{ name: 'spans' }, { name: 'trace_start' }, ...body.schema], (body.datarows ?? []).map((row) => [1, null, ...row]));
     }
     return answered;
   });
@@ -745,8 +745,8 @@ describe('list reads, filters and time ranges (PPL)', () => {
     const session = await retriever.getSession('c', { fromTime: T0 });
     expect(session?.traces.map((t) => t.traceId)).toEqual(['t2']);
     // Whole traces: the span read has no time bound.
-    // Whole traces are read by trace id first.
-    expect(data().at(-1)).toBe("source=otel-v1-apm-span-* | where `traceId` = 't2' | eval sdk_page_key = cast(startTime as string) | sort traceId, sdk_page_key, spanId | head 1000");
+
+    expect(data().at(-1)).toBe("source=otel-v1-apm-span-* | where `traceId` = 't2' | eval sdk_page_key = cast(startTime as string) | sort traceId, sdk_page_key, spanId | head 2");
     // By the end: a trace ends in range when a span ends at or after fromTime, and none at or after toTime.
     counts.length = 0;
     await retriever.getTrace('t1', { timeField: 'endTime', fromTime: T0, toTime: T1 });

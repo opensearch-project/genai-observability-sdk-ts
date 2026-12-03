@@ -158,8 +158,9 @@ export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000, subMillis
       const [, name, field] = m;
       rows = rows.map((r) => ({ ...r, [name]: valueIn(r, field) }));
       if (columns) columns = [...columns, name];
-    } else if ((m = /^stats (min|max|count)\(([^)]*)\) as (\w+) by (.+)$/.exec(command))) {
-      const [, fn, field, name, by] = m;
+    } else if ((m = /^stats ((?:(?:min|max|count)\([^)]*\) as \w+(?:, )?)+) by (.+)$/.exec(command))) {
+      const [, list, by] = m;
+      const fns = [...list.matchAll(/(min|max|count)\(([^)]*)\) as (\w+)/g)].map(([, fn, field, name]) => ({ fn, field, name }));
       const keys = by.split(',').map((k) => k.trim().replace(/^`|`$/g, ''));
       const groups = new Map<string, Row[]>();
       // A missing group value is a group of its own (null), as in PPL.
@@ -169,16 +170,18 @@ export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000, subMillis
       }
       rows = [...groups.values()].map((group) => {
         const out: Row = Object.fromEntries(keys.map((k) => [k, group[0][k]]));
-        if (fn === 'count') out[name] = group.length;
-        else {
-          const values = group.map((r) => r[field]).filter((v) => v !== undefined && v !== null).map(String).sort();
-          const v = values.length === 0 ? null : fn === 'min' ? values[0] : values[values.length - 1];
-          // OpenSearch aggregates times to the millisecond; `subMillisecond` keeps more, as an engine might.
-          out[name] = subMillisecond ? v : toMillis(v);
+        for (const { fn, field, name } of fns) {
+          if (fn === 'count') out[name] = group.length;
+          else {
+            const values = group.map((r) => r[field]).filter((v) => v !== undefined && v !== null).map(String).sort();
+            const v = values.length === 0 ? null : fn === 'min' ? values[0] : values[values.length - 1];
+            // OpenSearch aggregates times to the millisecond; `subMillisecond` keeps more, as an engine might.
+            out[name] = subMillisecond ? v : toMillis(v);
+          }
         }
         return out;
       });
-      columns = [name, ...keys];
+      columns = [...fns.map((f) => f.name), ...keys];
     } else if (command.startsWith('sort ')) {
       const keys = command.slice(5).split(',').map((k) => {
         const t = k.trim();

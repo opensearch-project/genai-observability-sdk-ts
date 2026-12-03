@@ -1077,6 +1077,16 @@ function chunksOf(ids: string[]): string[][] {
   return Array.from({ length: Math.ceil(ids.length / ID_CHUNK) }, (_, i) => ids.slice(i * ID_CHUNK, (i + 1) * ID_CHUNK));
 }
 
+/** What `read` gives for the chunks of `ids`, one request at a time, `limit` rows in all. */
+async function readChunks<T>(ids: string[], limit: number, read: (chunk: string[], left: number) => Promise<T[]>): Promise<T[]> {
+  const out: T[] = [];
+  for (const chunk of chunksOf(ids)) {
+    if (out.length >= limit) break;
+    out.push(...(await read(chunk, limit - out.length)));
+  }
+  return out;
+}
+
 /** Ascending string order. */
 function byString(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -1652,8 +1662,10 @@ export class OpenSearchTraceRetriever {
    * The whole traces of a session (`gen_ai.conversation.id`, or the attribute older SDK
    * versions wrote): the traces with a span of the session, earliest first (at most
    * `maxTraces`), each with every span, or undefined when there is none. With a time range,
-   * only the traces whose start (or, with `timeField: 'endTime'`, end) is in the range.
-   * `truncated` is true when `maxSpans` or `maxTraces` was reached.
+   * only the traces whose start (or, with `timeField: 'endTime'`, end) is in the range. The
+   * traces fit `maxSpans` by start time (see `_tracesByStart()`): the first that does not fit
+   * gets what is left, truncated, and the ones after it are left out. `truncated` is true when
+   * `maxSpans` or `maxTraces` was reached.
    */
   async getSession(sessionId: string, options: GetSessionOptions = {}): Promise<SessionRecord | undefined> {
     if (typeof sessionId !== 'string' || sessionId === '') throw new Error('sessionId must be a non-empty string');
@@ -1680,12 +1692,34 @@ export class OpenSearchTraceRetriever {
       traceIds = traceIds.slice(0, maxTraces);
     }
     if (traceIds.length === 0) return undefined;
-    const { byTrace, cut } = await this._readTraces(traceIds, size);
-    return {
-      sessionId,
-      traces: traceIds.filter((id) => byTrace.has(id)).map((id) => ({ traceId: id, spans: byTrace.get(id)! })),
-      truncated: more || cut !== undefined,
-    };
+    const { traces, truncated } = await this._tracesByStart(traceIds, size);
+    return { sessionId, traces, truncated: more || truncated };
+  }
+
+  /**
+   * Traces within `budget` spans, by start time (earliest first, to the millisecond, ties by
+   * trace id): their span counts, the traces that fit in that order, read in one read limited to
+   * the spans they count, then the first that does not fit with what is left of the budget,
+   * truncated. Spans arriving after the count can cut the trace read last by id (truncated); the
+   * traces the overflow left unread are left out. `truncated` when the budget cut a trace or left
+   * one out. Gone traces are skipped.
+   */
+  private async _tracesByStart(ids: string[], budget: number): Promise<{ traces: TraceRecord[]; truncated: boolean }> {
+    const counts = await this._spanCounts(ids);
+    const live = ids.filter((id) => counts.has(id)).sort((a, b) => byString(counts.get(a)!.start, counts.get(b)!.start) || byString(a, b));
+    let used = 0;
+    let k = 0;
+    while (k < live.length && used + counts.get(live[k])!.spans <= budget) used += counts.get(live[k++])!.spans;
+    const fit = live.slice(0, k);
+    const read = await this._readTraces(fit, used);
+    const traces = fit
+      .filter((id) => read.byTrace.has(id))
+      .map((id): TraceRecord => (id === read.cut ? { traceId: id, spans: read.byTrace.get(id)!, truncated: true } : { traceId: id, spans: read.byTrace.get(id)! }));
+    if (k < live.length && budget > used) {
+      const spans = (await this._spanDocs({ traceIds: [live[k]], range: NO_RANGE }, budget - used)).map(mapSpanDoc);
+      if (spans.length > 0) traces.push({ traceId: live[k], spans, truncated: true });
+    }
+    return { traces, truncated: read.cut !== undefined || k < live.length };
   }
 
   /**
@@ -1942,27 +1976,37 @@ export class OpenSearchTraceRetriever {
   }
 
   /**
-   * The number of spans of each trace of `traceIds` that has any (one aggregation per
-   * ID_CHUNK ids). A trace with none (gone since it was found) is absent.
+   * The number of spans and the start (earliest span `startTime`, to the millisecond, as a
+   * `timeKey()`) of each trace of `traceIds` that has any (one aggregation per ID_CHUNK ids). A
+   * trace with none (gone since it was found) is absent.
    */
-  private async _spanCounts(traceIds: string[]): Promise<Map<string, number>> {
-    const counts = new Map<string, number>();
+  private async _spanCounts(traceIds: string[]): Promise<Map<string, { spans: number; start: string }>> {
+    const counts = new Map<string, { spans: number; start: string }>();
+    // PPL: not a span index, no spans (as _pplSpanWhere()).
+    if (this._queryLanguage === 'ppl' && !(await this._mapped(this._index, 'startTime'))) return counts;
     for (const chunk of chunksOf(traceIds)) {
       if (this._queryLanguage === 'dsl') {
         const { client, search } = await this._search();
         const response = await search.call(client, {
           index: this._index,
-          body: { size: 0, query: { terms: { [TRACE_ID_FIELD]: chunk } }, aggs: { by_trace: { terms: { field: TRACE_ID_FIELD, size: chunk.length } } } },
+          body: {
+            size: 0,
+            query: { terms: { [TRACE_ID_FIELD]: chunk } },
+            aggs: { by_trace: { terms: { field: TRACE_ID_FIELD, size: chunk.length }, aggs: { trace_start: { min: { field: 'startTime' } } } } },
+          },
         });
-        const aggs = responseBody(response)['aggregations'] as { by_trace: { buckets: Array<{ key: unknown; doc_count: unknown }> } };
-        for (const b of aggs.by_trace.buckets) counts.set(String(b.key), Number(b.doc_count));
+        type Bucket = { key: unknown; doc_count: unknown; trace_start: { value: number | null } };
+        const aggs = responseBody(response)['aggregations'] as { by_trace?: { buckets: Bucket[] } } | undefined;
+        for (const b of aggs?.by_trace?.buckets ?? []) {
+          counts.set(String(b.key), { spans: Number(b.doc_count), start: b.trace_start.value === null ? '' : timeKey(new Date(b.trace_start.value).toISOString()) });
+        }
       } else {
         const rows = await this._pplKeyset(
-          `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, chunk)} | stats count() as spans by traceId`,
+          `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, chunk)} | stats count() as spans, min(startTime) as trace_start by traceId`,
           [{ field: TRACE_ID_FIELD }],
           chunk.length,
         );
-        for (const row of rows) counts.set(String(row[TRACE_ID_FIELD]), Number(row['spans']));
+        for (const row of rows) counts.set(String(row[TRACE_ID_FIELD]), { spans: Number(row['spans']), start: timeKey(row['trace_start']) });
       }
     }
     return counts;
@@ -1978,12 +2022,7 @@ export class OpenSearchTraceRetriever {
   private async _readTraces(traceIds: string[], maxSpans: number): Promise<{ byTrace: Map<string, SpanRecord[]>; cut?: string; unread: Set<string> }> {
     const byTrace = new Map<string, SpanRecord[]>();
     if (traceIds.length === 0) return { byTrace, unread: new Set() };
-    let docs: Record<string, unknown>[] = [];
-    const limit = maxSpans + 1;
-    for (const chunk of chunksOf([...traceIds].sort())) {
-      if (docs.length >= limit) break;
-      docs.push(...(await this._spanDocs({ traceIds: chunk, range: NO_RANGE }, limit - docs.length, BY_TRACE)));
-    }
+    let docs = await readChunks([...traceIds].sort(), maxSpans + 1, (chunk, left) => this._spanDocs({ traceIds: chunk, range: NO_RANGE }, left, BY_TRACE));
     const cut = docs.length > maxSpans ? String(docs[maxSpans][TRACE_ID_FIELD]) : undefined;
     docs = docs.slice(0, maxSpans);
     for (const doc of docs) {
@@ -2004,32 +2043,38 @@ export class OpenSearchTraceRetriever {
    * last id the page covers.
    */
   private async _pageOfTraces(ids: string[], maxSpans: number): Promise<{ traces: TraceRecord[]; upTo?: string }> {
+    // A trace read alone, up to maxSpans spans (truncated when over), or undefined when it is gone.
     const alone = async (id: string) => {
       const { byTrace, cut } = await this._readTraces([id], maxSpans);
       const spans = byTrace.get(id);
-      const traces: TraceRecord[] = spans ? [cut ? { traceId: id, spans, truncated: true } : { traceId: id, spans }] : [];
-      return { traces, upTo: id };
+      return spans && { traces: [cut ? { traceId: id, spans, truncated: true as const } : { traceId: id, spans }], upTo: id };
     };
     const counts = await this._spanCounts(ids);
     const fit: string[] = [];
     let used = 0;
     let upTo: string | undefined;
     for (const id of ids) {
-      const n = counts.get(id);
+      const n = counts.get(id)?.spans;
       if (n !== undefined && used + n > maxSpans) {
         if (fit.length > 0) break;
-        // A first trace over the whole budget: its earliest spans, truncated.
-        return alone(id);
+        // A first trace over the whole budget: its earliest spans, truncated; gone, the walk goes on.
+        const one = await alone(id);
+        if (one) return one;
       }
       upTo = id;
-      if (n === undefined) continue;
+      if (n === undefined || used + n > maxSpans) continue;
       fit.push(id);
       used += n;
     }
     const { byTrace, cut, unread } = await this._readTraces(fit, maxSpans);
-    // The page ends before the first trace the overflow left unread (first: it is read alone).
+    // The page ends before the first trace the overflow left unread. First, it is read alone;
+    // gone, it is skipped and the page keeps the traces read.
+    while (fit.length > 0 && unread.has(fit[0])) {
+      const one = await alone(fit[0]);
+      if (one) return one;
+      fit.shift();
+    }
     const at = fit.findIndex((id) => unread.has(id));
-    if (at === 0) return alone(fit[0]);
     if (at > 0) {
       fit.splice(at);
       upTo = fit[at - 1];
@@ -2179,29 +2224,22 @@ export class OpenSearchTraceRetriever {
     let used = 0;
     let consumed = 0;
     let cut = false;
-    let partial: { x: TraceKey; traces: TraceRecord[]; total: number } | undefined;
+    let partial: { x: TraceKey; traces: TraceRecord[]; truncated: boolean } | undefined;
     walk: while (consumed < rest.length && fitted.length < pageSize && !cut && !partial) {
       const page = rest.slice(consumed, consumed + pageSize - fitted.length).map(held);
       const counts = await this._spanCounts(page.flatMap((p) => p.held));
       for (const p of page) {
         const live = p.held.filter((id) => counts.has(id));
-        const size = live.reduce((n, id) => n + counts.get(id)!, 0);
+        const size = live.reduce((n, id) => n + counts.get(id)!.spans, 0);
         if (live.length > 0 && used + size > budget) {
           if (fitted.length > 0) {
             cut = true;
             break walk;
           }
-          // A first session over the budget: its traces in key order while they fit, then the
-          // next one with what is left of the budget, truncated.
+          // A first session over the budget: its traces by start while they fit, then the next one
+          // with what is left of the budget, truncated.
           consumed += 1;
-          let k = 0;
-          while (used + counts.get(live[k])! <= budget) used += counts.get(live[k++])!;
-          const taken = live.slice(0, k);
-          const spans = budget > used ? (await this._spanDocs({ traceIds: [live[k]], range: NO_RANGE }, budget - used)).map(mapSpanDoc) : [];
-          const read = await this._readTraces(taken, budget);
-          const traces = taken.filter((t) => read.byTrace.has(t)).map((t): TraceRecord => ({ traceId: t, spans: read.byTrace.get(t)! }));
-          if (spans.length > 0) traces.push({ traceId: live[k], spans, truncated: true });
-          partial = { x: p.x, traces, total: p.total };
+          partial = { x: p.x, ...(await this._tracesByStart(live, budget)) };
           break walk;
         }
         consumed += 1;
@@ -2211,15 +2249,20 @@ export class OpenSearchTraceRetriever {
         used += size;
       }
     }
-    let read = await this._readTraces(fitted.flatMap((p) => p.held), budget);
-    // The page ends before the first session with a trace the overflow left unread (first: its
-    // traces are read alone).
+    const read = await this._readTraces(fitted.flatMap((p) => p.held), budget);
+    // The page ends before the first session with a trace the overflow left unread. First, its
+    // traces are read alone, by start, as a first session over the budget.
     const at = fitted.findIndex((p) => p.held.some((id) => read.unread.has(id)));
-    if (at >= 0) {
-      fitted = fitted.slice(0, Math.max(at, 1));
-      consumed = fitted[fitted.length - 1].through;
-      cut = at > 0;
-      if (at === 0) read = await this._readTraces(fitted[0].held, budget);
+    if (at === 0) {
+      const p = fitted[0];
+      const alone = await this._tracesByStart(p.held, budget);
+      partial = { x: p.x, traces: alone.traces, truncated: alone.truncated || p.total > maxTraces };
+      consumed = p.through;
+      fitted = [];
+    } else if (at > 0) {
+      fitted = fitted.slice(0, at);
+      consumed = fitted[at - 1].through;
+      cut = true;
     }
     const byStart = (a: TraceRecord, b: TraceRecord) => byString(timeKey(a.spans[0].startTime), timeKey(b.spans[0].startTime)) || byString(a.traceId, b.traceId);
     const sessions: SessionRecord[] = [];
@@ -2235,7 +2278,7 @@ export class OpenSearchTraceRetriever {
     }
     if (partial) {
       last = partial.x;
-      if (partial.traces.length > 0) sessions.push({ sessionId: partial.x.traceId, traces: partial.traces.sort(byStart), truncated: true });
+      if (partial.traces.length > 0) sessions.push({ sessionId: partial.x.traceId, traces: partial.traces.sort(byStart), truncated: partial.truncated });
     }
     // The last consumed session, also one skipped as gone.
     if (!partial && consumed > 0) last = rest[consumed - 1];
@@ -2609,7 +2652,7 @@ export class OpenSearchTraceRetriever {
     // 2. The root of each of those traces, at any time: the parentless agent root, else the
     // earliest marked span.
     const byTrace = pickRoots(
-      (await Promise.all(chunksOf(traceIds).map((chunk) => this._dslSpans(bool([agentRootQuery(), { terms: { [TRACE_ID_FIELD]: chunk } }, ...anyTime.filter]), MAX_CANDIDATES)))).flat(),
+      await readChunks(traceIds, MAX_CANDIDATES, (chunk, left) => this._dslSpans(bool([agentRootQuery(), { terms: { [TRACE_ID_FIELD]: chunk } }, ...anyTime.filter]), left)),
     );
     return traceIds.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!.doc);
   }
@@ -2656,8 +2699,7 @@ export class OpenSearchTraceRetriever {
     // 2. The matching spans of those traces, at any time. The root of each is its parentless
     // agent root, else its earliest marked span; the traces are ordered by their newest matching
     // span, to the nanosecond, then by trace id, as DSL orders them.
-    const spansOf = async (condition: string) =>
-      (await Promise.all(chunksOf(traceIds).map((chunk) => this._pplSpans(`${condition} and ${pplIn(TRACE_ID_FIELD, chunk)}`, MAX_CANDIDATES)))).flat();
+    const spansOf = (condition: string) => readChunks(traceIds, MAX_CANDIDATES, (chunk, left) => this._pplSpans(`${condition} and ${pplIn(TRACE_ID_FIELD, chunk)}`, left));
     const byTrace = pickRoots(await spansOf(where));
     // The order is by the newest matching span in the range, as step 1 and DSL pick them: with
     // a range, a span after it must not move (or cut) a trace.
