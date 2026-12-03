@@ -136,7 +136,7 @@ function compile(cond: string): (row: Row) => boolean {
 const toMillis = (v: unknown) => (typeof v === 'string' && /^\d{4}-/.test(v) ? v.slice(0, 23) : v);
 
 /** Run one PPL query over `docs`. */
-export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000): { schema: Array<{ name: string }>; datarows: unknown[][] } {
+export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000, subMillisecond = false): { schema: Array<{ name: string }>; datarows: unknown[][] } {
   const [source, ...commands] = splitTop(query, ' | ');
   if (!source.startsWith('source=')) throw new Error(`fake PPL: ${query}`);
   let rows: Row[] = docs.map(rowOf);
@@ -148,6 +148,11 @@ export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000): { schema
     } else if ((m = /^eval (\w+) = cast\((\S+) as string\)$/.exec(command))) {
       const [, name, field] = m;
       rows = rows.map((r) => ({ ...r, [name]: r[field] }));
+      if (columns) columns = [...columns, name];
+    } else if ((m = /^eval (\w+) = substring\(date_format\((\w+), '%Y-%m-%d %H:%i:%s\.%f'\), 1, 23\)$/.exec(command))) {
+      // date_format with %f gives 6 fraction digits; the first 23 characters are the millisecond.
+      const [, name, field] = m;
+      rows = rows.map((r) => ({ ...r, [name]: r[field] === null || r[field] === undefined ? null : String(r[field]).padEnd(26, '0').slice(0, 23) }));
       if (columns) columns = [...columns, name];
     } else if ((m = /^eval (\w+) = (`[^`]+`|\w+)$/.exec(command))) {
       const [, name, field] = m;
@@ -167,7 +172,9 @@ export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000): { schema
         if (fn === 'count') out[name] = group.length;
         else {
           const values = group.map((r) => r[field]).filter((v) => v !== undefined && v !== null).map(String).sort();
-          out[name] = values.length === 0 ? null : toMillis(fn === 'min' ? values[0] : values[values.length - 1]);
+          const v = values.length === 0 ? null : fn === 'min' ? values[0] : values[values.length - 1];
+          // OpenSearch aggregates times to the millisecond; `subMillisecond` keeps more, as an engine might.
+          out[name] = subMillisecond ? v : toMillis(v);
         }
         return out;
       });
@@ -196,7 +203,7 @@ export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000): { schema
   rows = rows.slice(0, sizeLimit);
   const names = columns ?? [...new Set(rows.flatMap((r) => Object.keys(r)))];
   // Times as PPL timestamps; the schema says which columns are times.
-  const timeColumns = new Set(['startTime', 'endTime', 'sdk_key', 'first', 'first_start', 'latest']);
+  const timeColumns = new Set(['startTime', 'endTime', 'sdk_raw', 'first', 'first_start', 'latest']);
   return {
     schema: names.map((name) => ({ name, ...(timeColumns.has(name) ? { type: 'timestamp' } : {}) })),
     datarows: rows.map((r) => names.map((n) => r[n] ?? null)),
@@ -204,7 +211,7 @@ export function runPpl(docs: Doc[], query: string, sizeLimit = 10_000): { schema
 }
 
 /** A client transport for OpenSearchTraceRetriever({ client }) answering PPL over `docs`. */
-export function fakePplClient(docs: Doc[], sizeLimit?: number) {
+export function fakePplClient(docs: Doc[], sizeLimit?: number, subMillisecond = false) {
   const queries: string[] = [];
   return {
     queries,
@@ -212,7 +219,7 @@ export function fakePplClient(docs: Doc[], sizeLimit?: number) {
       transport: {
         request: async (params: { body: { query: string } }) => {
           queries.push(params.body.query);
-          return { body: runPpl(docs, params.body.query, sizeLimit) };
+          return { body: runPpl(docs, params.body.query, sizeLimit, subMillisecond) };
         },
       },
     },

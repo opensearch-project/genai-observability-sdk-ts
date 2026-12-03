@@ -1087,8 +1087,15 @@ export const CURSOR_MISMATCH_MESSAGE = 'cursor does not match this query; start 
 export const TOO_MANY_TRACES_MESSAGE =
   `the time range holds more than ${MAX_PAGED_TRACES} matching traces: narrow the time range or add filters (or read with queryLanguage: 'ppl')`;
 
-/** @internal Thrown by a PPL session page whose window holds more candidate traces than it places. */
-export const TOO_MANY_TRACES_PPL_MESSAGE = `the time range holds more than ${MAX_PAGED_TRACES} matching traces: narrow the time range or add filters`;
+/** @internal Thrown by a session page whose window holds more candidate traces than it places (both languages). */
+export const TOO_MANY_SESSION_TRACES_MESSAGE = `the time range holds more than ${MAX_PAGED_TRACES} matching traces: narrow the time range or add filters`;
+
+/** What _wholeTraces() read. */
+interface WholeTraces {
+  traces: TraceRecord[];
+  cut: boolean;
+  upTo?: string;
+}
 
 /** The decoded cursor (see encodeCursor()). */
 interface Cursor {
@@ -1832,15 +1839,17 @@ export class OpenSearchTraceRetriever {
       async (size, row) => {
         const from = row ?? after;
         const op = desc ? '<' : '>';
-        const keyset = from
-          ? ` | where sdk_key ${op} ${pplTimestamp(new Date(from.key))} or (sdk_key = ${pplTimestamp(new Date(from.key))} and traceId ${op} ${pplQuote(from.traceId)})`
-          : '';
+        const at = from ? pplQuote(from.key.replace('T', ' ').slice(0, 23)) : '';
+        const keyset = from ? ` | where sdk_key ${op} ${at} or (sdk_key = ${at} and traceId ${op} ${pplQuote(from.traceId)})` : '';
         const rows = pplRows(
           await this._ppl(
-            `source=${this._index}${where === null ? '' : ` | where ${where}`} | stats ${fn}(${sort.field}) as sdk_key by traceId | where isnotnull(sdk_key)${keyset} | sort ${order} | head ${size}`,
+            `source=${this._index}${where === null ? '' : ` | where ${where}`} | stats ${fn}(${sort.field}) as sdk_raw by traceId | where isnotnull(sdk_raw)` +
+              // The key at the millisecond, as a fixed-width string (so the keyset, the sort and the
+              // cursor agree also when the engine aggregates below the millisecond).
+              ` | eval sdk_key = substring(date_format(sdk_raw, '%Y-%m-%d %H:%i:%s.%f'), 1, 23)${keyset} | sort ${order} | head ${size}`,
           ),
         );
-        return rows.map((r) => ({ traceId: String(r[TRACE_ID_FIELD]), key: new Date(String(pplTimeToIso(r['sdk_key']))).toISOString() }));
+        return rows.map((r) => ({ traceId: String(r[TRACE_ID_FIELD]), key: `${String(r['sdk_key']).replace(' ', 'T')}Z` }));
       },
       (page) => {
         keys.push(...page);
@@ -1871,9 +1880,11 @@ export class OpenSearchTraceRetriever {
     const page = await this._candidates(q, sort, pageSize + 1, after);
     // A trace over the remaining budget ends the page before it: the next page reads it with a
     // fresh budget. Only a first trace over the whole budget is returned, truncated.
-    const { traces, cut } = await this._wholeTraces(page.slice(0, pageSize).map((c) => c.traceId), maxSpans);
-    const more = page.length > pageSize || cut || traces.length < Math.min(page.length, pageSize);
-    const last = page.find((c) => c.traceId === traces[traces.length - 1]?.traceId);
+    const ids = page.slice(0, pageSize).map((c) => c.traceId);
+    const { traces, upTo } = await this._wholeTraces(ids, maxSpans);
+    // More when the page had more candidates, or when the read stopped before its last one.
+    const more = page.length > pageSize || (ids.length > 0 && upTo !== ids[ids.length - 1]);
+    const last = page.find((c) => c.traceId === upTo);
     return {
       traces,
       ...(more && last ? { nextCursor: encodeCursor({ kind: 'traces', sort, timeField: range.field as TimeField, range, key: [last.key, last.traceId], q: hash }) } : {}),
@@ -1927,33 +1938,75 @@ export class OpenSearchTraceRetriever {
 
   /**
    * The traces of `traceIds`, in that order, each with its spans (earliest first), within a
-   * budget of `maxSpans` spans in all: one span count (by aggregation), one read of the traces
-   * that fit, then, when the first trace alone is over the budget and `first` (it opens the
+   * budget of `maxSpans` spans in all: one span count (by aggregation), then one read of the
+   * traces that fit, or, when the first trace alone is over the budget and `first` (it opens the
    * page), one read of it with the spans that fit (`truncated: true`). `cut` is true when a trace
-   * did not fit: the traces are the ones before it. A trace with no spans (deleted since) is
-   * skipped.
+   * did not fit: the traces are the ones before it. `upTo` is the last trace id the result covers
+   * (returned, or gone since it was found): the next page starts after it.
+   *
+   * The read asks for one span more than counted: more means spans were added since the count,
+   * so the count is taken again (twice at most) before the plan is kept; if the read still hits
+   * its limit, the page ends before the trace of its last span, so no trace loses spans silently.
    */
-  private async _wholeTraces(traceIds: string[], maxSpans: number, first = true): Promise<{ traces: TraceRecord[]; cut: boolean }> {
-    if (traceIds.length === 0) return { traces: [], cut: false };
-    const counts = await this._spanCounts(traceIds);
-    const fit: string[] = [];
-    let used = 0;
-    let cut: string | undefined;
-    for (const id of traceIds.filter((t) => counts.has(t))) {
-      if (used + counts.get(id)! > maxSpans) {
-        cut = id;
-        break;
+  private async _wholeTraces(traceIds: string[], maxSpans: number, first = true): Promise<WholeTraces> {
+    let counts = await this._spanCounts(traceIds);
+    for (let attempt = 0; ; attempt++) {
+      const fit: string[] = [];
+      let used = 0;
+      let cut: string | undefined;
+      let upTo: string | undefined;
+      for (const id of traceIds) {
+        // A trace with no spans (gone since it was found) is passed over.
+        if (!counts.has(id)) {
+          if (cut === undefined) upTo = id;
+          continue;
+        }
+        if (used + counts.get(id)! > maxSpans) {
+          cut = id;
+          break;
+        }
+        fit.push(id);
+        used += counts.get(id)!;
+        upTo = id;
       }
-      fit.push(id);
-      used += counts.get(id)!;
+      if (fit.length === 0 && cut !== undefined) {
+        if (!first) return { traces: [], cut: true, upTo };
+        // A trace over the whole budget by itself: returned with the spans that fit.
+        const spans = (await this._spanDocs({ traceIds: [cut], range: NO_RANGE }, maxSpans)).map(mapSpanDoc);
+        if (spans.length > 0) return { traces: [{ traceId: cut, spans, truncated: true }], cut: false, upTo: cut };
+        // Gone since the count: plan again without it.
+        counts.delete(cut);
+        continue;
+      }
+      if (fit.length === 0) return { traces: [], cut: false, upTo };
+      const docs = await this._spanDocs({ traceIds: fit, range: NO_RANGE }, used + 1);
+      if (docs.length > used && attempt < 2) {
+        counts = await this._spanCounts(traceIds);
+        continue;
+      }
+      // Still more than counted after counting again: the read hit its limit, so the trace of its
+      // last span (the latest in time) may lack spans after it. The page ends before that trace
+      // (a first one is returned truncated); the traces before it are complete.
+      const overflow = docs.length > used;
+      const suspect = overflow ? String(docs[docs.length - 1][TRACE_ID_FIELD]) : undefined;
+      const byTrace = new Map(groupByTrace(docs).map((t) => [t.traceId, t]));
+      const traces: TraceRecord[] = [];
+      let spent = 0;
+      for (const id of fit) {
+        const trace = byTrace.get(id);
+        if (!trace) continue;
+        if (id === suspect || spent + trace.spans.length > maxSpans) {
+          if (traces.length === 0 && first) {
+            return { traces: [{ ...trace, spans: trace.spans.slice(0, maxSpans), truncated: true }], cut: false, upTo: id };
+          }
+          const at = traceIds.indexOf(id);
+          return { traces, cut: true, upTo: traceIds[at - 1] };
+        }
+        traces.push(trace);
+        spent += trace.spans.length;
+      }
+      return { traces, cut: cut !== undefined, upTo };
     }
-    if (fit.length === 0 && cut !== undefined && first) {
-      // A trace over the whole budget by itself: returned with the spans that fit.
-      const spans = (await this._spanDocs({ traceIds: [cut], range: NO_RANGE }, maxSpans)).map(mapSpanDoc);
-      return { traces: [{ traceId: cut, spans, truncated: true }], cut: false };
-    }
-    const byTrace = new Map(groupByTrace(await this._spanDocs({ traceIds: fit, range: NO_RANGE }, used)).map((t) => [t.traceId, t]));
-    return { traces: fit.filter((id) => byTrace.has(id)).map((id) => byTrace.get(id)!), cut: cut !== undefined };
   }
 
   /** The number of spans of each trace of `traceIds` that has any, `pageSize` traces per request. */
@@ -2080,8 +2133,15 @@ export class OpenSearchTraceRetriever {
     const { range, after, hash } = this._pageStart('sessions', options, sort);
     const q = queryOf(options, range, true, this._queryLanguage);
     // Every candidate is read to place the sessions: past MAX_PAGED_TRACES it throws, as DSL.
-    const candidates = await this._candidates(q, sort, MAX_PAGED_TRACES + 1);
-    if (candidates.length > MAX_PAGED_TRACES) throw new Error(TOO_MANY_TRACES_PPL_MESSAGE);
+    let candidates: TraceKey[];
+    try {
+      candidates = await this._candidates(q, sort, MAX_PAGED_TRACES + 1);
+    } catch (error) {
+      // DSL's own message suggests PPL, which cannot place more either.
+      if (error instanceof Error && error.message === TOO_MANY_TRACES_MESSAGE) throw new Error(TOO_MANY_SESSION_TRACES_MESSAGE);
+      throw error;
+    }
+    if (candidates.length > MAX_PAGED_TRACES) throw new Error(TOO_MANY_SESSION_TRACES_MESSAGE);
     const sessionOf = await this._sessionIdsOf(
       candidates.map((c) => c.traceId),
       q.sessionIds,
@@ -2105,6 +2165,7 @@ export class OpenSearchTraceRetriever {
     const sessions: SessionRecord[] = [];
     let last: TraceKey | undefined;
     let cut = false;
+    let consumed = 0;
     for (const x of rest.slice(0, pageSize)) {
       // Its traces earliest key first, at most maxTraces.
       const ids = [...bySession.get(x.traceId)!].sort(compareKeys).map((t) => t.traceId);
@@ -2115,11 +2176,14 @@ export class OpenSearchTraceRetriever {
         cut = true;
         break;
       }
+      consumed += 1;
+      last = x;
+      // Every trace of it gone since it was found: no session.
+      if (read.traces.length === 0 && !read.cut) continue;
       // Its traces earliest first, by start time, whatever the sort.
-      const traces = read.traces.sort((a, b) => byString(a.spans[0].startTime, b.spans[0].startTime) || byString(a.traceId, b.traceId));
+      const traces = read.traces.sort((a, b) => byString(timeKey(a.spans[0].startTime), timeKey(b.spans[0].startTime)) || byString(a.traceId, b.traceId));
       budget -= traces.reduce((n, t) => n + t.spans.length, 0);
       sessions.push({ sessionId: x.traceId, traces, truncated: read.cut || ids.length > maxTraces || traces.some((t) => t.truncated === true) });
-      last = x;
       if (read.cut) {
         cut = true;
         break;
@@ -2127,7 +2191,7 @@ export class OpenSearchTraceRetriever {
       // The budget is spent: the page ends; a cursor only when sessions remain.
       if (budget <= 0) break;
     }
-    const more = cut || rest.length > sessions.length;
+    const more = cut || rest.length > consumed;
     return {
       sessions,
       ...(more && last ? { nextCursor: encodeCursor({ kind: 'sessions', sort, timeField: range.field as TimeField, range, key: [last.key, last.traceId], q: hash }) } : {}),
