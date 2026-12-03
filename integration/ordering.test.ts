@@ -8,9 +8,9 @@
  * with the bulk API and deleted afterwards.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OpenSearchTraceRetriever } from '../src/index.js';
-import { WALK_LIMITS } from '../src/retrieval.js';
+import { TOO_MANY_TRACES_MESSAGE } from '../src/retrieval.js';
 import { OPENSEARCH_URL, unique } from './helpers.js';
 
 const MANY = unique('it-order-many');
@@ -96,8 +96,12 @@ afterAll(async () => {
 describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLanguage) => {
   const read = (index: string) => new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, index, queryLanguage });
 
-  it('IT-RET-047 list traces returns the newest traces first with more traces in the window than one aggregation returns', async () => {
+  it('IT-RET-047 a window with more matching traces than DSL aggregates: PPL pages it newest first, DSL throws clearly', async () => {
     const r = read(MANY);
+    if (queryLanguage === 'dsl') {
+      await expect(r.listTraces({ ...ALL_TIME, maxTraces: 3 })).rejects.toThrow(TOO_MANY_TRACES_MESSAGE);
+      return;
+    }
     expect((await r.listTraces({ ...ALL_TIME, maxTraces: 3 })).map((t) => t.traceId)).toEqual(['t10004', 't10003', 't10002']);
     expect((await r.listTraces({ ...ALL_TIME, maxTraces: 2, sort: { field: 'startTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['t00000', 't00001']);
   });
@@ -114,7 +118,7 @@ describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLangu
       ['c', 3, undefined],
       ['b', 0, true],
     ]);
-    // An end range, read by start (the walk keeps the side of the range every span keeps).
+    // An end range, read by start.
     const byEnd = await read(SMALL).listTraces({ timeField: 'endTime', fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000) });
     expect(byEnd.map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
     const byEndAsc = await read(SMALL).listTraces({ timeField: 'endTime', fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000), sort: { field: 'startTime', order: 'asc' } });
@@ -126,36 +130,25 @@ describe.each(['dsl', 'ppl'] as const)('the head of the order (%s)', (queryLangu
     expect(sessions.map((s) => [s.sessionId, s.traces.map((t) => t.traceId)])).toEqual([['s-new', ['new']]]);
   });
 
-  it('IT-RET-051 the walk takes the filters and the session id, every sort order, and stops at its cap marking the last result', async () => {
-    const r = read(SESSIONS);
-    expect((await r.listSessions({ ...ALL_TIME, sessionId: 's-old', maxSessions: 1 })).map((s) => s.sessionId)).toEqual(['s-old']);
-    expect((await r.listTraces({ ...ALL_TIME, sessionId: 's-new' })).map((t) => t.traceId)).toEqual(['new']);
-    expect((await r.listTraces({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'startTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['new']);
-    expect((await r.listTraces({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'endTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['new']);
-    expect((await r.listTraces({ ...ALL_TIME, timeField: 'endTime', maxTraces: 1, sort: { field: 'endTime', order: 'desc' } })).map((t) => t.traceId)).toEqual(['new']);
-    const saved = { ...WALK_LIMITS };
-    WALK_LIMITS.maxSpans = 50;
-    try {
-      // Oldest first reads every span: the cap is reached among the old traces.
-      const capped = await r.listTraces({ ...ALL_TIME, maxTraces: 50, sort: { field: 'startTime', order: 'asc' } });
-      expect(capped.at(-1)?.truncated).toBe(true);
-      const sessions = await r.listSessions({ ...ALL_TIME, maxSessions: 5, sort: { field: 'startTime', order: 'asc' } });
-      expect(sessions.at(-1)?.truncated).toBe(true);
-      // At the cap with nothing found (the session's trace is the newest): a warning instead.
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        expect(await r.listTraces({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'startTime', order: 'asc' } })).toEqual([]);
-        expect(await r.listSessions({ ...ALL_TIME, sessionId: 's-new', sort: { field: 'startTime', order: 'asc' } })).toEqual([]);
-        expect(warn.mock.calls.map((c) => String(c[0]).replace(/after \d+ spans \/ \d+ traces/, 'after N'))).toEqual([
-          '[opensearch-genai-observability-sdk-ts] listTraces(): stopped after N without finishing; narrow the time range or add filters.',
-          '[opensearch-genai-observability-sdk-ts] listSessions(): stopped after N without finishing; narrow the time range or add filters.',
-        ]);
-      } finally {
-        warn.mockRestore();
-      }
-    } finally {
-      Object.assign(WALK_LIMITS, saved);
-    }
+  it('IT-RET-053 cursor pages of traces and sessions on the real cluster; a cursor of another query or a malformed one is a clear error', async () => {
+    const r = read(SMALL);
+    const window = { fromTime: ALL_TIME.fromTime, toTime: new Date(BASE + 1000) };
+    const first = await r.pageTraces({ ...window, pageSize: 2 });
+    expect(first.traces.map((t) => t.traceId)).toEqual(['c', 'b']);
+    const second = await r.pageTraces({ ...window, pageSize: 2, cursor: first.nextCursor });
+    expect([second.traces.map((t) => t.traceId), second.nextCursor]).toEqual([['a'], undefined]);
+    await expect(r.pageTraces({ ...window, pageSize: 2, isRoot: true, cursor: first.nextCursor })).rejects.toThrow('cursor does not match this query; start without a cursor');
+    await expect(r.pageTraces({ ...window, cursor: 'nope' })).rejects.toThrow('cursor is not a valid page cursor');
+    const sessions = read(SESSIONS);
+    const page = await sessions.pageSessions({ ...ALL_TIME, pageSize: 1 });
+    expect(page.sessions.map((s) => s.sessionId)).toEqual(['s-new']);
+    const next = await sessions.pageSessions({ ...ALL_TIME, pageSize: 1, cursor: page.nextCursor });
+    expect([next.sessions.map((s) => s.sessionId), next.nextCursor]).toEqual([['s-old'], undefined]);
+    // Oldest end first: s-old's 10000 spans spend the span budget, so the page ends after it.
+    const byEnd = await sessions.pageSessions({ ...ALL_TIME, sort: { field: 'endTime', order: 'asc' }, excludeTestRuns: false });
+    expect([byEnd.sessions.map((s) => s.sessionId), byEnd.nextCursor !== undefined]).toEqual([['s-old'], true]);
+    const rest = await sessions.pageSessions({ ...ALL_TIME, sort: { field: 'endTime', order: 'asc' }, excludeTestRuns: false, cursor: byEnd.nextCursor });
+    expect(rest.sessions.map((s) => s.sessionId)).toEqual(['s-new']);
   });
 
   it('IT-RET-050 with a to time, roots are ordered by their newest span in the range', async () => {

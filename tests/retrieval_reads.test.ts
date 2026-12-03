@@ -201,17 +201,15 @@ describe('listTraces', () => {
     expect((await r.listTraces({ ...ALL, maxSpans: 2 })).flatMap((t) => t.spans)).toHaveLength(2);
   });
 
-  it('UT-RET-089 a trace crossing the bound is returned whole when its start (or end) is in the range', async () => {
+  it('UT-RET-089 a trace with a matching span in the window is returned whole, also when other spans lie outside it', async () => {
     const r = dsl();
-    // Trace a starts before .124 and has spans after it: in [.123, .124), with all 3 spans.
+    // Trace a: a1 starts at .123999999, a2 and a3 at .124 and after: each window holds some of them.
     const crossing = await r.listTraces({ fromTime: at('2026-01-01T00:00:00.123Z'), toTime: at('2026-01-01T00:00:00.124Z') });
     expect(crossing.map((t) => [t.traceId, t.spans.length])).toEqual([['a', 3]]);
-    expect(await r.listTraces({ fromTime: at('2026-01-01T00:00:00.124Z'), toTime: at('2026-01-01T00:00:00.9Z') })).toEqual([]);
+    const later = await r.listTraces({ fromTime: at('2026-01-01T00:00:00.124Z'), toTime: at('2026-01-01T00:00:00.9Z') });
+    expect(later.map((t) => [t.traceId, t.spans.length])).toEqual([['a', 3]]);
     const ending = await r.listTraces({ timeField: 'endTime', fromTime: at('2026-01-01T00:00:00.4Z'), toTime: at('2026-01-01T00:00:01Z') });
     expect(ending.map((t) => [t.traceId, t.spans.length])).toEqual([['a', 3]]);
-    // Unbounded (only reachable with no default window): every matching trace.
-    const all = (r as unknown as { _listTraceIds: (q: object, n: number, s: object) => Promise<{ ids: string[] }> })._listTraceIds.bind(r);
-    expect((await all({ range: { field: 'startTime' }, excludeTestRuns: false }, 10, { field: 'startTime', order: 'desc' })).ids).toEqual(['c', 'b', 'a']);
   });
 });
 
@@ -304,26 +302,9 @@ describe('edge cases of the list reads', () => {
     expect(await r.getTrace('b', { toTime: at('2026-01-01T00:00:00.5Z') })).toBeUndefined();
   });
 
-  it('UT-RET-088 aggregation responses without buckets or bounds read as nothing', async () => {
-    const inner = fakeSearch(DOCS);
-    // A backend whose aggregations come back without buckets, then without bound values.
-    let mode: 'none' | 'nobound' | 'nobounds' = 'none';
-    const search = async (params: Doc) => {
-      const response = (await inner(params)) as { body: Doc };
-      const aggs = response.body['aggregations'] as { by_trace: { buckets: Doc[] } } | undefined;
-      if (!aggs) return response;
-      if (mode === 'none') return { body: {} };
-      const isBounds = Boolean(((params['body'] as Doc)['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs?.['bound']);
-      if (mode === 'nobounds') return isBounds ? { body: {} } : response;
-      return { body: { aggregations: { by_trace: { buckets: aggs.by_trace.buckets.map((b) => ({ key: b['key'], doc_count: b['doc_count'] })) } } } };
-    };
-    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
-    expect(await r.listTraces(ALL)).toEqual([]);
-    mode = 'nobound';
-    // Every trace has the same (missing) bound: ties by trace id.
-    expect((await r.listTraces({ ...ALL, excludeTestRuns: false })).map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
-    mode = 'nobounds';
-    // No bounds at all: no trace has a place in the order, so none takes a slot.
-    expect(await r.listTraces({ ...ALL, excludeTestRuns: false })).toEqual([]);
+  it('UT-RET-088 an aggregation response without buckets reads as no traces', async () => {
+    const r = new OpenSearchTraceRetriever({ client: { search: async () => ({ body: {} }) }, queryLanguage: 'dsl' });
+    const where = (r as unknown as { _traceIdsWhere: (ids: string[], q: object) => Promise<Set<string>> })._traceIdsWhere.bind(r);
+    expect([...(await where(['a'], { range: { field: 'startTime' } }))]).toEqual([]);
   });
 });

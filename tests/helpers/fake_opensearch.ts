@@ -3,7 +3,7 @@
 
 /**
  * An in-memory stand-in for the `_search` API, enough for the queries OpenSearchTraceRetriever
- * sends: bool (filter, should + minimum_should_match, must_not), term, terms, range (gte, lt),
+ * sends: bool (filter, should + minimum_should_match, must_not), term, terms, range (gte, gt, lt, lte),
  * exists, constant_score; sort with search_after; size; and the by_trace terms aggregation
  * (with min, max and terms sub-aggregations, ordered by the first start). Documents keep attribute keys flat, as Data
  * Prepper writes them (`attributes['gen_ai.agent.name']`).
@@ -55,15 +55,17 @@ function matches(doc: Doc, query: Doc | undefined): boolean {
       return setOf(values as unknown[]).has(valueOf(doc, field));
     }
     case 'range': {
-      const [[field, bounds]] = Object.entries(spec) as [[string, { gte?: unknown; lt?: unknown; lte?: unknown }]];
+      const [[field, bounds]] = Object.entries(spec) as [[string, { gte?: unknown; gt?: unknown; lt?: unknown; lte?: unknown }]];
       const raw = valueOf(doc, field);
       if (raw === undefined) return false;
       // Numbers compare as numbers, times to the nanosecond.
       const time = field === 'startTime' || field === 'endTime' || field === '@timestamp';
-      const key = (v: unknown) => (typeof v === 'number' && !time ? v : nanos(v));
+      // Keywords (traceId) compare as strings.
+      const key = (v: unknown) => (field === 'traceId' ? String(v) : typeof v === 'number' && !time ? v : nanos(v));
       const value = key(raw);
       return (
         (bounds.gte === undefined || value >= key(bounds.gte)) &&
+        (bounds.gt === undefined || value > key(bounds.gt)) &&
         (bounds.lt === undefined || value < key(bounds.lt)) &&
         (bounds.lte === undefined || value <= key(bounds.lte))
       );
@@ -136,7 +138,8 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
         const bucket: Doc & { key: string; first: string } = { key, doc_count: group.length, first: group.map((d) => nanos(d["startTime"])).sort()[0] };
         for (const [name, spec] of Object.entries(sub ?? {})) {
           const [[fn, { field }]] = Object.entries(spec);
-          if (name === 'first_start') continue;
+          // Pipeline aggregations run on the buckets below.
+          if (name === 'first_start' || fn === 'bucket_selector' || fn === 'bucket_sort') continue;
           if (fn === 'terms') {
             // A terms sub-aggregation: the most frequent values, ties by value.
             const counts = new Map<string, number>();
@@ -182,11 +185,34 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
         return bucket;
       });
       buckets.sort((x, y) => (x.first < y.first ? -1 : x.first > y.first ? 1 : x.key < y.key ? -1 : 1));
-      const kept = buckets.slice(0, terms.size);
+      let kept: typeof buckets = buckets.slice(0, terms.size);
+      const other = buckets.length - kept.length;
+      // bucket_selector with the keyset script of the page reads: after (k0, t0) in the order.
+      for (const spec of Object.values(sub ?? {}) as Doc[]) {
+        const selector = spec['bucket_selector'] as { buckets_path: Record<string, string>; script: { source: string; params: { k0: number } } } | undefined;
+        if (!selector) continue;
+        // As OpenSearch: a selector reads numbers only (a metric), not the bucket key.
+        if (Object.values(selector.buckets_path).includes('_key')) throw new Error('buckets_path must reference a number');
+        const { k0 } = selector.script.params;
+        const op = /params\.k (==|<|>) params\.k0/.exec(selector.script.source)![1];
+        kept = kept.filter((b) => {
+          const k = (b['k'] as { value: number }).value;
+          return op === '==' ? k === k0 : op === '<' ? k < k0 : k > k0;
+        });
+      }
+      // bucket_sort by the k metric, then the key, in one direction, and its size.
+      for (const spec of Object.values(sub ?? {}) as Doc[]) {
+        const sorter = spec['bucket_sort'] as { sort: Array<Record<string, { order: string }>>; size: number } | undefined;
+        if (!sorter) continue;
+        const sign = Object.values(sorter.sort[0])[0].order === 'desc' ? -1 : 1;
+        kept = [...kept]
+          .sort((x, y) => sign * (((x['k'] as { value: number }).value - (y['k'] as { value: number }).value) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0)))
+          .slice(0, sorter.size);
+      }
       return {
         body: {
           aggregations: {
-            by_trace: { buckets: kept.map(({ first: _first, ...b }) => b), sum_other_doc_count: buckets.length - kept.length },
+            by_trace: { buckets: kept.map(({ first: _first, ...b }) => b), sum_other_doc_count: other },
           },
         },
       };

@@ -124,6 +124,32 @@ describe('paging under a lowered plugins.query.size_limit', () => {
   });
 });
 
+describe('cursor pages under the lowered size_limit', () => {
+  it.each([
+    { field: 'startTime', order: 'desc' },
+    { field: 'startTime', order: 'asc' },
+    { field: 'endTime', order: 'desc' },
+    { field: 'endTime', order: 'asc' },
+  ] as const)('IT-RET-052 pages through more traces than the cluster size_limit, each once, PPL as DSL (%o)', async (sort) => {
+    const pages = async (r: OpenSearchTraceRetriever) => {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await r.pageTraces({ services: SERVICE, fromTime: new Date((base - 60) * 1000), sort, pageSize: 4, cursor });
+        ids.push(...page.traces.map((t) => t.traceId));
+        cursor = page.nextCursor;
+      } while (cursor);
+      return ids;
+    };
+    const { dsl, ppl } = both();
+    const fromDsl = await pages(dsl);
+    // The paged trace and the ROOTS agent traces: more than the size_limit of 7.
+    expect(fromDsl).toHaveLength(ROOTS + 1);
+    expect(new Set(fromDsl).size).toBe(ROOTS + 1);
+    expect(await pages(ppl)).toEqual(fromDsl);
+  });
+});
+
 describe('retryOnTimeout', () => {
   it('IT-RET-016 false fails at the first timeout; true retries it', async () => {
     let requests = 0;
@@ -187,7 +213,7 @@ describe('retryOnTimeout', () => {
 });
 
 describe('explicit reads under the lowered size_limit', () => {
-  it('IT-RET-039 getTrace, listSpans and listTraces read the same in both languages; span bounds cut at the millisecond, trace bounds keep traces whole', async () => {
+  it('IT-RET-039 getTrace, listSpans and listTraces read the same in both languages; span bounds cut at the millisecond, list reads return traces whole', async () => {
     const ms = (n: number) => new Date(base * 1000 + n);
     for (const pageSize of [undefined, 5]) {
       const { dsl, ppl } = both({ pageSize });
@@ -208,7 +234,8 @@ describe('explicit reads under the lowered size_limit', () => {
         expect(await retriever.getTrace(traceId, { timeField: 'endTime', toTime: ms(200) })).toBeUndefined();
         const crossing = await retriever.listTraces({ traceIds: traceId, fromTime: ms(0), toTime: ms(1) });
         expect(crossing.map((t) => t.spans.length)).toEqual([SPANS]);
-        expect(await retriever.listTraces({ traceIds: traceId, fromTime: ms(1), toTime: ms(300) })).toEqual([]);
+        // A trace with a span in the window is returned whole, whenever it starts.
+        expect((await retriever.listTraces({ traceIds: traceId, fromTime: ms(1), toTime: ms(300) })).map((t) => t.spans.length)).toEqual([SPANS]);
         expect((await retriever.listSpans({ traceIds: traceId, fromTime: ms(0), maxResults: 12 }))).toHaveLength(12);
       }
       expect(strip(await ppl.listSpans({ services: [SERVICE], fromTime: ms(0), maxResults: 25 }))).toEqual(
