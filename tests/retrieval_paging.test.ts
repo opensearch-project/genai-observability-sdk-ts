@@ -185,19 +185,6 @@ describe('pageTraces()', () => {
     }
   });
 
-  it('UT-RET-111 the page reads are one span count, one read of the traces that fit, and one of a cut first trace; a trace deleted since is skipped', async () => {
-    const docs = ['a', 'b'].flatMap((t, i) => [0, 1, 2].map((n) => span(t, `${t}-${n}`, i * 100 + n)));
-    const search = fakeSearch(docs);
-    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
-    const whole = (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<{ traces: Array<{ traceId: string; spans: unknown[] }>; cut: boolean }> })._wholeTraces.bind(r);
-    const before = search.calls.length;
-    const read = await whole(['ghost', 'b', 'a'], 4);
-    expect([read.traces.map((t) => [t.traceId, t.spans.length]), read.cut]).toEqual([[['b', 3]], true]);
-    // The count, then the read of b (its page of spans and the empty page after it).
-    expect(search.calls.length - before).toBeLessThanOrEqual(3);
-    expect(await whole([], 4)).toEqual({ traces: [], cut: false });
-  });
-
   it('UT-RET-112 listTraces() is the first page with maxTraces as its size; listSessions() the first page of sessions', async () => {
     for (const r of [dsl(DOCS), ppl(DOCS)]) {
       expect(await r.listTraces({ ...ALL, maxTraces: 4 })).toEqual((await r.pageTraces({ ...ALL, pageSize: 4 })).traces);
@@ -369,39 +356,65 @@ describe('page reads: final review', () => {
   };
   const three = (t: string, ms: number, attrs: Doc = {}) => [0, 1, 2].map((n) => span(t, `${t}-${n}`, ms + n, attrs, { parent: n === 0 ? '' : `${t}-0` }));
 
-  it('UT-RET-120 spans added after the count are found by counting again: no trace loses spans', async () => {
-    const docs = [...three('a', 0), ...three('b', 100)];
-    // The first count misses a span of b (added since); the next count is right.
-    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { b: 2 }, times: 1 }) }, queryLanguage: 'dsl' });
-    expect((await r.pageTraces({ ...ALL })).traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
-      ['b', 3, undefined],
-      ['a', 3, undefined],
-    ]);
-    // Counts that stay short (spans keep arriving): the read hits its limit; the trace of its
-    // last span (b, the latest) may lack spans, so the page ends before it, or returns it first.
-    const busy = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { a: 2 } }) }, queryLanguage: 'dsl' });
-    const page = await busy.pageTraces({ ...ALL, sort: { field: 'startTime', order: 'asc' } });
-    expect(page.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['a', 3, undefined]]);
-    expect(page.nextCursor).toBeDefined();
-    const first = new OpenSearchTraceRetriever({ client: { search: lying(docs, { stale: { a: 2 } }) }, queryLanguage: 'dsl' });
-    expect((await first.pageTraces({ ...ALL })).traces.map((t) => [t.traceId, t.truncated])).toEqual([['b', true]]);
+  it('UT-RET-120 the read is sorted by trace id: a cut trace in the middle of the result order defers it and every trace after it; traces read whole before it are returned', async () => {
+    // Result order (newest first): z, a, m. By trace id the read holds a, m, then z is cut.
+    const docs = [...three('a', 200), ...three('m', 100), ...three('z', 300)];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const page = await r.pageTraces({ ...ALL, maxSpans: 7 });
+      // z is first in the result order but cut: it is read alone, whole (3 spans fit the budget).
+      expect(page.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['z', 3, undefined]]);
+      const next = await r.pageTraces({ ...ALL, maxSpans: 7, cursor: page.nextCursor });
+      expect([next.traces.map((t) => [t.traceId, t.spans.length]), next.nextCursor]).toEqual([[['a', 3], ['m', 3]], undefined]);
+      // m (by id after the cut a) is deferred: a first trace whole, then the next page.
+      const tight = await r.pageTraces({ ...ALL, maxSpans: 4, cursor: page.nextCursor });
+      expect(tight.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['a', 3, undefined]]);
+      // getTrace() is cut only when the trace itself is over its budget.
+      expect(await r.getTrace('a', { maxSpans: 3 })).toEqual(expect.objectContaining({ traceId: 'a' }));
+      expect((await r.getTrace('a', { maxSpans: 3 }))?.truncated).toBeUndefined();
+      expect((await r.getTrace('a', { maxSpans: 2 }))?.truncated).toBe(true);
+    }
   });
 
-  it('UT-RET-121 a session whose traces are all gone is skipped; a first trace over the budget that is gone is passed over', async () => {
+  it('UT-RET-121 traces and sessions gone since they were found are skipped', async () => {
     const docs = [...three('a1', 0, { 'gen_ai.conversation.id': 's-a' }), ...three('x1', 100, { 'gen_ai.conversation.id': 's-x' })];
-    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { goneFromCounts: ['x1'] }) }, queryLanguage: 'dsl' });
+    const r = new OpenSearchTraceRetriever({ client: { search: lying(docs, { gone: ['x1'] }) }, queryLanguage: 'dsl' });
+    expect((await r.pageTraces({ ...ALL })).traces.map((t) => t.traceId)).toEqual(['a1']);
     const page = await r.pageSessions({ ...ALL });
     expect([page.sessions.map((x) => x.sessionId), page.nextCursor]).toEqual([['s-a'], undefined]);
-    // The count still has big (4 spans, over the budget of 2); its read finds nothing: small comes instead.
+    // A first trace over the budget that is gone by its own read is passed over.
     const big = [...[0, 1, 2, 3].map((n) => span('big', `big-${n}`, 100 + n, {}, { parent: n === 0 ? '' : 'big-0' })), span('small', 'small-0', 0)];
-    const gone = new OpenSearchTraceRetriever({ client: { search: lying(big, { gone: ['big'] }) }, queryLanguage: 'dsl' });
-    expect((await gone.pageTraces({ ...ALL, maxSpans: 2 })).traces.map((t) => [t.traceId, t.truncated])).toEqual([['small', undefined]]);
-    // Counted but gone by the read: left out of the page.
-    const counted = new OpenSearchTraceRetriever({ client: { search: lying(docs, { gone: ['x1'] }) }, queryLanguage: 'dsl' });
-    expect((await counted.pageTraces({ ...ALL })).traces.map((t) => t.traceId)).toEqual(['a1']);
+    let reads = 0;
+    const inner = fakeSearch(big);
+    const goneLater = async (params: Doc) => {
+      const response = (await inner(params)) as { body: { hits?: { hits: Doc[] } } };
+      // The read of the page sees big; its own read finds it gone.
+      if (response.body.hits && JSON.stringify(params).includes('"big"') && !JSON.stringify(params).includes('"small"')) {
+        reads += 1;
+        response.body.hits.hits = [];
+      }
+      return response;
+    };
+    const vanishing = new OpenSearchTraceRetriever({ client: { search: goneLater }, queryLanguage: 'dsl' });
+    const first = await vanishing.pageTraces({ ...ALL, maxSpans: 2 });
+    expect([first.traces.map((t) => t.traceId), first.nextCursor, reads > 0]).toEqual([['small'], undefined, true]);
     // Any other error of the read is the caller's.
     const failing = new OpenSearchTraceRetriever({ client: { search: async () => { throw new Error('boom'); } }, queryLanguage: 'dsl' });
     await expect(failing.pageSessions({ ...ALL })).rejects.toThrow('boom');
+  });
+
+  it('UT-RET-113 a cut session is read alone: whole when it fits, else its traces by start up to the cut one', async () => {
+    const docs = [...three('s2', 100, { 'gen_ai.conversation.id': 's-two' }), ...three('s1', 0, { 'gen_ai.conversation.id': 's-two' }), ...three('n', 200, { 'gen_ai.conversation.id': 's-new' })];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      // s-new (newest) and s-two: by id n, then s1, s2 are read; a budget of 5 cuts s1.
+      const page = await r.pageSessions({ ...ALL, maxSpans: 5 });
+      expect(page.sessions.map((x) => [x.sessionId, x.traces.map((t) => t.traceId), x.truncated])).toEqual([['s-new', ['n'], false]]);
+      const next = await r.pageSessions({ ...ALL, maxSpans: 5, cursor: page.nextCursor });
+      // s-two alone (6 spans, budget 5): s1 whole by start, s2 cut with what is left.
+      expect(next.sessions.map((x) => [x.sessionId, x.traces.map((t) => [t.traceId, t.spans.length, t.truncated]), x.truncated])).toEqual([
+        ['s-two', [['s1', 3, undefined], ['s2', 2, true]], true],
+      ]);
+      expect(next.nextCursor).toBeUndefined();
+    }
   });
 
   it('UT-RET-113 a session\'s traces are ordered by their normalized start time, whatever digits the times have', async () => {
