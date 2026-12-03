@@ -128,32 +128,87 @@ export function propagateAttributes<T>(options: PropagateAttributesOptions, fn: 
       }
     }
   }
-  const active = context.active();
-  const attributes: Record<string, string> = { ...((active.getValue(ATTRIBUTES_KEY) as Record<string, string> | undefined) ?? {}) };
-  for (const [key, value] of entries) attributes[key] = value;
-  let next: Context = active.setValue(ATTRIBUTES_KEY, attributes);
-  if (options?.asBaggage === true) {
-    let baggage: Baggage = propagation.getBaggage(active) ?? propagation.createBaggage();
-    for (const [key, value] of entries) baggage = baggage.setEntry(key, { value });
-    next = propagation.setBaggage(next, baggage);
-  }
-  return scoped(next, context.with(next, fn));
+  const asBaggage = options?.asBaggage === true;
+  /** `base` with the scope's attributes (and baggage entries) layered on top. */
+  const enter = (base: Context): Context => {
+    const attributes: Record<string, string> = { ...((base.getValue(ATTRIBUTES_KEY) as Record<string, string> | undefined) ?? {}) };
+    for (const [key, value] of entries) attributes[key] = value;
+    let next: Context = base.setValue(ATTRIBUTES_KEY, attributes);
+    if (asBaggage) {
+      let baggage: Baggage = propagation.getBaggage(base) ?? propagation.createBaggage();
+      for (const [key, value] of entries) baggage = baggage.setEntry(key, { value });
+      next = propagation.setBaggage(next, baggage);
+    }
+    return next;
+  };
+  return scoped(enter, context.with(enter(context.active()), fn));
 }
+
+type Step = 'next' | 'throw' | 'return';
 
 /**
  * A generator (sync or async) runs its body at each `next()`, after `fn` has returned: each step
- * of a generator `fn` returns runs in the scope too, while the consumer between items is outside
- * it. Any other value is returned as is.
+ * of a generator `fn` returns runs in the scope too, layered on the context active at that step
+ * (so the consumer's active span stays the parent), while the consumer between items is outside
+ * it. The result is a real generator of the same kind, delegating each step. Any other value is
+ * returned as is.
  */
-function scoped<T>(ctx: Context, value: T): T {
+function scoped<T>(enter: (base: Context) => Context, value: T): T {
   const tag = Object.prototype.toString.call(value);
-  if (tag !== '[object Generator]' && tag !== '[object AsyncGenerator]') return value;
-  const gen = value as unknown as Generator & AsyncGenerator;
-  const step = (method: 'next' | 'return' | 'throw') => (arg?: unknown) => context.with(ctx, () => gen[method](arg as never));
-  const wrapped = { next: step('next'), return: step('return'), throw: step('throw') } as Record<PropertyKey, unknown>;
-  if (tag === '[object Generator]') wrapped[Symbol.iterator] = () => wrapped;
-  else wrapped[Symbol.asyncIterator] = () => wrapped;
-  return wrapped as T;
+  if (tag === '[object Generator]') return delegateSync(enter, value as unknown as Generator) as T;
+  if (tag === '[object AsyncGenerator]') return delegateAsync(enter, value as unknown as AsyncGenerator) as T;
+  return value;
+}
+
+function* delegateSync(enter: (base: Context) => Context, gen: Generator): Generator {
+  let step: Step = 'next';
+  let arg: unknown;
+  let done = false;
+  try {
+    for (;;) {
+      const method = step;
+      const result = context.with(enter(context.active()), () => gen[method](arg as never));
+      if (result.done) {
+        done = true;
+        return result.value;
+      }
+      try {
+        arg = yield result.value;
+        step = 'next';
+      } catch (error) {
+        step = 'throw';
+        arg = error;
+      }
+    }
+  } finally {
+    // The consumer stopped early (return(), a break): the inner generator's finally blocks run in the scope.
+    if (!done) context.with(enter(context.active()), () => gen.return(undefined));
+  }
+}
+
+async function* delegateAsync(enter: (base: Context) => Context, gen: AsyncGenerator): AsyncGenerator {
+  let step: Step = 'next';
+  let arg: unknown;
+  let done = false;
+  try {
+    for (;;) {
+      const method = step;
+      const result = await context.with(enter(context.active()), () => gen[method](arg as never));
+      if (result.done) {
+        done = true;
+        return result.value;
+      }
+      try {
+        arg = yield result.value;
+        step = 'next';
+      } catch (error) {
+        step = 'throw';
+        arg = error;
+      }
+    }
+  } finally {
+    if (!done) await context.with(enter(context.active()), () => gen.return(undefined));
+  }
 }
 
 /**

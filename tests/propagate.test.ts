@@ -232,4 +232,44 @@ describe('propagateAttributes', () => {
     expect([session('consumer-1'), session('consumer-2'), session('async-consumer-a')]).toEqual([undefined, undefined, undefined]);
     expect([session('finally'), session('caught')]).toEqual(['gen-3', 'gen-4']);
   });
+
+  it('UT-PRP-010 the scoped generator is a real generator (sync and async), and each step keeps the consumer\'s active span as the parent', async () => {
+    const gen = propagateAttributes({ sessionId: 'real' }, function* () {
+      startEnd('inside');
+      yield 1;
+    });
+    const asyncGen = propagateAttributes({ sessionId: 'real-async' }, async function* () {
+      yield 1;
+    });
+    const genProto = Object.getPrototypeOf(Object.getPrototypeOf((function* () {})()));
+    const asyncProto = Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})()));
+    expect(Object.prototype.toString.call(gen)).toBe('[object Generator]');
+    expect(Object.prototype.toString.call(asyncGen)).toBe('[object AsyncGenerator]');
+    expect(Object.getPrototypeOf(Object.getPrototypeOf(gen))).toBe(genProto);
+    expect(Object.getPrototypeOf(Object.getPrototypeOf(asyncGen))).toBe(asyncProto);
+    // The consumer's active span is the parent of the span the step starts.
+    tracer().startActiveSpan('consumer', (consumer) => {
+      expect(gen.next()).toEqual({ value: 1, done: false });
+      consumer.end();
+    });
+    const inside = exporter.getFinishedSpans().find((s) => s.name === 'inside')!;
+    const consumer = exporter.getFinishedSpans().find((s) => s.name === 'consumer')!;
+    expect(inside.parentSpanId).toBe(consumer.spanContext().spanId);
+    expect(inside.attributes['gen_ai.conversation.id']).toBe('real');
+    expect(Array.from(gen)).toEqual([]);
+    expect(await asyncGen.next()).toEqual({ value: 1, done: false });
+    expect(await asyncGen.return(undefined)).toEqual({ value: undefined, done: true });
+    // throw() reaches the async body, which can catch it, in the scope.
+    const catching = propagateAttributes({ sessionId: 'async-throw' }, async function* () {
+      try {
+        yield 1;
+      } catch {
+        startEnd('async-caught');
+        yield 2;
+      }
+    });
+    await catching.next();
+    expect(await catching.throw(new Error('stop'))).toEqual({ value: 2, done: false });
+    expect(attrsOf('async-caught')['gen_ai.conversation.id']).toBe('async-throw');
+  });
 });
