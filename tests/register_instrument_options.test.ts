@@ -74,3 +74,50 @@ describe('isNotInstalled()', () => {
     expect(isNotInstalled('boom')).toBe(false);
   });
 });
+
+describe('OTEL_NODE_ENABLED_INSTRUMENTATIONS / OTEL_NODE_DISABLED_INSTRUMENTATIONS', () => {
+  const saved = { ...process.env };
+  const names = (v?: Parameters<typeof instrumentationsFor>[0]) => instrumentationsFor(v).map((s) => s.packageName);
+  const OPENAI = '@opentelemetry/instrumentation-openai';
+  const AWS = '@opentelemetry/instrumentation-aws-sdk';
+  const env = (enabled?: string, disabled?: string) => {
+    process.env = { ...saved };
+    if (enabled !== undefined) process.env.OTEL_NODE_ENABLED_INSTRUMENTATIONS = enabled;
+    if (disabled !== undefined) process.env.OTEL_NODE_DISABLED_INSTRUMENTATIONS = disabled;
+  };
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it('UT-AUTO-015 the standard disabled/enabled instrumentation env vars are honored: names without the package prefix, comma-separated, trimmed', () => {
+    env(undefined, 'openai');
+    expect(names()).toEqual([]);
+    env(undefined, ' http , openai ');
+    expect(names(true)).toEqual([]);
+    // An allowlist: only the listed ones, which also turns on the AWS SDK instrumentation (off by default).
+    env('aws-sdk');
+    expect(names()).toEqual([AWS]);
+    env('openai,aws-sdk');
+    expect(names()).toEqual([OPENAI, AWS]);
+    env('http');
+    expect(names()).toEqual([]);
+    // Empty counts as unset.
+    env('', '');
+    expect(names()).toEqual([OPENAI]);
+    // Case-sensitive, as upstream.
+    env(undefined, 'OpenAI');
+    expect(names()).toEqual([OPENAI]);
+  });
+
+  it('UT-AUTO-015 disabled wins over enabled; an explicit option wins over both; false turns all off', () => {
+    env('openai,aws-sdk', 'openai');
+    expect(names()).toEqual([AWS]);
+    env(undefined, 'openai,aws-sdk');
+    expect(names({ awsSdk: true })).toEqual([AWS]);
+    expect(names({ openai: true, awsSdk: true })).toEqual([OPENAI, AWS]);
+    env('aws-sdk');
+    expect(names({ awsSdk: false })).toEqual([]);
+    expect(names({ openai: true })).toEqual([OPENAI, AWS]);
+    expect(names(false)).toEqual([]);
+  });
+});

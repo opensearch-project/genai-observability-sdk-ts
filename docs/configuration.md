@@ -21,6 +21,7 @@ How `register()` finds its endpoints, the environment variables it reads, AWS Si
 | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Protocol for traces | none |
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for evaluation logs | none |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` / `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` | `none` or `gzip`. `compression` wins over them | `none` |
+| `OTEL_NODE_ENABLED_INSTRUMENTATIONS` / `OTEL_NODE_DISABLED_INSTRUMENTATIONS` | Instrumentations `register()` turns on: an allowlist / a denylist of names such as `openai`, `aws-sdk` (see [Auto-instrumentation](#auto-instrumentation)). An explicit `autoInstrument` option wins | unset |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` / `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` | Timeout of each export request, in milliseconds. `timeoutMillis` wins over them | `10000` |
 | `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` | Extra headers (`key=value,key2=value2`). `headers` wins per key; the SigV4 exporters sign them | none |
 | `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | Spans per export batch. Lower it when large GenAI spans exceed a pipeline's request limit | `512` |
@@ -210,6 +211,15 @@ The auto-instrumentation packages are optional peer dependencies: install the on
 |---|---|---|---|
 | `@opentelemetry/instrumentation-openai` | `openai` >= 4.19 < 7: Chat Completions, Responses, Embeddings become `chat <model>` / `embeddings <model>` spans | by default (`autoInstrument: true`); off with `{ openai: false }` | >= 0.14 < 0.22 (0.21) |
 | `@opentelemetry/instrumentation-aws-sdk` | AWS SDK for JavaScript v3; Bedrock Runtime `Converse` / `InvokeModel` become `chat <model>` spans | only with `autoInstrument: { awsSdk: true }` | >= 0.50 < 0.79 (0.78) |
+
+**Environment variables.** `register()` honors the OpenTelemetry JS variables of `@opentelemetry/auto-instrumentations-node`, read the same way: comma-separated names without the `@opentelemetry/instrumentation-` prefix (`openai`, `aws-sdk`), each trimmed, case-sensitive; an empty value counts as unset. Per instrumentation, the first rule that applies decides:
+
+1. an explicit `autoInstrument` option: `{ openai: true / false }`, `{ awsSdk: true / false }`, or `false` for all (it turns every instrumentation off, whatever the variables say);
+2. `OTEL_NODE_DISABLED_INSTRUMENTATIONS` lists it: off (disabled wins over enabled);
+3. `OTEL_NODE_ENABLED_INSTRUMENTATIONS` is set: on only when listed (an allowlist; listing `aws-sdk` turns the AWS SDK instrumentation on);
+4. the default: OpenAI on, the AWS SDK off.
+
+For example `OTEL_NODE_DISABLED_INSTRUMENTATIONS=openai` turns OpenAI off for `register()` and for a `NodeSDK` with `getNodeAutoInstrumentations()` alike, while `register({ autoInstrument: { awsSdk: true } })` keeps the AWS SDK on. Names of other instrumentations (such as `http`) are ignored by `register()`; `getNodeAutoInstrumentations()` reads them.
 
 **The AWS SDK instrumentation is opt-in.** It traces every AWS SDK v3 client call in the process (S3, DynamoDB, SQS, STS, ...), not only Bedrock, so `register()` turns it on only when you ask: `await register({ autoInstrument: { awsSdk: true } })`. To trace only some clients, or to set `preRequestHook` / `responseHook`, register `AwsInstrumentation` yourself (see [Your own setup](#your-own-setup)).
 

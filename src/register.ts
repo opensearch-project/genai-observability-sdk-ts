@@ -259,18 +259,57 @@ export const AWS_SDK_INSTRUMENTATION: AutoInstrumentationSpec = {
 /** Instrumentations `autoInstrument: true` (the default) turns on, when installed. */
 export const AUTO_INSTRUMENTATIONS: readonly AutoInstrumentationSpec[] = [OPENAI_INSTRUMENTATION];
 
+/** The prefix OTEL_NODE_ENABLED_INSTRUMENTATIONS / OTEL_NODE_DISABLED_INSTRUMENTATIONS names drop. */
+const INSTRUMENTATION_PREFIX = "@opentelemetry/instrumentation-";
+
 /**
- * @internal The instrumentations a `register({ autoInstrument })` value turns on. `undefined`
- * is the default (OpenAI on); any other falsy value (`false`, `null`, `0`, `""` from a JS or
- * JSON config) turns all off; an object is the option object; any other value is the default.
+ * The package names an OTEL_NODE_*_INSTRUMENTATIONS value lists, as
+ * `@opentelemetry/auto-instrumentations-node` reads it: comma-separated names without the
+ * `@opentelemetry/instrumentation-` prefix, each trimmed. Unset or empty is undefined.
+ */
+function instrumentationsFromEnv(name: string): string[] | undefined {
+  const value = process.env[name];
+  if (!value) return undefined;
+  return value.split(",").map((item) => `${INSTRUMENTATION_PREFIX}${item.trim()}`);
+}
+
+/**
+ * @internal The instrumentations a `register({ autoInstrument })` value turns on, with the
+ * environment. `false` (or another falsy value such as `null`, `0`, `""` from a JS or JSON
+ * config) turns all off; `undefined`, `true` or any other non-object value is the default set.
+ * Per instrumentation, as `getNodeAutoInstrumentations()` of
+ * `@opentelemetry/auto-instrumentations-node` decides:
+ *
+ * 1. an explicit `{ openai, awsSdk }` boolean wins;
+ * 2. else a name in OTEL_NODE_DISABLED_INSTRUMENTATIONS turns it off;
+ * 3. else, when OTEL_NODE_ENABLED_INSTRUMENTATIONS is set, it is on only when listed there
+ *    (an allowlist, which also turns on the AWS SDK instrumentation, off by default);
+ * 4. else the default: OpenAI on, the AWS SDK off.
  */
 export function instrumentationsFor(
   option: boolean | AutoInstrumentOptions | null | undefined,
 ): AutoInstrumentationSpec[] {
-  if (option === undefined) return [OPENAI_INSTRUMENTATION];
-  if (!option) return [];
-  const { openai = true, awsSdk = false } = typeof option === "object" ? option : {};
-  return [...(openai ? [OPENAI_INSTRUMENTATION] : []), ...(awsSdk ? [AWS_SDK_INSTRUMENTATION] : [])];
+  if (option !== undefined && !option) return [];
+  const explicit: AutoInstrumentOptions = typeof option === "object" && option !== null ? option : {};
+  const enabledFromEnv = instrumentationsFromEnv("OTEL_NODE_ENABLED_INSTRUMENTATIONS");
+  const disabledFromEnv = instrumentationsFromEnv("OTEL_NODE_DISABLED_INSTRUMENTATIONS") ?? [];
+  const on = (spec: AutoInstrumentationSpec, setting: boolean | undefined, byDefault: boolean): boolean => {
+    if (typeof setting === "boolean") return setting;
+    if (disabledFromEnv.includes(spec.packageName)) {
+      diag.debug(`Disabling instrumentation for ${spec.packageName} - disabled by env var`);
+      return false;
+    }
+    if (enabledFromEnv !== undefined) {
+      const listed = enabledFromEnv.includes(spec.packageName);
+      if (!listed) diag.debug(`Disabling instrumentation for ${spec.packageName} - not in enabled env var list`);
+      return listed;
+    }
+    return byDefault;
+  };
+  return [
+    ...(on(OPENAI_INSTRUMENTATION, explicit.openai, true) ? [OPENAI_INSTRUMENTATION] : []),
+    ...(on(AWS_SDK_INSTRUMENTATION, explicit.awsSdk, false) ? [AWS_SDK_INSTRUMENTATION] : []),
+  ];
 }
 
 const SIGNAL_PATH_RE = /\/v1\/(traces|logs)$/;
