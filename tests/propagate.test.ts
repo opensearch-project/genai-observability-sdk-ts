@@ -4,7 +4,7 @@
 import { context, propagation, trace } from '@opentelemetry/api';
 import { BasicTracerProvider, InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { propagateAttributes, resetPropagation, baggageKeyPredicate, PROPAGATED_KEYS } from '../src/propagate.js';
+import { propagateAttributes, resetPropagation, PROPAGATED_KEYS, SESSION_ID_KEY, USER_ID_KEY } from '../src/propagate.js';
 import { register } from '../src/register.js';
 import './setup.js';
 
@@ -110,7 +110,7 @@ describe('propagateAttributes', () => {
     expect(() => propagateAttributes({}, 'nope' as never)).toThrow('fn must be a function');
   });
 
-  it('UT-PRP-005 baggage set directly (Strands baggage_attributes style) is stamped the same; other keys only by the predicate', () => {
+  it('UT-PRP-005 baggage set directly (Strands baggage_attributes style) is stamped only for the keys baggageKeyPredicate accepts', () => {
     const bag = propagation.createBaggage({
       'gen_ai.conversation.id': { value: 'direct' },
       'app.flag': { value: 'on' },
@@ -118,26 +118,71 @@ describe('propagateAttributes', () => {
     });
     context.with(propagation.setBaggage(context.active(), bag), () => startEnd('direct'));
     const a = attrsOf('direct');
-    expect(a['gen_ai.conversation.id']).toBe('direct');
+    // This provider's predicate accepts app.* only.
     expect(a['app.flag']).toBe('on');
+    expect(a['gen_ai.conversation.id']).toBeUndefined();
     expect(a['other.key']).toBeUndefined();
     expect(PROPAGATED_KEYS).toEqual(['gen_ai.conversation.id', 'user.id', 'gen_ai.agent.version']);
-    expect(baggageKeyPredicate()('other.key')).toBe(false);
   });
 
-  it('UT-PRP-006 the attributes cross services in the W3C baggage header', () => {
+  it('UT-PRP-006 with asBaggage: true the attributes cross services in the W3C baggage header, to a service that accepts the keys', async () => {
     const headers: Record<string, string> = {};
-    propagateAttributes({ sessionId: 'conv-x', userId: 'u-x' }, () => {
+    propagateAttributes({ sessionId: 'conv-x', userId: 'u-x', asBaggage: true }, () => {
       tracer().startActiveSpan('client', (span) => {
         propagation.inject(context.active(), headers);
         span.end();
       });
     });
     expect(headers['baggage']).toContain('gen_ai.conversation.id=conv-x');
+    const receiving = new InMemorySpanExporter();
+    const downstream = await register({
+      exporter: receiving,
+      batch: false,
+      setGlobal: false,
+      autoInstrument: false,
+      logs: false,
+      baggageKeyPredicate: (key) => [SESSION_ID_KEY, USER_ID_KEY].includes(key),
+    });
     // The receiving service extracts the context from the request headers.
     const incoming = propagation.extract(context.active(), headers);
-    context.with(incoming, () => startEnd('server'));
-    expect(attrsOf('server')).toMatchObject({ 'gen_ai.conversation.id': 'conv-x', 'user.id': 'u-x' });
+    context.with(incoming, () => downstream.getTracer('server').startSpan('server').end());
+    expect(receiving.getFinishedSpans()[0].attributes).toMatchObject({ 'gen_ai.conversation.id': 'conv-x', 'user.id': 'u-x' });
     expect(trace.getSpanContext(incoming)?.isRemote).toBe(true);
+    await downstream.shutdown();
+  });
+
+  it('UT-PRP-007 by default the attributes stay in-process, and incoming baggage cannot set them (any caller can send baggage)', async () => {
+    const headers: Record<string, string> = {};
+    propagateAttributes({ sessionId: 'conv-local', userId: 'u-local' }, () => {
+      tracer().startActiveSpan('local', (span) => {
+        propagation.inject(context.active(), headers);
+        span.end();
+      });
+    });
+    expect(attrsOf('local')).toMatchObject({ 'gen_ai.conversation.id': 'conv-local', 'user.id': 'u-local' });
+    expect(headers['baggage']).toBeUndefined();
+    // A forged header reaches a service set up with the defaults: nothing is stamped.
+    const receiving = new InMemorySpanExporter();
+    const downstream = await register({ exporter: receiving, batch: false, setGlobal: false, autoInstrument: false, logs: false });
+    const forged = propagation.extract(context.active(), { baggage: 'user.id=admin,gen_ai.conversation.id=stolen' });
+    context.with(forged, () => downstream.getTracer('server').startSpan('server').end());
+    const a = receiving.getFinishedSpans()[0].attributes;
+    expect(a['user.id']).toBeUndefined();
+    expect(a['gen_ai.conversation.id']).toBeUndefined();
+    await downstream.shutdown();
+  });
+
+  it('UT-PRP-008 a key the span already has when it starts keeps its value, against propagated attributes and accepted baggage', () => {
+    propagateAttributes({ userId: 'propagated', metadata: { 'app.tier': 'gold' } }, () => {
+      tracer().startSpan('own', { attributes: { 'user.id': 'own-user', 'app.tier': 'own-tier' } }).end();
+      tracer().startSpan('plain').end();
+    });
+    const bag = propagation.createBaggage({ 'app.flag': { value: 'from-baggage' } });
+    context.with(propagation.setBaggage(context.active(), bag), () =>
+      tracer().startSpan('own-flag', { attributes: { 'app.flag': 'own-flag' } }).end(),
+    );
+    expect(attrsOf('own')).toMatchObject({ 'user.id': 'own-user', 'app.tier': 'own-tier' });
+    expect(attrsOf('plain')).toMatchObject({ 'user.id': 'propagated', 'app.tier': 'gold' });
+    expect(attrsOf('own-flag')['app.flag']).toBe('own-flag');
   });
 });

@@ -498,8 +498,8 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-PRP-002 | nested scopes: the inner call overrides the keys it sets; spans outside get nothing |
 | UT-PRP-003 | the scope follows across await, and the call returns what the function returns |
 | UT-PRP-004 | invalid values and SDK keys in metadata are dropped with a warning once per key and reason; the call never throws for them |
-| UT-PRP-005 | baggage set directly is stamped the same; other baggage keys only when the key predicate accepts them |
-| UT-PRP-006 | the attributes cross services in the W3C baggage header |
+| UT-PRP-005 | baggage set directly is stamped only for the keys the opted-in baggage key predicate accepts |
+| UT-PRP-006 | with as-baggage on, the attributes cross services in the W3C baggage header, to a service that accepts the keys |
 
 ## Added in round 8 (instrumentation logs, setup errors and repeated register, both SDKs)
 
@@ -532,3 +532,5 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-REG-045 | after the first setup is shut down, the next register is a first one: a new provider that becomes the global, without a warning |
 | UT-RET-092 | a credential chain failure other than finding no credentials (an expired SSO token, AccessDenied, an IMDS timeout) keeps its own message |
 | UT-RET-093 | a PPL filter honors escaped and doubled quotes, so a pipe after an escaped quote is still rejected; an unterminated quote is rejected |
+| UT-PRP-007 | by default propagated attributes stay in-process (no baggage header), and incoming baggage cannot set user, session or version attributes |
+| UT-PRP-008 | a key a span already has when it starts keeps its value, against propagated attributes and accepted baggage |

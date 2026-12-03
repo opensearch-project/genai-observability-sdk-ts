@@ -10,7 +10,7 @@
 import { context, propagation, SpanKind } from '@opentelemetry/api';
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { enrich, observe, Op, OpenSearchTraceRetriever, propagateAttributes, register } from '../src/index.js';
+import { enrich, observe, Op, OpenSearchTraceRetriever, propagateAttributes, register, SESSION_ID_KEY, USER_ID_KEY } from '../src/index.js';
 import { attrs, OPENSEARCH_URL, OTLP_HTTP_URL, spansOf, unique, waitFor } from './helpers.js';
 
 const FRONT = unique('it-prop-front');
@@ -22,7 +22,16 @@ let back: BasicTracerProvider;
 beforeAll(async () => {
   front = (await register({ endpoint: OTLP_HTTP_URL, serviceName: FRONT, autoInstrument: false, batch: false })) as unknown as BasicTracerProvider;
   // A second service in the same process: its own pipeline, as a separate deployment would have.
-  back = (await register({ endpoint: OTLP_HTTP_URL, serviceName: BACK, autoInstrument: false, batch: false, setGlobal: false, logs: false })) as unknown as BasicTracerProvider;
+  // It opts in to the keys it trusts from its callers' baggage.
+  back = (await register({
+    endpoint: OTLP_HTTP_URL,
+    serviceName: BACK,
+    autoInstrument: false,
+    batch: false,
+    setGlobal: false,
+    logs: false,
+    baggageKeyPredicate: (key) => [SESSION_ID_KEY, USER_ID_KEY, 'gen_ai.agent.version'].includes(key),
+  })) as unknown as BasicTracerProvider;
 
   const tool = observe({ name: 'lookup', op: Op.EXECUTE_TOOL }, (q: string) => `found ${q}`);
   const llm = observe({ name: 'mock-llm', op: Op.CHAT }, async (q: string) => {
@@ -44,7 +53,7 @@ beforeAll(async () => {
     return llm(q);
   });
   for (const q of ['first', 'second']) {
-    await propagateAttributes({ sessionId: SESSION, userId: 'it-user', version: 'v9', metadata: { 'app.channel': 'web' } }, () => agent(q));
+    await propagateAttributes({ sessionId: SESSION, userId: 'it-user', version: 'v9', metadata: { 'app.channel': 'web' }, asBaggage: true }, () => agent(q));
   }
   await Promise.all([front.forceFlush(), back.forceFlush()]);
   await waitFor(() => spansOf(FRONT), (s) => s.length >= 6, { what: 'the front spans' });
@@ -77,11 +86,11 @@ describe.each(['dsl', 'ppl'] as const)('propagateAttributes (%s)', (queryLanguag
     expect(session?.traces.every((t) => t.spans.length === 4)).toBe(true);
   });
 
-  it('IT-PRP-002 a downstream service stamps its spans from the W3C baggage header', async () => {
+  it('IT-PRP-002 with asBaggage, a downstream service that opts in stamps its spans from the W3C baggage header', async () => {
     const [server] = await spansOf(BACK);
     expect(attrs(server)).toMatchObject({ 'gen_ai.conversation.id': SESSION, 'user.id': 'it-user', 'gen_ai.agent.version': 'v9' });
-    // Metadata keys are stamped where propagateAttributes() set them (this process registers them).
-    expect(attrs(server)['app.channel']).toBe('web');
+    // Only the keys its baggageKeyPredicate accepts.
+    expect(attrs(server)['app.channel']).toBeUndefined();
     const traces = await retriever().listTraces({ services: BACK, sessionId: SESSION });
     expect(traces).toHaveLength(2);
   });

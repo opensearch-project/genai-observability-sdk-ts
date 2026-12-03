@@ -2,14 +2,15 @@
 // Copyright OpenSearch Contributors
 
 /**
- * Attributes carried to every span started in a scope, on OpenTelemetry baggage: the shape of
- * Langfuse's `propagate_attributes`, the mechanism of Strands Agents (baggage entries copied onto
- * spans by a BaggageSpanProcessor). Baggage crosses services in the W3C `baggage` header when the
- * application propagates context, so a downstream service's spans get them too.
+ * Attributes carried to every span started in a scope: the shape of Langfuse's
+ * `propagate_attributes`. In-process they ride on an OpenTelemetry context value that
+ * register()'s span processor reads; with `asBaggage: true` they are also written to W3C
+ * baggage, so a downstream service that opts in (register({ baggageKeyPredicate })) stamps
+ * its spans too. Incoming baggage is not trusted by default: any caller can set it.
  */
 
-import { context, propagation, type Baggage } from '@opentelemetry/api';
-import { BaggageSpanProcessor } from '@opentelemetry/baggage-span-processor';
+import { context, createContextKey, propagation, type Baggage, type Context } from '@opentelemetry/api';
+import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { AGENT_VERSION_KEY } from './internal.js';
 
 /** `gen_ai.conversation.id`: the session (conversation) of a span. */
@@ -17,11 +18,11 @@ export const SESSION_ID_KEY = 'gen_ai.conversation.id';
 /** `user.id` (OTel general semantic conventions). */
 export const USER_ID_KEY = 'user.id';
 
-/** The baggage keys register() always copies onto spans. */
+/** The keys propagateAttributes() sets from its options (metadata cannot set them). */
 export const PROPAGATED_KEYS: readonly string[] = [SESSION_ID_KEY, USER_ID_KEY, AGENT_VERSION_KEY];
 
-/** Metadata keys propagateAttributes() set in this process: copied onto spans too. */
-const metadataKeys = new Set<string>();
+/** The context value propagateAttributes() sets: the attributes of the scope. */
+const ATTRIBUTES_KEY = createContextKey('opensearch-genai-observability-sdk propagated attributes');
 
 /** The longest value propagated (Langfuse's limit), and the allowed characters (US-ASCII). */
 const MAX_VALUE_LENGTH = 200;
@@ -40,14 +41,20 @@ export interface PropagateAttributesOptions {
   version?: string;
   /** More attributes, by name: string keys, string, number or boolean values (sent as strings). */
   metadata?: Record<string, string | number | boolean>;
+  /**
+   * Also write the attributes to W3C baggage (default false), so they cross to the services
+   * this one calls with context propagation. Baggage is sent to every one of them: do not set
+   * it for values they must not see. The receiving service copies them onto its spans only when
+   * it opts in with `register({ baggageKeyPredicate })`.
+   */
+  asBaggage?: boolean;
 }
 
 let warnedInvalid = new Set<string>();
 
-/** @internal For tests: warn about invalid values again, and forget the metadata keys. */
+/** @internal For tests: warn about invalid values again. */
 export function resetPropagation(): void {
   warnedInvalid = new Set();
-  metadataKeys.clear();
 }
 
 function dropWarning(key: string, reason: string): void {
@@ -84,11 +91,15 @@ function valueOf(key: string, value: unknown): string | undefined {
  * the SDK owns are dropped with a warning once per key and reason; the call never throws for them. Spans
  * started before the call do not get the attributes.
  *
- * The attributes ride on OpenTelemetry baggage, so a service that receives the W3C `baggage`
- * header stamps its spans too (register() copies `gen_ai.conversation.id`, `user.id` and
- * `gen_ai.agent.version` from baggage, and the metadata keys set in its own process; see
- * `register({ baggageKeyPredicate })` for others). Baggage is sent to every service the
- * application calls with context propagation on: do not put secrets in it.
+ * A key a span already has when it starts (set in `startSpan` attributes) keeps its value.
+ *
+ * In-process the attributes ride on the OpenTelemetry context, never on the wire. With
+ * `asBaggage: true` they are also written to W3C baggage, which crosses to every service the
+ * application calls with context propagation on (do not put secrets in it); a receiving service
+ * stamps them only when it opts in with `register({ baggageKeyPredicate })`. Incoming baggage
+ * is not copied by default because any caller can set it (it would let a client forge
+ * `user.id` or `gen_ai.conversation.id`), as Langfuse (`as_baggage=False` by default) and
+ * Strands Agents (an explicit baggage processor) do.
  */
 export function propagateAttributes<T>(options: PropagateAttributesOptions, fn: () => T): T {
   if (typeof fn !== 'function') throw new Error('propagateAttributes(): fn must be a function');
@@ -112,32 +123,55 @@ export function propagateAttributes<T>(options: PropagateAttributesOptions, fn: 
           dropWarning(key, 'the SDK sets this key: use sessionId, userId or version');
         } else {
           const v = valueOf(key, value);
-          if (v !== undefined) {
-            metadataKeys.add(key);
-            entries.push([key, v]);
-          }
+          if (v !== undefined) entries.push([key, v]);
         }
       }
     }
   }
   const active = context.active();
-  let baggage: Baggage = propagation.getBaggage(active) ?? propagation.createBaggage();
-  for (const [key, value] of entries) baggage = baggage.setEntry(key, { value });
-  return context.with(propagation.setBaggage(active, baggage), fn);
+  const attributes: Record<string, string> = { ...((active.getValue(ATTRIBUTES_KEY) as Record<string, string> | undefined) ?? {}) };
+  for (const [key, value] of entries) attributes[key] = value;
+  let next: Context = active.setValue(ATTRIBUTES_KEY, attributes);
+  if (options?.asBaggage === true) {
+    let baggage: Baggage = propagation.getBaggage(active) ?? propagation.createBaggage();
+    for (const [key, value] of entries) baggage = baggage.setEntry(key, { value });
+    next = propagation.setBaggage(next, baggage);
+  }
+  return context.with(next, fn);
 }
 
 /**
- * @internal The baggage keys copied onto spans: the SDK's keys, the metadata keys set with
- * propagateAttributes() in this process, and those `extra` accepts.
+ * @internal The span processor register() installs: copies the attributes of the
+ * propagateAttributes() scope onto every span when it starts, and, when `baggageKeyPredicate`
+ * is given, the baggage entries it accepts (OTel's BaggageSpanProcessor, opt-in). A key the
+ * span already has, set when it was started, is left as is.
  */
-export function baggageKeyPredicate(extra?: (key: string) => boolean): (key: string) => boolean {
-  return (key) => PROPAGATED_KEYS.includes(key) || metadataKeys.has(key) || (extra?.(key) ?? false);
-}
+export class PropagatedAttributesProcessor implements SpanProcessor {
+  constructor(private readonly baggageKeyPredicate?: (key: string) => boolean) {}
 
-/**
- * @internal The span processor register() installs: copies the propagated baggage entries onto
- * every span when it starts.
- */
-export function propagationProcessor(extra?: (key: string) => boolean): BaggageSpanProcessor {
-  return new BaggageSpanProcessor(baggageKeyPredicate(extra));
+  onStart(span: Span, parentContext: Context): void {
+    const own = new Set(Object.keys(span.attributes));
+    const set = (key: string, value: string) => {
+      if (!own.has(key)) span.setAttribute(key, value);
+    };
+    const predicate = this.baggageKeyPredicate;
+    if (predicate) {
+      for (const [key, entry] of propagation.getBaggage(parentContext)?.getAllEntries() ?? []) {
+        if (predicate(key)) set(key, entry.value);
+      }
+    }
+    // In-process attributes win over baggage from the caller.
+    const attributes = parentContext.getValue(ATTRIBUTES_KEY) as Record<string, string> | undefined;
+    for (const [key, value] of Object.entries(attributes ?? {})) set(key, value);
+  }
+
+  onEnd(_span: ReadableSpan): void {}
+
+  forceFlush(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  shutdown(): Promise<void> {
+    return Promise.resolve();
+  }
 }

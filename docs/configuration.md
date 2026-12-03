@@ -162,7 +162,7 @@ The option names map to the clients: `headers`, `caCerts`, `clientCert`, `client
 
 ## Sessions, users and baggage
 
-`propagateAttributes({ sessionId, userId, version, metadata }, fn)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside `fn` (see the [API reference](api-reference.md#propagateattributes)). They travel as OpenTelemetry baggage; `register()` adds the span processor that copies them onto spans. To copy more baggage keys (for example ones another library sets), pass `register({ baggageKeyPredicate: (key) => key.startsWith("app.") })`. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops the attributes from reaching downstream services.
+`propagateAttributes({ sessionId, userId, version, metadata }, fn)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside `fn` (see the [API reference](api-reference.md#propagateattributes)). In-process they ride on the OpenTelemetry context; `register()` adds the span processor that copies them onto spans. Incoming baggage is not copied by default, because any caller can set it (it would let a client forge `user.id` or `gen_ai.conversation.id`). To carry the attributes across services, pass `asBaggage: true` to `propagateAttributes()` on the calling side and `register({ baggageKeyPredicate })` with the keys you trust on the receiving side. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops `asBaggage` attributes from reaching downstream services.
 
 ## Timeouts and retries
 

@@ -25,7 +25,7 @@ import {
   type OtlpSignal,
 } from "./otlp-env.js";
 import { installTestCaseProcessor } from "./testcase.js";
-import { propagationProcessor } from "./propagate.js";
+import { PropagatedAttributesProcessor } from "./propagate.js";
 import { ensureContextManager, setAgentDefaults } from "./internal.js";
 import {
   hasGlobalLoggerProvider,
@@ -207,9 +207,12 @@ export interface RegisterOptions {
   /** Version of that agent (`gen_ai.agent.version`), stamped the same way. */
   agentVersion?: string;
   /**
-   * More baggage keys to copy onto every span, besides `gen_ai.conversation.id`, `user.id`,
-   * `gen_ai.agent.version` and the metadata keys of propagateAttributes() in this process (as
-   * Strands Agents' `baggage_key_predicate`). For example `(key) => key.startsWith("app.")`.
+   * Copy incoming W3C baggage entries onto every span, for the keys this accepts (OTel's
+   * BaggageSpanProcessor `keyPredicate`, Strands Agents' `baggage_key_predicate`). Off by
+   * default: any caller can set baggage, so trust only keys you expect from your own services,
+   * for example the ones a caller's `propagateAttributes({ ..., asBaggage: true })` writes:
+   * `(key) => [SESSION_ID_KEY, USER_ID_KEY, "gen_ai.agent.version"].includes(key)`. A key the
+   * span already has keeps its value.
    */
   baggageKeyPredicate?: (key: string) => boolean;
 }
@@ -1105,8 +1108,8 @@ export async function register(
       : new BatchSpanProcessor(exporter);
   // Stamps test.* ids on agent root spans while evaluate() runs a test case.
   installTestCaseProcessor(provider);
-  // Copies propagateAttributes() / baggage entries (session, user, version) onto every span.
-  provider.addSpanProcessor(propagationProcessor(options.baggageKeyPredicate));
+  // Copies propagateAttributes() attributes (and, opted in, accepted baggage entries) onto spans.
+  provider.addSpanProcessor(new PropagatedAttributesProcessor(options.baggageKeyPredicate));
   provider.addSpanProcessor(processor);
 
   const setGlobal = options.setGlobal ?? true;
