@@ -274,6 +274,10 @@ describe('several register() calls', () => {
     await resultNamed(mainService, 'side_result');
     expect(sideLogs.getFinishedLogRecords()).toEqual([]);
     expect(warn.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringContaining('logExporter / logsEndpoint are not used'));
+    // A second side pipeline with its own logs destination: warned once per process.
+    const before = warn.mock.calls.length;
+    await start({ serviceName: unique('it-reg-side-logs-2'), exporter: new InMemorySpanExporter(), logExporter: new InMemoryLogRecordExporter(), setGlobal: false });
+    expect(warn.mock.calls.length).toBe(before);
   });
 
   it('IT-TRN-004 a setGlobal: false side pipeline exports its own spans and keeps the main logs pipeline', async () => {

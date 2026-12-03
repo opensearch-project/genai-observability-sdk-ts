@@ -14,6 +14,9 @@ import { trace } from '@opentelemetry/api';
 import { Resource } from '@opentelemetry/resources';
 import { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { gunzipSync } from 'node:zlib';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
 import { OTLPLogExporter as JsonLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
@@ -279,6 +282,31 @@ describe('signed exports passed to register()', () => {
       expect(stub.received.every((r) => r.problem === undefined)).toBe(true);
     } finally {
       await provider.shutdown();
+    }
+  });
+
+  it('IT-SIG-012 register({ sigv4: true }) signs in the region of the profile in the AWS shared config file; a second register checks its sigv4 options too', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'it-aws-config-'));
+    // The region of another profile comes first in the file: only the selected profile counts.
+    writeFileSync(join(dir, 'config'), `[default]\nregion = eu-west-1\n[profile it]\nregion = ${REGION}\n`);
+    delete process.env.AWS_REGION;
+    process.env.AWS_CONFIG_FILE = join(dir, 'config');
+    // AWS_DEFAULT_PROFILE (botocore's name): the AWS SDK's credential chain does not read it, so
+    // the credentials still come from the environment.
+    process.env.AWS_DEFAULT_PROFILE = 'it';
+    const service = unique('it-exp-shared-config');
+    const stub = await osisStub();
+    const provider = await register({ endpoint: stub.url, sigv4: true, serviceName: service, batch: false, autoInstrument: false });
+    try {
+      await emitThrough(provider, 'shared_config_score');
+      await landed(service, 'invoke_agent export_agent');
+      expect(stub.received.length).toBeGreaterThan(0);
+      expect(stub.received.every((r) => r.problem === undefined)).toBe(true);
+      // A second global register() returns the first setup, but its options are still checked.
+      await expect(register({ endpoint: 'grpc://127.0.0.1:4317', sigv4: true })).rejects.toThrow(/sigv4 signs OTLP\/HTTP/);
+    } finally {
+      await provider.shutdown();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
