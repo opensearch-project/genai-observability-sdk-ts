@@ -198,7 +198,8 @@ describe('listTraces', () => {
     expect((await r.listTraces({ ...ALL, sessionId: ['s1', 's2'], excludeTestRuns: false })).map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
     expect((await r.listTraces({ ...ALL, sort: { field: 'startTime', order: 'asc' } })).map((t) => t.traceId)).toEqual(['a', 'b']);
     expect((await r.listTraces({ ...ALL, excludeTestRuns: false, sort: { field: 'endTime', order: 'desc' } })).map((t) => t.traceId)).toEqual(['b', 'c', 'a']);
-    expect((await r.listTraces({ ...ALL, maxSpans: 2 })).flatMap((t) => t.spans)).toHaveLength(2);
+    // a (3 spans) does not fit what b leaves of the budget: the page ends before it.
+    expect((await r.listTraces({ ...ALL, maxSpans: 2 })).map((t) => [t.traceId, t.spans.length])).toEqual([['b', 1]]);
   });
 
   it('UT-RET-089 a trace with a matching span in the window is returned whole, also when other spans lie outside it', async () => {

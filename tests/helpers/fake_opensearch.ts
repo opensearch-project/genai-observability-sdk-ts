@@ -180,7 +180,8 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
             continue;
           }
           const times = group.map((d) => valueOf(d, field)).filter((v) => v !== undefined).map(millis);
-          bucket[name] = { value: fn === 'min' ? Math.min(...times) : Math.max(...times) };
+          // OpenSearch gives null for a min / max over no values.
+          bucket[name] = { value: times.length === 0 ? null : fn === 'min' ? Math.min(...times) : Math.max(...times) };
         }
         return bucket;
       });
@@ -195,8 +196,10 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
         if (Object.values(selector.buckets_path).includes('_key')) throw new Error('buckets_path must reference a number');
         const { k0 } = selector.script.params;
         const op = /params\.k (==|<|>) params\.k0/.exec(selector.script.source)![1];
+        // gap_policy skip: a bucket without a value is left out.
         kept = kept.filter((b) => {
-          const k = (b['k'] as { value: number }).value;
+          const k = (b['k'] as { value: number | null }).value;
+          if (k === null) return false;
           return op === '==' ? k === k0 : op === '<' ? k < k0 : k > k0;
         });
       }
@@ -205,7 +208,8 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
         const sorter = spec['bucket_sort'] as { sort: Array<Record<string, { order: string }>>; size: number } | undefined;
         if (!sorter) continue;
         const sign = Object.values(sorter.sort[0])[0].order === 'desc' ? -1 : 1;
-        kept = [...kept]
+        // gap_policy skip: a bucket without a value is left out.
+        kept = [...kept.filter((b) => (b['k'] as { value: number | null }).value !== null)]
           .sort((x, y) => sign * (((x['k'] as { value: number }).value - (y['k'] as { value: number }).value) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0)))
           .slice(0, sorter.size);
       }

@@ -65,43 +65,71 @@ function valueIn(row: Row, token: string): unknown {
   return row[name];
 }
 
+/** Conditions parsed once: a query's condition is checked on every row. */
+const compiled = new Map<string, (row: Row) => boolean>();
+
 /** Whether `row` meets a PPL condition of the subset the retriever writes. */
 function holds(row: Row, cond: string): boolean {
+  let test = compiled.get(cond);
+  if (!test) {
+    test = compile(cond);
+    compiled.set(cond, test);
+  }
+  return test(row);
+}
+
+function compile(cond: string): (row: Row) => boolean {
   const c = cond.trim();
   const ors = splitTop(c, ' or ');
-  if (ors.length > 1) return ors.some((p) => holds(row, p));
+  if (ors.length > 1) {
+    const parts = ors.map(compile);
+    return (row) => parts.some((p) => p(row));
+  }
   const ands = splitTop(c, ' and ');
-  if (ands.length > 1) return ands.every((p) => holds(row, p));
-  if (c.startsWith('(') && c.endsWith(')')) return holds(row, c.slice(1, -1));
+  if (ands.length > 1) {
+    const parts = ands.map(compile);
+    return (row) => parts.every((p) => p(row));
+  }
+  if (c.startsWith('(') && c.endsWith(')')) return compile(c.slice(1, -1));
   let m = /^isnotnull\((.+)\)$/.exec(c);
-  if (m) return valueIn(row, m[1]) !== undefined && valueIn(row, m[1]) !== null;
+  if (m) {
+    const t = m[1];
+    return (row) => valueIn(row, t) !== undefined && valueIn(row, t) !== null;
+  }
   m = /^isnull\((.+)\)$/.exec(c);
-  if (m) return valueIn(row, m[1]) === undefined || valueIn(row, m[1]) === null;
+  if (m) {
+    const t = m[1];
+    return (row) => valueIn(row, t) === undefined || valueIn(row, t) === null;
+  }
   m = /^(\S+) in \((.*)\)$/s.exec(c);
   if (m) {
-    const v = valueIn(row, m[1]);
-    return splitTop(m[2], ',').some((t) => valueIn(row, t) === v);
+    const t = m[1];
+    const values = new Set(splitTop(m[2], ',').map((x) => valueIn({}, x)));
+    return (row) => values.has(valueIn(row, t));
   }
   m = /^(\S+) (>=|<=|!=|=|<|>) (.+)$/s.exec(c);
   if (!m) throw new Error(`fake PPL: cannot read the condition ${c}`);
-  const left = valueIn(row, m[1]);
-  const right = valueIn(row, m[3]);
-  if (left === undefined || left === null) return false;
-  const [a, b] = typeof right === 'number' ? [Number(left), right] : [String(left), String(right)];
-  switch (m[2]) {
-    case '=':
-      return a === b;
-    case '!=':
-      return a !== b;
-    case '<':
-      return a < b;
-    case '>':
-      return a > b;
-    case '<=':
-      return a <= b;
-    default:
-      return a >= b;
-  }
+  const [, l, op, r] = m;
+  return (row) => {
+    const left = valueIn(row, l);
+    const right = valueIn(row, r);
+    if (left === undefined || left === null) return false;
+    const [a, b] = typeof right === 'number' ? [Number(left), right] : [String(left), String(right)];
+    switch (op) {
+      case '=':
+        return a === b;
+      case '!=':
+        return a !== b;
+      case '<':
+        return a < b;
+      case '>':
+        return a > b;
+      case '<=':
+        return a <= b;
+      default:
+        return a >= b;
+    }
+  };
 }
 
 /** A time string cut to the millisecond (what aggregations keep). */

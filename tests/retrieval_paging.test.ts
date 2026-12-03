@@ -9,6 +9,7 @@ import {
   CURSOR_MISMATCH_MESSAGE,
   OpenSearchTraceRetriever,
   TOO_MANY_TRACES_MESSAGE,
+  TOO_MANY_TRACES_PPL_MESSAGE,
   decodeCursor,
   encodeCursor,
   type ListSort,
@@ -158,20 +159,43 @@ describe('pageTraces()', () => {
     }
   });
 
-  it('UT-RET-111 truncated only on the trace whose own read reaches the budget; the next page goes on after it', async () => {
+  it('UT-RET-111 a trace over the remaining budget ends the page before it; the next page reads it with a fresh budget', async () => {
     const docs = ['a', 'b', 'c'].flatMap((t, i) => [0, 1, 2].map((n) => span(t, `${t}-${n}`, i * 100 + n, {}, { parent: n === 0 ? '' : `${t}-0` })));
     for (const r of [dsl(docs), ppl(docs)]) {
       const page = await r.pageTraces({ ...ALL, maxSpans: 5 });
-      expect(page.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
-        ['c', 3, undefined],
-        ['b', 2, true],
-      ]);
+      expect(page.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['c', 3, undefined]]);
       const next = await r.pageTraces({ ...ALL, maxSpans: 5, cursor: page.nextCursor });
-      expect(next.traces.map((t) => [t.traceId, t.truncated])).toEqual([['a', undefined]]);
-      expect(next.nextCursor).toBeUndefined();
-      // Within the budget: no flag at all, one read of the page's spans.
+      expect(next.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['b', 3, undefined]]);
+      const last = await r.pageTraces({ ...ALL, maxSpans: 5, cursor: next.nextCursor });
+      expect([last.traces.map((t) => t.traceId), last.nextCursor]).toEqual([['a'], undefined]);
+      // Within the budget: no flag at all.
       expect((await r.pageTraces({ ...ALL })).traces.every((t) => t.truncated === undefined)).toBe(true);
     }
+  });
+
+  it('UT-RET-111 a first trace over the whole budget is returned truncated and the next page moves past it', async () => {
+    const docs = [...[0, 1, 2, 3].map((n) => span('big', `big-${n}`, 100 + n, {}, { parent: n === 0 ? '' : 'big-0' })), span('small', 'small-0', 0)];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const page = await r.pageTraces({ ...ALL, maxSpans: 2 });
+      expect(page.traces.map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['big', 2, true]]);
+      const next = await r.pageTraces({ ...ALL, maxSpans: 2, cursor: page.nextCursor });
+      expect(next.traces.map((t) => [t.traceId, t.truncated])).toEqual([['small', undefined]]);
+      // getTrace() of a trace over its budget: cut, truncated.
+      expect(await r.getTrace('big', { maxSpans: 3 })).toMatchObject({ traceId: 'big', truncated: true });
+    }
+  });
+
+  it('UT-RET-111 the page reads are one span count, one read of the traces that fit, and one of a cut first trace; a trace deleted since is skipped', async () => {
+    const docs = ['a', 'b'].flatMap((t, i) => [0, 1, 2].map((n) => span(t, `${t}-${n}`, i * 100 + n)));
+    const search = fakeSearch(docs);
+    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
+    const whole = (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<{ traces: Array<{ traceId: string; spans: unknown[] }>; cut: boolean }> })._wholeTraces.bind(r);
+    const before = search.calls.length;
+    const read = await whole(['ghost', 'b', 'a'], 4);
+    expect([read.traces.map((t) => [t.traceId, t.spans.length]), read.cut]).toEqual([[['b', 3]], true]);
+    // The count, then the read of b (its page of spans and the empty page after it).
+    expect(search.calls.length - before).toBeLessThanOrEqual(3);
+    expect(await whole([], 4)).toEqual({ traces: [], cut: false });
   });
 
   it('UT-RET-112 listTraces() is the first page with maxTraces as its size; listSessions() the first page of sessions', async () => {
@@ -215,36 +239,10 @@ describe('page read edge cases', () => {
     const open = encodeCursor({ kind: 'traces', sort: { field: 'startTime', order: 'desc' }, timeField: 'startTime', range: { field: 'startTime', toTime: ALL.toTime }, key: [iso(100), 't10'], q: decodeCursor(first.nextCursor).q });
     expect(decodeCursor(open).window).toEqual([null, ALL.toTime.toISOString()]);
     expect((await r.pageTraces({ toTime: ALL.toTime, fromTime: undefined, pageSize: 2, cursor: open } as never)).traces.map((t) => t.traceId)).toEqual(['t09', 't08']);
-  });
-
-  it('UT-RET-111 a trace with no spans at its own read (deleted since) is skipped', async () => {
-    const docs = ['a', 'b'].flatMap((t, i) => [0, 1, 2].map((n) => span(t, `${t}-${n}`, i * 100 + n)));
-    for (const r of [dsl(docs), ppl(docs)]) {
-      const whole = (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<Array<{ traceId: string; spans: unknown[]; truncated?: true }>> })._wholeTraces.bind(r);
-      expect((await whole(['ghost', 'b', 'a'], 4)).map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
-        ['b', 3, undefined],
-        ['a', 1, true],
-      ]);
-      expect(await whole([], 4)).toEqual([]);
-    }
-  });
-
-  it('UT-RET-111 spans deleted between the page read and the per-trace reads: every trace fits after all', async () => {
-    const docs = ['a', 'b'].flatMap((t, i) => [0, 1].map((n) => span(t, `${t}-${n}`, i * 100 + n)));
-    const inner = fakeSearch(docs);
-    // The read of several traces still sees two spans that are gone by the per-trace reads.
-    const search = async (params: Doc) => {
-      const response = (await inner(params)) as { body: { hits?: { hits: Doc[] } } };
-      const ids = JSON.stringify(params).match(/"terms":\{"traceId":\[([^\]]*)\]/)?.[1].split(',') ?? [];
-      if (response.body.hits && ids.length > 1) response.body.hits.hits.push(...['g1', 'g2'].map((g) => ({ _source: span('a', g, 50), sort: [g] })));
-      return response;
-    };
-    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
-    const whole = (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<Array<{ traceId: string; spans: unknown[]; truncated?: true }>> })._wholeTraces.bind(r);
-    expect((await whole(['b', 'a'], 5)).map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([
-      ['b', 2, undefined],
-      ['a', 2, undefined],
-    ]);
+    // A from bound only: the to side stays open.
+    const fromOnly = await r.pageTraces({ fromTime: ALL.fromTime, pageSize: 2 });
+    expect(decodeCursor(fromOnly.nextCursor).window).toEqual([ALL.fromTime.toISOString(), null]);
+    expect((await r.pageTraces({ fromTime: ALL.fromTime, pageSize: 2, cursor: fromOnly.nextCursor })).traces.map((t) => t.traceId)).toEqual(['t09', 't08']);
   });
 
   it('UT-RET-108 a PPL candidate read with no condition has no where command', async () => {
@@ -258,6 +256,81 @@ describe('page read edge cases', () => {
     const r = ppl(docs);
     const where = (r as unknown as { _traceIdsWhere: (ids: string[] | undefined, q: object) => Promise<Set<string>> })._traceIdsWhere.bind(r);
     expect([...(await where(undefined, { range: { field: 'startTime' } }))]).toEqual(['a']);
+  });
+});
+
+describe('page reads: review fixes', () => {
+  it('UT-RET-116 a DSL read over an index pattern that matches nothing (no aggregation in the response) returns an empty page', async () => {
+    const r = new OpenSearchTraceRetriever({ client: { search: async () => ({ body: { hits: { hits: [] } } }) }, queryLanguage: 'dsl', index: 'nothing-*' });
+    expect(await r.pageTraces({ ...ALL })).toEqual({ traces: [] });
+    expect(await r.pageSessions({ ...ALL })).toEqual({ sessions: [] });
+  });
+
+  it('UT-RET-117 a PPL session page over more matching traces than it places throws, as DSL does', async () => {
+    const many = Array.from({ length: 10_001 }, (_, i) => span(`m${i}`, `m${i}-0`, i, { 'gen_ai.conversation.id': 's' }));
+    const r = new OpenSearchTraceRetriever({ client: fakePplClient(many).client, queryLanguage: 'ppl', pageSize: 10_000 });
+    await expect(r.pageSessions({ ...ALL })).rejects.toThrow(TOO_MANY_TRACES_PPL_MESSAGE);
+    expect(TOO_MANY_TRACES_PPL_MESSAGE).toBe('the time range holds more than 10000 matching traces: narrow the time range or add filters');
+  }, 60_000);
+
+  it('UT-RET-109 the default window is [now - 15 minutes, now) of the first page, frozen into the cursor', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const now = new Date(BASE + 10 * 60_000);
+      vi.setSystemTime(now);
+      const { nextCursor } = await dsl(DOCS).pageTraces({ pageSize: 2 });
+      expect(decodeCursor(nextCursor).window).toEqual([new Date(now.getTime() - 15 * 60_000).toISOString(), now.toISOString()]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('UT-RET-118 a trace without a value of the sort field (no key) is left out, in both languages', async () => {
+    const { endTime: _drop, ...noEnd } = span('no-end', 'n0', 500);
+    const docs = [...DOCS.slice(0, 3), noEnd];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      expect(await allPages(r, { ...ALL, sort: { field: 'endTime', order: 'desc' }, pageSize: 2 })).toEqual(['t00', 't01', 't02']);
+      expect(await allPages(r, { ...ALL, sort: { field: 'endTime', order: 'asc' }, pageSize: 2 })).toEqual(['t02', 't01', 't00']);
+    }
+  });
+
+  it('UT-RET-109 invalid dates throw their own error, also with a cursor', async () => {
+    const r = dsl(DOCS);
+    const { nextCursor } = await r.pageTraces({ ...ALL, pageSize: 2 });
+    await expect(r.pageTraces({ ...ALL, fromTime: new Date('nope'), cursor: nextCursor })).rejects.toThrow('fromTime must be a valid Date');
+  });
+
+  it('UT-RET-119 the query hash does not depend on the order of filter values or attribute names', async () => {
+    const docs = DOCS.map((d) => ({ ...d, attributes: { ...(d['attributes'] as Doc), 'gen_ai.agent.name': 'a', x: 1, y: 2 } }));
+    const r = dsl(docs);
+    const first = await r.pageTraces({ ...ALL, pageSize: 2, agentName: ['a', 'b'], attributes: { x: 1, y: 2 } });
+    const next = await r.pageTraces({ ...ALL, pageSize: 2, agentName: ['b', 'a'], attributes: { y: 2, x: 1 }, cursor: first.nextCursor });
+    expect(next.traces.map((t) => t.traceId)).toEqual(['t09', 't08']);
+  });
+
+  it('UT-RET-113 a session\'s traces are ordered by start time, earliest first, whatever the sort field', async () => {
+    const docs = [
+      span('long', 'long-0', 100, { 'gen_ai.conversation.id': 's' }, { endMs: 900 }),
+      span('short', 'short-0', 200, { 'gen_ai.conversation.id': 's' }, { endMs: 300 }),
+    ];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      for (const sort of SORTS) {
+        expect((await r.pageSessions({ ...ALL, sort })).sessions[0].traces.map((t) => t.traceId)).toEqual(['long', 'short']);
+      }
+    }
+  });
+
+  it('UT-RET-113 a session over the remaining budget ends the page before it; the next page reads it with a fresh budget', async () => {
+    const docs = [
+      ...[0, 1, 2].map((n) => span('a1', `a1-${n}`, 300 + n, { 'gen_ai.conversation.id': 's-a' }, { parent: n === 0 ? '' : 'a1-0' })),
+      ...[0, 1, 2].map((n) => span('b1', `b1-${n}`, 100 + n, { 'gen_ai.conversation.id': 's-b' }, { parent: n === 0 ? '' : 'b1-0' })),
+    ];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const page = await r.pageSessions({ ...ALL, maxSpans: 4 });
+      expect(page.sessions.map((x) => [x.sessionId, x.truncated])).toEqual([['s-a', false]]);
+      const next = await r.pageSessions({ ...ALL, maxSpans: 4, cursor: page.nextCursor });
+      expect([next.sessions.map((x) => [x.sessionId, x.traces[0].spans.length, x.truncated]), next.nextCursor]).toEqual([[['s-b', 3, false]], undefined]);
+    }
   });
 });
 
@@ -331,8 +404,8 @@ describe('pageSessions()', () => {
     const many = [0, 1, 2].map((n) => span(`m${n}`, `m${n}`, n, { 'gen_ai.conversation.id': 's-m' }));
     for (const r of [dsl(many), ppl(many)]) {
       expect((await r.pageSessions({ ...ALL, maxTraces: 2 })).sessions.map((s) => [s.traces.length, s.truncated])).toEqual([[2, true]]);
-      // The budget ends after the first trace: the next is returned empty and truncated.
-      expect((await r.pageSessions({ ...ALL, maxSpans: 1 })).sessions.map((s) => [s.traces.map((t) => t.spans.length), s.truncated])).toEqual([[[1, 0], true]]);
+      // The budget ends after the first trace: the session is cut there, truncated.
+      expect((await r.pageSessions({ ...ALL, maxSpans: 1 })).sessions.map((s) => [s.traces.map((t) => t.spans.length), s.truncated])).toEqual([[[1], true]]);
       expect((await r.pageSessions({ ...ALL })).sessions.map((s) => [s.traces.length, s.truncated])).toEqual([[3, false]]);
     }
   });
