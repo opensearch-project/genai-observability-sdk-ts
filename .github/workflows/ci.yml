@@ -57,6 +57,28 @@ jobs:
       # Fails below 100% lines, branches, functions or statements of src/ (vitest.config.ts).
       - run: pnpm test:coverage
 
+  lowest-deps:
+    # The unit suite against the lowest versions package.json allows for every runtime and
+    # optional dependency (OTel JS, @opensearch-project/opensearch, ...), so the declared
+    # ranges are tested, not only the versions in the lockfile.
+    name: Test (lowest dependency versions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 18
+
+      - run: node scripts/lowest-deps.mjs
+      # The lockfile pins the current versions; resolve again from the rewritten package.json.
+      - run: rm pnpm-lock.yaml && pnpm install --no-frozen-lockfile
+      - run: pnpm test
+
   integration:
     name: Integration (OpenSearch + Data Prepper)
     runs-on: ubuntu-latest

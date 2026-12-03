@@ -65,7 +65,7 @@
     "@opentelemetry/sdk-trace-base": "^1.30.0"
   },
   "optionalDependencies": {
-    "@aws-sdk/credential-providers": "^3.700.0",
+    "@aws-sdk/credential-providers": "^3.709.0",
     "@opensearch-project/opensearch": "^2.12.0",
     "aws4": "^1.13.0"
   },
@@ -82,7 +82,7 @@
     }
   },
   "devDependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.700.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.709.0",
     "@eslint/js": "^9.39.4",
     "@opentelemetry/exporter-logs-otlp-http": "^0.223.0",
     "@opentelemetry/instrumentation": "~0.223.0",
