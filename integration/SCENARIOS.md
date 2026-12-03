@@ -182,7 +182,7 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 | IT-AUTO-008 | a non-global pipeline with auto-instrumentation that registers first instruments with its own provider; a later one leaves the instrumentations on the live pipeline |
 | IT-AUTO-009 | each auto-instrumentation setting turns on the documented instrumentations: OpenAI by default, the AWS SDK on request, none when off |
 | IT-AUTO-010 | an instrumentation that failed to load logs one error per process, also when loaded again or by two setups at once |
-| IT-AUTO-011 | an installed instrumentation with a missing dependency is a broken install and logs an error, unlike one that is not installed |
+| IT-AUTO-011 | an installed instrumentation with a missing dependency is skipped with a debug message, like one that is not installed |
 
 ### IT-CFG
 
@@ -324,3 +324,9 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-CFG-016 | a non-global pipeline next to the main one sends its evaluation results to the main logs pipeline and warns once that its own log destination is not used |
 | IT-TRC-007 | a function without a name is traced as "anonymous" in OpenSearch |
 | IT-EVL-025 | evaluate with invalid options throws at the call, before any task runs, also for an async task |
+
+## Python only (integrations with other Python libraries)
+
+| ID | Scenario |
+|---|---|
+| IT-EXT-001 | Strands Evals' OpenSearchProvider maps a session read through this SDK, with basic auth and with the default PPL |

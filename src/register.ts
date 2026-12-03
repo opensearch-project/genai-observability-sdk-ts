@@ -771,22 +771,15 @@ const failedInstrumentations = new Set<string>();
  */
 const instrumentationTargets = new Map<string, TracerProvider>();
 
-/** The specifier a Node resolver error names: `Cannot find module 'x'` / `Cannot find package 'x'`. */
-const NODE_MISSING_RE = /Cannot find (?:module|package) ['"]([^'"]+)['"]/;
-
 /**
- * @internal Whether `err` from importing `packageName` means it is not installed: a
- * MODULE_NOT_FOUND / ERR_MODULE_NOT_FOUND error about that package itself. Node quotes the
- * missing specifier; Yarn PnP names it unquoted ("tried to access <package> ..."). A missing
- * dependency of the installed package (another specifier) is a broken install, not this.
+ * @internal Whether `err` from importing an instrumentation is a module that was not found
+ * (MODULE_NOT_FOUND / ERR_MODULE_NOT_FOUND): the package itself, or a module it imports. Like
+ * OpenTelemetry Python's loader, which treats a ModuleNotFoundError as a library that is not
+ * installed whichever module it names, this is a debug message, not an error.
  */
-export function isNotInstalled(err: unknown, packageName: string): boolean {
-  const e = err as { code?: string; message?: string } | undefined;
-  if (e?.code !== "ERR_MODULE_NOT_FOUND" && e?.code !== "MODULE_NOT_FOUND") return false;
-  const message = String(e.message ?? "");
-  const missing = NODE_MISSING_RE.exec(message)?.[1];
-  if (missing !== undefined) return missing === packageName || missing.startsWith(`${packageName}/`);
-  return message.includes(packageName);
+export function isNotInstalled(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
 }
 
 function instrumentationKey(spec: AutoInstrumentationSpec): string {
@@ -874,7 +867,7 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
   try {
     mod = (await import(spec.packageName)) as Record<string, unknown>;
   } catch (err) {
-    if (isNotInstalled(err, spec.packageName)) {
+    if (isNotInstalled(err)) {
       diag.debug(`Skipped instrumentor ${spec.packageName}: library not importable (${reasonOf(err)})`);
     } else {
       instrumentationFailed(spec, `failed to load: ${reasonOf(err)}`, err);

@@ -58,29 +58,19 @@ describe('isNotInstalled()', () => {
   const PKG = '@opentelemetry/instrumentation-openai';
   const err = (code: string, message: string) => Object.assign(new Error(message), { code });
 
-  it('UT-AUTO-013 reads Node CJS and ESM resolver errors', () => {
-    expect(isNotInstalled(err('MODULE_NOT_FOUND', `Cannot find module '${PKG}'\nRequire stack:\n- /app/x.js`), PKG)).toBe(true);
-    expect(isNotInstalled(err('ERR_MODULE_NOT_FOUND', `Cannot find package '${PKG}' imported from /app/x.mjs`), PKG)).toBe(true);
-  });
-
-  it('UT-AUTO-013 reads a Yarn PnP error, which does not quote the package name', () => {
-    const pnp =
-      `@opensearch-project/genai-observability-sdk-ts tried to access ${PKG} (a peer dependency) but it ` +
-      `isn't provided by your application; this makes the require call ambiguous and unsound.`;
-    expect(isNotInstalled(err('MODULE_NOT_FOUND', pnp), PKG)).toBe(true);
-  });
-
-  it('UT-AUTO-013 a missing dependency of the installed package is not "not installed"', () => {
+  it('UT-AUTO-013 a module that is not found is "not installed": the package, or a module it imports (Node CJS, ESM, Yarn PnP)', () => {
+    expect(isNotInstalled(err('MODULE_NOT_FOUND', `Cannot find module '${PKG}'\nRequire stack:\n- /app/x.js`))).toBe(true);
+    expect(isNotInstalled(err('ERR_MODULE_NOT_FOUND', `Cannot find package '${PKG}' imported from /app/x.mjs`))).toBe(true);
+    expect(isNotInstalled(err('MODULE_NOT_FOUND', `the SDK tried to access ${PKG} (a peer dependency) but it isn't provided`))).toBe(true);
     const nested = `Cannot find module '@opentelemetry/semantic-conventions' imported from /app/node_modules/${PKG}/build/src/index.js`;
-    expect(isNotInstalled(err('ERR_MODULE_NOT_FOUND', nested), PKG)).toBe(false);
+    expect(isNotInstalled(err('ERR_MODULE_NOT_FOUND', nested))).toBe(true);
+    expect(isNotInstalled({ code: 'MODULE_NOT_FOUND' })).toBe(true);
   });
 
-  it('UT-AUTO-013 another error code is not "not installed"', () => {
-    expect(isNotInstalled(err('ERR_REQUIRE_ESM', `require() of ES Module ${PKG} not supported`), PKG)).toBe(false);
-    expect(isNotInstalled(new Error(`Cannot find module '${PKG}'`), PKG)).toBe(false);
-  });
-
-  it('UT-AUTO-013 a resolver error without a message does not name the package', () => {
-    expect(isNotInstalled({ code: 'MODULE_NOT_FOUND' }, PKG)).toBe(false);
+  it('UT-AUTO-013 another load error is not "not installed"', () => {
+    expect(isNotInstalled(err('ERR_REQUIRE_ESM', `require() of ES Module ${PKG} not supported`))).toBe(false);
+    expect(isNotInstalled(new Error(`Cannot find module '${PKG}'`))).toBe(false);
+    expect(isNotInstalled(undefined)).toBe(false);
+    expect(isNotInstalled('boom')).toBe(false);
   });
 });

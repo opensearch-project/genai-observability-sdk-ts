@@ -9,7 +9,7 @@
 
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import { trace } from '@opentelemetry/api';
+import { diag, DiagLogLevel, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observe, Op, register } from '../src/index.js';
@@ -242,9 +242,19 @@ describe('autoInstrument() with instrumentations that misbehave', () => {
     expect(errors()).toHaveLength(1);
   });
 
-  it('IT-AUTO-011 a missing dependency of an installed package is a broken install, and logs an error', async () => {
-    expect(await autoInstrument(side, [spec(fixture('missing-dependency-instrumentation.mjs'), 'Unreachable')])).toEqual([]);
-    expect(errors()[0]).toContain('opensearch-sdk-ts-fixture-dependency-that-does-not-exist');
+  it('IT-AUTO-011 an installed instrumentation with a missing dependency is skipped with a debug message, like one that is not installed', async () => {
+    const debug = vi.fn();
+    diag.setLogger({ debug, verbose() {}, info() {}, warn() {}, error() {} }, DiagLogLevel.DEBUG);
+    try {
+      expect(await autoInstrument(side, [spec(fixture('missing-dependency-instrumentation.mjs'), 'Unreachable')])).toEqual([]);
+    } finally {
+      diag.disable();
+    }
+    expect(errors()).toEqual([]);
+    expect(messages()).toEqual([]);
+    expect(debug.mock.calls.map((c) => String(c[0]))).toContainEqual(
+      expect.stringContaining('opensearch-sdk-ts-fixture-dependency-that-does-not-exist'),
+    );
   });
 
   it('IT-AUTO-002 does not enable an instrumentation that is already enabled', async () => {

@@ -217,8 +217,8 @@ The auto-instrumentation packages are optional peer dependencies: install the on
 
 | Case | Level | Message |
 |---|---|---|
-| The instrumentation package is not installed | debug, through OTel `diag` (shown with `diag.setLogger(..., DiagLogLevel.DEBUG)`) | `Skipped instrumentor <package>: library not importable (<error>)` |
-| Installed, but it fails to load (an unsupported release, a broken install, no such export) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to load: <error>. This SDK supports <package> <range> ...` |
+| The instrumentation package, or a module it imports, is not found (`MODULE_NOT_FOUND` / `ERR_MODULE_NOT_FOUND`, as OTel Python treats `ModuleNotFoundError`) | debug, through OTel `diag` (shown with `diag.setLogger(..., DiagLogLevel.DEBUG)`) | `Skipped instrumentor <package>: library not importable (<error>)` |
+| Installed, but it fails to load otherwise (an unsupported release, an error at import, no such export) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to load: <error>. This SDK supports <package> <range> ...` |
 | Loaded, but instrumenting fails (for example a patch error on an incompatible library that is already loaded) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to instrument: <error>. ...` |
 
 None of them throws: `register()` still resolves. A package that failed is not tried again in the process.
