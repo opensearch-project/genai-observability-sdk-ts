@@ -27,6 +27,7 @@ How `register()` finds its endpoints, the environment variables it reads, AWS Si
 | `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | Spans per export batch. Lower it when large GenAI spans exceed a pipeline's request limit | `512` |
 | `AWS_DEFAULT_REGION` | AWS region for SigV4 signing | none |
 | `AWS_REGION` | AWS region for SigV4 signing (fallback) | none |
+| `AWS_CONFIG_FILE` / `AWS_PROFILE` | Without a region option or the two variables above, SigV4 signing takes the `region` of the profile (`AWS_PROFILE`, else `default`) in the AWS shared config file (`AWS_CONFIG_FILE`, else `~/.aws/config`), as the AWS SDKs and botocore do | `~/.aws/config`, `default` |
 
 ## Endpoints: traces and evaluation logs
 
@@ -120,7 +121,7 @@ OSIS `otel_*` sources cap each request at 1 MB to 4 MB (1 MB by default with the
 
 ### Headers
 
-`headers` apply to every export `register()` builds (traces and logs), merged over `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (`headers` wins per key). Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys). The SigV4 exporters sign them.
+`headers` apply to every export `register()` builds (traces and logs), merged over `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (`headers` wins per key). Header names are case-insensitive: `X-Tenant` in the env var and `x-tenant` in `headers` are one header, sent (and signed) once with the later value and spelling. Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys). The SigV4 exporters sign them.
 
 ### Custom exporters
 

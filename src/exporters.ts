@@ -2,6 +2,9 @@
 // Copyright OpenSearch Contributors
 
 import { createRequire } from 'module';
+import { readFileSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
 import { gzipSync } from 'zlib';
 import {
   resolveCompression,
@@ -53,10 +56,51 @@ export const NO_REGION_MESSAGE =
   "No AWS region found. Set the region via the 'region' parameter, " +
   'AWS_DEFAULT_REGION or AWS_REGION environment variable.';
 
-/** @internal The AWS region: `region`, else AWS_DEFAULT_REGION, else AWS_REGION. Throws when none is set. */
+/**
+ * @internal The region of the profile in the AWS shared config file (AWS_CONFIG_FILE, else
+ * ~/.aws/config; the profile AWS_PROFILE, else `default`), as the AWS SDKs and botocore read it,
+ * or undefined when there is none.
+ */
+/** The home directory as the AWS SDK for JavaScript finds it: HOME, else USERPROFILE, else the OS's. */
+function homeDirectory(): string {
+  // v8 ignore: a process without HOME and USERPROFILE; a test would read the real home directory.
+  /* v8 ignore next */
+  return process.env.HOME || process.env.USERPROFILE || homedir();
+}
+
+export function sharedConfigRegion(): string | undefined {
+  const file = process.env.AWS_CONFIG_FILE || join(homeDirectory(), '.aws', 'config');
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const profile = process.env.AWS_PROFILE || 'default';
+  // The default profile is [default] (also [profile default]); others are [profile name].
+  const wanted = profile === 'default' ? ['default', 'profile default'] : [`profile ${profile}`];
+  let inProfile = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/[#;].*$/, '').trim();
+    const section = /^\[\s*(.+?)\s*\]$/.exec(line);
+    if (section) {
+      inProfile = wanted.includes(section[1].replace(/\s+/g, ' '));
+      continue;
+    }
+    if (!inProfile) continue;
+    const entry = /^region\s*=\s*(\S+)$/.exec(line);
+    if (entry) return entry[1];
+  }
+  return undefined;
+}
+
+/**
+ * @internal The AWS region: `region`, else AWS_DEFAULT_REGION, else AWS_REGION, else the region
+ * of the profile in the shared config file (as botocore falls back). Throws when none is set.
+ */
 export function resolveRegion(region?: string): string {
   const resolved =
-    region ?? process.env.AWS_DEFAULT_REGION ?? process.env.AWS_REGION ?? '';
+    region || process.env.AWS_DEFAULT_REGION || process.env.AWS_REGION || sharedConfigRegion() || '';
   if (!resolved) {
     throw new Error(NO_REGION_MESSAGE);
   }

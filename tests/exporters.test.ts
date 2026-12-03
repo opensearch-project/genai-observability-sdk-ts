@@ -25,7 +25,11 @@ import {
   sendScoresAsDouble,
   OTLP_PROTOBUF_CONTENT_TYPE,
   RETRY_BACKOFF,
+  NO_REGION_MESSAGE,
 } from '../src/exporters.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Independent decoder for the tests: the protobufjs root generated in the
 // otlp-transformer that @opentelemetry/exporter-trace-otlp-proto uses.
@@ -65,6 +69,7 @@ describe('AWSSigV4OTLPExporter', () => {
     process.env = { ...originalEnv };
     delete process.env.AWS_DEFAULT_REGION;
     delete process.env.AWS_REGION;
+    delete process.env.AWS_PROFILE;
   });
 
   afterEach(() => {
@@ -93,6 +98,35 @@ describe('AWSSigV4OTLPExporter', () => {
       endpoint: 'https://pipeline.ap-southeast-1.osis.amazonaws.com/v1/traces',
     });
     expect(exporter).toBeDefined();
+  });
+
+  it('UT-EXP-017 falls back to the region of the profile in the AWS shared config file, after the env vars', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk-aws-config-'));
+    const file = join(dir, 'config');
+    writeFileSync(file, '[default]\nregion = us-west-2\n\n[profile other] ; comment\nregion=eu-central-1\n[profile none]\noutput = json\n');
+    process.env.AWS_CONFIG_FILE = file;
+    const make = () => new AWSSigV4OTLPExporter({ endpoint: 'https://pipeline.osis.amazonaws.com/v1/traces' });
+    expect(make().region).toBe('us-west-2');
+    process.env.AWS_PROFILE = 'other';
+    expect(make().region).toBe('eu-central-1');
+    process.env.AWS_REGION = 'ap-south-1';
+    expect(make().region).toBe('ap-south-1');
+    delete process.env.AWS_REGION;
+    process.env.AWS_PROFILE = 'none';
+    expect(make).toThrow(NO_REGION_MESSAGE);
+    process.env.AWS_PROFILE = 'default';
+    writeFileSync(file, '[profile default]\nregion = sa-east-1\n');
+    expect(make().region).toBe('sa-east-1');
+    // Without AWS_CONFIG_FILE: ~/.aws/config of the home directory.
+    mkdirSync(join(dir, 'home', '.aws'), { recursive: true });
+    writeFileSync(join(dir, 'home', '.aws', 'config'), '[default]\nregion = me-south-1\n');
+    delete process.env.AWS_CONFIG_FILE;
+    process.env.HOME = join(dir, 'home');
+    expect(make().region).toBe('me-south-1');
+    delete process.env.HOME;
+    process.env.USERPROFILE = join(dir, 'home');
+    expect(make().region).toBe('me-south-1');
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it('UT-EXP-003 throws when no region is available', () => {
@@ -482,6 +516,23 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(headers['x-env-only']).toBe('1');
     expect(headers['Content-Type']).toBe('application/x-protobuf');
     expect(headers.Authorization).toMatch(/^AWS4-HMAC-SHA256 .*SignedHeaders=[^,]*x-env-only;x-tenant/);
+  });
+
+  it('UT-EXP-016 headers that differ only in case are one header: the later source wins, sent and signed once', async () => {
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = 'X-Tenant=env,x-scope=all';
+    process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS = 'X-SCOPE=traces';
+    const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const exporter = new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1', headers: { 'x-tenant': 'code' } });
+    await exportSpan(exporter);
+    const headers = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+    const named = (name: string) => Object.entries(headers).filter(([k]) => k.toLowerCase() === name);
+    expect(named('x-tenant')).toEqual([['x-tenant', 'code']]);
+    expect(named('x-scope')).toEqual([['X-SCOPE', 'traces']]);
+    // Each name once in the signed header list.
+    const signed = /SignedHeaders=([^,]+)/.exec(headers.Authorization)![1].split(';');
+    expect(signed.filter((h) => h === 'x-tenant')).toHaveLength(1);
+    expect(signed.filter((h) => h === 'x-scope')).toHaveLength(1);
   });
 
   it('UT-EXP-011 aborts an attempt after timeoutMillis and retries, then fails after 3 attempts', async () => {

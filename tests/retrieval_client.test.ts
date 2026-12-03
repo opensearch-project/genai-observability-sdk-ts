@@ -2,6 +2,9 @@
 // Copyright OpenSearch Contributors
 
 import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   OpenSearchTraceRetriever,
@@ -107,6 +110,19 @@ describe('SigV4 auth', () => {
     expect(() => new OpenSearchTraceRetriever({ auth: 'awsSigV4' })).toThrow(
       "No AWS region found. Set the region via the 'region' parameter, AWS_DEFAULT_REGION or AWS_REGION environment variable.",
     );
+  });
+
+  it('UT-RET-098 SigV4 takes the region of the profile in the AWS shared config file when no option or env var sets one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk-aws-config-'));
+    writeFileSync(join(dir, 'config'), '[default]\nregion = eu-north-1\n');
+    process.env.AWS_CONFIG_FILE = join(dir, 'config');
+    try {
+      stub = await startSigV4Stub({ ...CREDS, region: 'eu-north-1', service: 'es' }, { reply: () => ({}) });
+      await new OpenSearchTraceRetriever({ host: stub.url, queryLanguage: 'dsl', auth: { type: 'awsSigV4', credentials: CREDS } }).findEvaluatedTraceIds(['t1']);
+      expect(stub.received[0].problem).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('UT-RET-040 rejects an unknown auth type or service', () => {

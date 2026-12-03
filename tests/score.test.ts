@@ -259,6 +259,20 @@ describe('score', () => {
     expect(warnSpy).toHaveBeenCalled();
   });
 
+  it('UT-SCO-034 trace ids are 1 to 32 hex digits and span ids 1 to 16 (a 0x prefix is stripped); invalid ids warn once each', () => {
+    resetWarnedKeys();
+    for (const traceId of ['not-hex', 'a'.repeat(33), '0x', 'zz']) score({ name: 'bad_trace', value: 1, traceId });
+    for (const spanId of ['nope', 'b'.repeat(17), '0x']) score({ name: 'bad_span', value: 1, traceId: TRACE_ID, spanId });
+    score({ name: 'short', value: 1, traceId: '0xABC', spanId: '0x1' });
+    const records = getFinishedLogRecords();
+    expect(records.slice(0, 4).every((r) => r.spanContext === undefined)).toBe(true);
+    expect(records.slice(4, 7).every((r) => r.spanContext?.spanId === '')).toBe(true);
+    expect([records[7].spanContext?.traceId, records[7].spanContext?.spanId]).toEqual(['0'.repeat(29) + 'abc', '0'.repeat(15) + '1']);
+    const said = (what: string) => warnSpy.mock.calls.filter((c) => String(c[0]).includes(`invalid ${what}`));
+    expect(said('traceId')).toHaveLength(1);
+    expect(said('spanId')).toHaveLength(1);
+  });
+
   it('UT-SCO-023 multiple scores emit multiple events', () => {
     score({ name: 'accuracy', value: 0.95 });
     score({ name: 'relevance', value: 0.8 });

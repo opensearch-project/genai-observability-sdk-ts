@@ -11,6 +11,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
+    // The AWS region falls back to the shared config file: a developer's ~/.aws/config must not
+    // change the tests.
+    env: { AWS_CONFIG_FILE: "/nonexistent/sdk-tests-aws-config" },
     include: ["integration/**/*.test.ts"],
     testTimeout: 120_000,
     hookTimeout: 180_000,

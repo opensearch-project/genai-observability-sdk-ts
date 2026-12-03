@@ -192,7 +192,10 @@ function resolveTarget(traceId?: string, spanId?: string): Target {
 
   const cleanTraceId = normalizeTraceId(traceId);
   if (!cleanTraceId) {
-    console.warn(`score(): ignoring invalid traceId "${traceId}"`);
+    // Warned once per process: a loop over bad ids must not flood the log.
+    if (firstWarnings('score-invalid-id', ['traceId']).length > 0) {
+      console.warn(`score(): ignoring invalid traceId "${traceId}" (1 to 32 hex digits, an optional 0x; warned once)`);
+    }
     return { context: ROOT_CONTEXT };
   }
   if (!spanId) {
@@ -202,7 +205,9 @@ function resolveTarget(traceId?: string, spanId?: string): Target {
 
   const cleanSpanId = normalizeSpanId(spanId);
   if (!cleanSpanId) {
-    console.warn(`score(): ignoring invalid spanId "${spanId}", scoring at trace level`);
+    if (firstWarnings('score-invalid-id', ['spanId']).length > 0) {
+      console.warn(`score(): ignoring invalid spanId "${spanId}" (1 to 16 hex digits, an optional 0x), scoring at trace level (warned once)`);
+    }
     return { context: traceOnlyContext(cleanTraceId), traceOnlyId: cleanTraceId };
   }
 

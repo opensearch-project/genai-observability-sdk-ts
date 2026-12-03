@@ -95,9 +95,15 @@ function parseHeaders(value: string | undefined): Record<string, string> {
  * OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, overridden by `headers` from code.
  */
 export function resolveHeaders(signal: OtlpSignal, headers?: Record<string, string>): Record<string, string> {
-  return {
-    ...parseHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS),
-    ...parseHeaders(process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_HEADERS`]),
-    ...(headers ?? {}),
-  };
+  // HTTP header names are case-insensitive: a later source replaces a key of any case, so one
+  // header is sent (and signed) once, with the later value and spelling.
+  const merged = new Map<string, [string, string]>();
+  for (const source of [
+    parseHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS),
+    parseHeaders(process.env[`OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_HEADERS`]),
+    headers ?? {},
+  ]) {
+    for (const [key, value] of Object.entries(source)) merged.set(key.toLowerCase(), [key, value]);
+  }
+  return Object.fromEntries(merged.values());
 }

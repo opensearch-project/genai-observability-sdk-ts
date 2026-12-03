@@ -86,6 +86,19 @@ describe('Benchmark.log() checks', () => {
     expect(warnings).toHaveLength(1);
   });
 
+  it('UT-BEN-027 ids are 1 to 32 / 1 to 16 hex digits with an optional 0x: longer ones are not used', () => {
+    const bench = new Benchmark('s');
+    bench.log({ traceId: '0x' + 'a'.repeat(32), spanId: '0x' + 'b'.repeat(16), scores: { ok: 1 } });
+    bench.log({ traceId: 'a'.repeat(33), spanId: 'b'.repeat(16), scores: { long: 1 } });
+    bench.log({ traceId: 'abc', spanId: 'b'.repeat(17), scores: { longspan: 1 } });
+    bench.close();
+    const [ok, long, longspan] = results();
+    expect([ok.spanContext?.traceId, ok.spanContext?.spanId]).toEqual(['a'.repeat(32), 'b'.repeat(16)]);
+    expect(long.spanContext?.traceId).toBeUndefined();
+    // A valid trace id with an invalid span id: a trace-level result, no span.
+    expect(longspan.spanContext?.spanId || undefined).toBeUndefined();
+  });
+
   it('UT-BEN-028 keeps only string, number and boolean metadata values as attributes', () => {
     const bench = new Benchmark('s');
     bench.log({ scores: [{ name: 'a', value: 1, metadata: { s: 'x', n: 2, b: false, o: { nested: 1 }, u: undefined } }] });
