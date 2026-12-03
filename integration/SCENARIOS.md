@@ -302,3 +302,10 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 | IT-RET-044 | error, duration, agent, version, model, environment, user and attribute filters on real span documents, in both languages |
 | IT-RET-045 | sort, and trace reads: a trace with one span matching every filter is returned whole |
 | IT-RET-046 | a PPL filter is ANDed with the other filters in PPL, and rejected in DSL |
+
+## Added in round 7 (propagated attributes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-PRP-001 | after propagate attributes, every span of a session (agent, tool and LLM) carries the session, user, version and metadata in OpenSearch, and get session returns its traces |
+| IT-PRP-002 | a downstream service stamps its spans from the W3C baggage header, and list traces finds them by service and session |

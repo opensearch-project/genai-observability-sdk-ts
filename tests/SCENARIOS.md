@@ -489,3 +489,14 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-RET-089 | a trace crossing a bound is returned whole when its start (or end) is in the range |
 | UT-RET-090 | list sessions returns the sessions of the listed traces, each with its whole traces, up to the limits |
 | UT-RET-091 | a PPL filter drops a leading where and rejects another command |
+
+## Added in round 7 (propagated attributes, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| UT-PRP-001 | every span started inside propagate attributes gets the session, user, version and metadata, also spans of other tracers |
+| UT-PRP-002 | nested scopes: the inner call overrides the keys it sets; spans outside get nothing |
+| UT-PRP-003 | the scope follows across await, and the call returns what the function returns |
+| UT-PRP-004 | invalid values and SDK keys in metadata are dropped with a warning once per key and reason; the call never throws for them |
+| UT-PRP-005 | baggage set directly is stamped the same; other baggage keys only when the key predicate accepts them |
+| UT-PRP-006 | the attributes cross services in the W3C baggage header |

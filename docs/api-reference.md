@@ -8,6 +8,7 @@ Every public API of `@opensearch-project/genai-observability-sdk-ts`. For endpoi
 - [`Op`](#op)
 - [`enrich()`](#enrich)
 - [`markAgentRoot()`](#markagentroot)
+- [`propagateAttributes()`](#propagateattributes)
 - [`score()`](#score)
 - [`evaluate()`](#evaluate)
 - [`Benchmark`](#benchmark)
@@ -63,6 +64,7 @@ An unknown agent is left out, never invented. `evaluate()` also stamps the agent
 | `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. With `false`, `score()` still emits through this `register()`'s LoggerProvider, and an earlier global `register()`'s LoggerProvider and agent defaults are left in place |
 | `agentName` | `string` | none | Default `gen_ai.agent.name` of evaluation results (see [Agent identity](#agent-identity)) |
 | `agentVersion` | `string` | none | Default `gen_ai.agent.version` of evaluation results |
+| `baggageKeyPredicate` | `(key: string) => boolean` | none | More baggage keys to copy onto every span, besides `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the `metadata` keys `propagateAttributes()` set in this process (see [`propagateAttributes()`](#propagateattributes)). For example `(key) => key.startsWith("app.")` |
 
 **Logs pipeline.** `register()` also creates a `LoggerProvider` with a batch processor (simple when `batch: false`) and a log exporter for evaluation events, over the same protocol rules as traces. `provider.forceFlush()` and `provider.shutdown()` flush and shut down both pipelines. If a global `LoggerProvider` is already registered (for example by `NodeSDK`), `register()` (with `setGlobal`, the default) leaves it in place, creates none, and `score()` emits through it.
 
@@ -214,6 +216,31 @@ const plan = observe({ name: "planner", op: Op.INVOKE_AGENT }, async (query: str
 ```
 
 Without the SDK, set the span attribute `derived.gen_ai.is_root` to `true` on the agent's span.
+
+## `propagateAttributes()`
+
+Runs a function with attributes that every span started inside it gets: the agent span, its tool and LLM spans, spans of third-party instrumentations, nested and across `await`. Returns what the function returns.
+
+```typescript
+import { propagateAttributes } from "@opensearch-project/genai-observability-sdk-ts";
+
+const answer = await propagateAttributes(
+  { sessionId: conversationId, userId: "u-42", version: "v3", metadata: { "app.channel": "web" } },
+  () => agent(question),
+);
+```
+
+| Option | Span attribute | Notes |
+|---|---|---|
+| `sessionId` | `gen_ai.conversation.id` (`SESSION_ID_KEY`) | Groups the traces into a session: `retriever.getSession(sessionId)` reads them |
+| `userId` | `user.id` (`USER_ID_KEY`) | |
+| `version` | `gen_ai.agent.version` | The version of the independently versioned part of the application, such as an agent (Langfuse's `version`) |
+| `metadata` | the keys as given | Values are strings, numbers or booleans, stamped as strings. The three keys above cannot be set here: use the options |
+
+- **Validation.** A value must be 1 to 200 US-ASCII characters (a number or boolean is converted first), a metadata key a non-empty US-ASCII string. An invalid value or key is dropped with a warning once per key and reason, and the call goes on; only a `fn` that is not a function throws.
+- **Scope.** An inner call overrides the keys it sets and keeps the others. Spans started before the call, or after it returns, do not get the attributes. Across `await` the scope follows through the context manager that `register()` installs (with `setGlobal: true`, the default); with `setGlobal: false` install one yourself.
+- **Mechanism.** The attributes ride on OpenTelemetry baggage, and `register()` adds a `BaggageSpanProcessor` (`@opentelemetry/baggage-span-processor`) that copies them onto each span when it starts. Baggage set directly (`propagation.setBaggage`, as Strands Agents' `baggage_attributes` does) is stamped the same way.
+- **Across services.** With context propagation (the W3C `traceparent` and `baggage` headers, which the global propagator of `register()` injects and extracts), a downstream service that also uses `register()` stamps its spans with the session, user and version. It copies the `metadata` keys only when they are set in its own process or accepted by its `register({ baggageKeyPredicate })`. Baggage goes to every service the application calls with propagation on: do not put secrets in it.
 
 ## `score()`
 

@@ -159,6 +159,10 @@ The option names map to the clients: `headers`, `caCerts`, `clientCert`, `client
 - Certificates over gRPC: `OTEL_EXPORTER_OTLP_CERTIFICATE` (CA), `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` (mTLS), and their `_TRACES_` / `_LOGS_` forms, read by the OpenTelemetry gRPC exporters.
 - Certificates over HTTP: a private CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (all exporters, SigV4 included). The OTLP/HTTP log exporter also reads the `OTEL_EXPORTER_OTLP_*CERTIFICATE` / `CLIENT_KEY` variables; the trace exporter's version does not, so for mTLS over HTTP pass your own `exporter`.
 
+## Sessions, users and baggage
+
+`propagateAttributes({ sessionId, userId, version, metadata }, fn)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside `fn` (see the [API reference](api-reference.md#propagateattributes)). They travel as OpenTelemetry baggage; `register()` adds the span processor that copies them onto spans. To copy more baggage keys (for example ones another library sets), pass `register({ baggageKeyPredicate: (key) => key.startsWith("app.") })`. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops the attributes from reaching downstream services.
+
 ## Ingestion pipelines
 
 **Self-hosted Data Prepper.** For OTLP/HTTP straight from the SDK, set `unframed_requests: true` and the source paths (`traces_path` / `logs_path` on `otlp`, `path` on `otel_trace_source` / `otel_logs_source`). Use `ssl: false` for plain `http://`, or a certificate your process trusts: for `https://`, add your CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. The source settings per setup are in [Three setups](#three-setups).

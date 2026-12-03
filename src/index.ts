@@ -20,6 +20,8 @@ export type {
 export { observe, withObserve, Op } from './observe.js';
 export type { ObserveOptions } from './observe.js';
 export { enrich, markAgentRoot, AGENT_ROOT_ATTRIBUTE } from './enrich.js';
+export { propagateAttributes, SESSION_ID_KEY, USER_ID_KEY } from './propagate.js';
+export type { PropagateAttributesOptions } from './propagate.js';
 export type { EnrichOptions } from './enrich.js';
 export {
   score,
