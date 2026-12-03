@@ -1887,7 +1887,10 @@ export class OpenSearchTraceRetriever {
         const overflow = docs.length > used;
         const byTrace = new Map(groupByTrace(docs.slice(0, used)).map((t) => [t.traceId, t]));
         for (const id of fit) {
-          const trace = byTrace.get(id);
+          // Without spans read: deleted since the count (skipped), or, when spans were added since,
+          // cut by them: then it is returned with none, marked truncated, and the read stops (as a
+          // budget that ends exactly between traces).
+          const trace = byTrace.get(id) ?? (overflow ? { traceId: id, spans: [] } : undefined);
           if (!trace) continue;
           traces.push(trace);
           budget -= trace.spans.length;

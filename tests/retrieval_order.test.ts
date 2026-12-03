@@ -268,6 +268,10 @@ describe('whole-trace reads and spans added since the count', () => {
       ['a', 3, undefined],
       ['b', 2, true],
     ]);
+    // Newest first: b (later spans) comes first, and a gained so many spans that the read holds
+    // none of b's: b is returned with no spans, marked truncated, and the read stops.
+    const crowded = new OpenSearchTraceRetriever({ client: { search: counting({ a: 1, b: 2 }) }, queryLanguage: 'dsl' });
+    expect((await whole(crowded, ['b', 'a'])).map((t) => [t.traceId, t.spans.length, t.truncated])).toEqual([['b', 0, true]]);
   });
 });
 
