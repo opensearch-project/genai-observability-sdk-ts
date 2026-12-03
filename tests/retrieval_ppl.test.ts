@@ -745,7 +745,8 @@ describe('list reads, filters and time ranges (PPL)', () => {
     const session = await retriever.getSession('c', { fromTime: T0 });
     expect(session?.traces.map((t) => t.traceId)).toEqual(['t2']);
     // Whole traces: the span read has no time bound.
-    expect(data().at(-1)).toBe(`source=otel-v1-apm-span-* | where \`traceId\` = 't2'${SPAN_SORT} | head 1000`);
+    // Whole traces are read by trace id first.
+    expect(data().at(-1)).toBe("source=otel-v1-apm-span-* | where `traceId` = 't2' | eval sdk_page_key = cast(startTime as string) | sort traceId, sdk_page_key, spanId | head 1000");
     // By the end: a trace ends in range when a span ends at or after fromTime, and none at or after toTime.
     counts.length = 0;
     await retriever.getTrace('t1', { timeField: 'endTime', fromTime: T0, toTime: T1 });
