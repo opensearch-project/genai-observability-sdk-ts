@@ -133,7 +133,7 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
         groups.set(key, [...(groups.get(key) ?? []), d]);
       }
       const buckets = [...groups].map(([key, group]) => {
-        const bucket: Doc & { key: string; first: string } = { key, first: group.map((d) => nanos(d["startTime"])).sort()[0] };
+        const bucket: Doc & { key: string; first: string } = { key, doc_count: group.length, first: group.map((d) => nanos(d["startTime"])).sort()[0] };
         for (const [name, spec] of Object.entries(sub ?? {})) {
           const [[fn, { field }]] = Object.entries(spec);
           if (name === 'first_start') continue;
@@ -146,7 +146,20 @@ export function fakeSearch(docs: Doc[]): FakeSearch {
             }
             const size = (spec[fn] as unknown as { size?: number }).size ?? 10;
             const keys = [...counts].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).slice(0, size);
-            bucket[name] = { buckets: keys.map(([key, doc_count]) => ({ key, doc_count })) };
+            // Nested min / max sub-aggregations over the documents with that value.
+            const nested = (spec as unknown as { aggs?: Record<string, Record<string, { field: string }>> }).aggs ?? {};
+            bucket[name] = {
+              buckets: keys.map(([key, doc_count]) => {
+                const inner: Doc = { key, doc_count };
+                const members = group.filter((d) => String(valueOf(d, field)) === key);
+                for (const [n, sub] of Object.entries(nested)) {
+                  const [[f2, { field: f }]] = Object.entries(sub);
+                  const times = members.map((d) => valueOf(d, f)).filter((v) => v !== undefined).map(millis);
+                  inner[n] = { value: f2 === 'min' ? Math.min(...times) : Math.max(...times) };
+                }
+                return inner;
+              }),
+            };
             continue;
           }
           const times = group.map((d) => valueOf(d, field)).filter((v) => v !== undefined).map(millis);

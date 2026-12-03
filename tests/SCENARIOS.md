@@ -555,3 +555,7 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 |---|---|
 | UT-RET-099 | the list read walk takes its cursor from the normalized sort value, whatever time format the documents have |
 | UT-DOC-001 | each documented helper carries its own doc comment |
+| UT-RET-100 | a trace with several session values belongs to the session of its earliest span that carries one, in both languages |
+| UT-RET-101 | list traces reads the selected traces in a few batched requests within the span budget, not one request per trace |
+| UT-RET-102 | the list read walk takes the filters and the session id, and stops at its cap (100000 spans or 10000 traces), marking the last result truncated |
+| UT-PRP-010 | a generator scoped by propagate attributes is a real generator of the same kind, and each step keeps the consumer's active span as the parent |

@@ -210,8 +210,8 @@ describe('listTraces', () => {
     const ending = await r.listTraces({ timeField: 'endTime', fromTime: at('2026-01-01T00:00:00.4Z'), toTime: at('2026-01-01T00:00:01Z') });
     expect(ending.map((t) => [t.traceId, t.spans.length])).toEqual([['a', 3]]);
     // Unbounded (only reachable with no default window): every matching trace.
-    const all = (r as unknown as { _listTraceIds: (q: object, n: number, s: object) => Promise<string[]> })._listTraceIds.bind(r);
-    expect(await all({ range: { field: 'startTime' }, excludeTestRuns: false }, 10, { field: 'startTime', order: 'desc' })).toEqual(['c', 'b', 'a']);
+    const all = (r as unknown as { _listTraceIds: (q: object, n: number, s: object) => Promise<{ ids: string[] }> })._listTraceIds.bind(r);
+    expect((await all({ range: { field: 'startTime' }, excludeTestRuns: false }, 10, { field: 'startTime', order: 'desc' })).ids).toEqual(['c', 'b', 'a']);
   });
 });
 
@@ -315,7 +315,7 @@ describe('edge cases of the list reads', () => {
       if (mode === 'none') return { body: {} };
       const isBounds = Boolean(((params['body'] as Doc)['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs?.['bound']);
       if (mode === 'nobounds') return isBounds ? { body: {} } : response;
-      return { body: { aggregations: { by_trace: { buckets: aggs.by_trace.buckets.map((b) => ({ key: b['key'] })) } } } };
+      return { body: { aggregations: { by_trace: { buckets: aggs.by_trace.buckets.map((b) => ({ key: b['key'], doc_count: b['doc_count'] })) } } } };
     };
     const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
     expect(await r.listTraces(ALL)).toEqual([]);
@@ -323,6 +323,7 @@ describe('edge cases of the list reads', () => {
     // Every trace has the same (missing) bound: ties by trace id.
     expect((await r.listTraces({ ...ALL, excludeTestRuns: false })).map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
     mode = 'nobounds';
-    expect((await r.listTraces({ ...ALL, excludeTestRuns: false })).map((t) => t.traceId)).toEqual(['c', 'b', 'a']);
+    // No bounds at all: no trace has a place in the order, so none takes a slot.
+    expect(await r.listTraces({ ...ALL, excludeTestRuns: false })).toEqual([]);
   });
 });

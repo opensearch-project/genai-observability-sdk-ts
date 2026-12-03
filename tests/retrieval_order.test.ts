@@ -5,7 +5,7 @@
 // and a span budget never drops a trace silently (DSL, against the in-memory _search).
 
 import { describe, expect, it } from 'vitest';
-import { OpenSearchTraceRetriever } from '../src/retrieval.js';
+import { OpenSearchTraceRetriever, sortValueTime, WALK_LIMITS } from '../src/retrieval.js';
 import { fakeSearch } from './helpers/fake_opensearch.js';
 
 type Doc = Record<string, unknown>;
@@ -97,4 +97,100 @@ describe('listSessions() discovery', () => {
     const sessions = await dsl([...old, ...fresh]).listSessions({ ...ALL, maxSessions: 1 });
     expect(sessions.map((s) => [s.sessionId, s.traces.map((t) => t.traceId)])).toEqual([['s-new', ['new']]]);
   }, 60_000);
+});
+
+describe('listTraces() whole-trace reads', () => {
+  it('UT-RET-101 reads the selected traces in a few batched requests, not one request per trace', async () => {
+    const docs = Array.from({ length: 30 }, (_, i) => [span(`t${String(i).padStart(2, '0')}`, `t${i}-0`, i * 10), span(`t${String(i).padStart(2, '0')}`, `t${i}-1`, i * 10 + 1)]).flat();
+    const search = fakeSearch(docs);
+    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
+    const before = search.calls.length;
+    const traces = await (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<Array<{ traceId: string; spans: unknown[] }>> })._wholeTraces.call(
+      r,
+      docs.filter((d) => String(d['spanId']).endsWith('-0')).map((d) => String(d['traceId'])).reverse(),
+      45,
+    );
+    expect(traces.map((t) => t.spans.length)).toEqual([...Array(22).fill(2), 1]);
+    expect(traces[0].traceId).toBe('t29');
+    // One count, one read of the 22 traces that fit, one read of the cut one.
+    expect(search.calls.length - before).toBe(3);
+  });
+});
+
+describe('listSessions() session of a trace', () => {
+  it('UT-RET-100 a trace with several session values belongs to the session of its earliest span that carries one (DSL)', async () => {
+    const docs = [
+      span('t', 't-0', 0, { 'gen_ai.conversation.id': 'z-first' }),
+      span('t', 't-1', 10, { 'gen_ai.conversation.id': 'a-later' }),
+      span('t', 't-2', 20, { 'gen_ai.conversation.id': 'a-later' }),
+    ];
+    const sessions = await dsl(docs).listSessions({ ...ALL, maxSessions: 1 });
+    expect(sessions.map((s) => s.sessionId)).toEqual(['z-first']);
+  });
+});
+
+describe('the list read walk', () => {
+  // 2000 spans of other agents, then two traces of the agent and the session asked for.
+  const noise = Array.from({ length: 2000 }, (_, i) => span(`n${String(i).padStart(4, '0')}`, `n${i}-0`, i, { 'gen_ai.agent.name': 'other' }));
+  const wanted = [
+    span('w1', 'w1-0', 500, { 'gen_ai.agent.name': 'wanted', 'gen_ai.conversation.id': 's-w' }),
+    span('w2', 'w2-0', 900, { 'gen_ai.agent.name': 'wanted', 'gen_ai.conversation.id': 's-w' }),
+  ];
+  const walks = (calls: Doc[]) => calls.filter((c) => Array.isArray((c['body'] as Doc)['sort']) && Number((c['body'] as Doc)['size']) > 0 && !JSON.stringify(c).includes('"terms":{"traceId"')).length;
+
+  it('UT-RET-102 the filters (and the session id) are pushed into the walk, so it does not page every span in the window', async () => {
+    const search = fakeSearch([...noise, ...wanted]);
+    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl', pageSize: 100 });
+    expect((await r.listTraces({ ...ALL, agentName: 'wanted' })).map((t) => t.traceId)).toEqual(['w2', 'w1']);
+    const forTraces = walks(search.calls);
+    expect(forTraces).toBeLessThanOrEqual(2);
+    expect((await r.listSessions({ ...ALL, sessionId: 's-w' })).map((s) => s.sessionId)).toEqual(['s-w']);
+    expect(walks(search.calls) - forTraces).toBeLessThanOrEqual(2);
+  });
+
+  it('UT-RET-102 the walk stops at its cap and marks the last result truncated (traces and sessions)', async () => {
+    const saved = { ...WALK_LIMITS };
+    WALK_LIMITS.maxSpans = 300;
+    try {
+      // Oldest first is an order the filters cannot be pushed into: the walk reads every span.
+      const r = new OpenSearchTraceRetriever({ client: { search: fakeSearch([...noise, ...wanted]) }, queryLanguage: 'dsl', pageSize: 100 });
+      const traces = await r.listTraces({ ...ALL, agentName: 'wanted', sort: { field: 'startTime', order: 'asc' } });
+      // The cap is reached before w1 and w2 (at 500 and 900): nothing found, nothing to mark.
+      expect(traces).toEqual([]);
+      WALK_LIMITS.maxSpans = 600;
+      const found = await r.listTraces({ ...ALL, agentName: 'wanted', sort: { field: 'startTime', order: 'asc' } });
+      expect(found.map((t) => [t.traceId, t.truncated])).toEqual([['w1', true]]);
+      WALK_LIMITS.maxSpans = 1;
+      WALK_LIMITS.maxTraces = 1;
+      const sessions = await new OpenSearchTraceRetriever({ client: { search: fakeSearch(wanted) }, queryLanguage: 'dsl', pageSize: 1 }).listSessions({ ...ALL });
+      expect(sessions.map((s) => [s.sessionId, s.truncated])).toEqual([['s-w', true]]);
+    } finally {
+      Object.assign(WALK_LIMITS, saved);
+    }
+  });
+});
+
+describe('edge cases of the walk and the batched reads', () => {
+  it('UT-RET-099 a sort value is epoch milliseconds (date) or nanoseconds (date_nanos), a number or digits', () => {
+    expect(sortValueTime(1767225600123)).toBe('2026-01-01T00:00:00.123Z');
+    expect(sortValueTime('1767225600123456789')).toBe('2026-01-01T00:00:00.123Z');
+    expect(sortValueTime(1767225600123456789)).toBe('2026-01-01T00:00:00.123Z');
+  });
+
+  it('UT-RET-101 a trace counted but gone by the read is skipped, and an empty session value is no session', async () => {
+    const docs = [span('a', 'a-0', 0, { 'gen_ai.conversation.id': '' }), span('b', 'b-0', 10, { 'gen_ai.conversation.id': 's-b' })];
+    const inner = fakeSearch(docs);
+    const search = async (params: Doc) => {
+      const response = (await inner(params)) as { body: Doc };
+      const aggs = response.body['aggregations'] as { by_trace: { buckets: Doc[] } } | undefined;
+      const body = params['body'] as Doc;
+      // The count says a ghost trace has a span; the read finds none.
+      if (aggs && !(body['aggs'] as { by_trace: { aggs?: Doc } }).by_trace.aggs) aggs.by_trace.buckets.unshift({ key: 'ghost', doc_count: 1 });
+      return response;
+    };
+    const r = new OpenSearchTraceRetriever({ client: { search }, queryLanguage: 'dsl' });
+    const traces = await (r as unknown as { _wholeTraces: (ids: string[], max: number) => Promise<Array<{ traceId: string }>> })._wholeTraces.call(r, ['ghost', 'a'], 10);
+    expect(traces.map((t) => t.traceId)).toEqual(['a']);
+    expect((await new OpenSearchTraceRetriever({ client: { search: fakeSearch(docs) }, queryLanguage: 'dsl' }).listSessions({ ...ALL })).map((s) => s.sessionId)).toEqual(['s-b']);
+  });
 });

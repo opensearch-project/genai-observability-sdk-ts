@@ -81,7 +81,13 @@ function pplStub(answer: (query: string) => unknown, mapping?: string[] | 'missi
       if (mapping && !mapping.includes(check[1])) throw fieldNotFound(check[1]);
       return result([], []);
     }
-    return answer(query);
+    const answered = (await answer(query)) as { body?: { schema?: Schema; datarows?: unknown[][] } } | undefined;
+    // A span count (the whole-trace reads ask for one) of a stub that gives none: 1 span per trace.
+    const body = answered?.body;
+    if (/\| stats count\(\) as spans by traceId( \||$)/.test(query) && body?.schema && !body.schema.some((c) => c.name === 'spans')) {
+      return result([{ name: 'spans' }, ...body.schema], (body.datarows ?? []).map((row) => [1, ...row]));
+    }
+    return answered;
   });
   const retriever = new OpenSearchTraceRetriever({ client: { transport: { request } }, queryLanguage: 'ppl' });
   return {
@@ -751,8 +757,8 @@ describe('list reads, filters and time ranges (PPL)', () => {
 
   it('UT-RET-088 listTraces orders whole traces by their PPL bound, and listSessions groups them (PPL)', async () => {
     const { retriever, data } = pplStub((q) => {
-      if (q.includes('stats count() as spans by traceId, `attributes.gen_ai.conversation.id`')) {
-        return result([{ name: 'traceId' }, { name: 'attributes.gen_ai.conversation.id' }], [['t2', 's']]);
+      if (q.includes('stats min(startTime) as first by traceId, `attributes.gen_ai.conversation.id`')) {
+        return result([{ name: 'first', type: 'timestamp' }, { name: 'traceId' }, { name: 'sdk_session' }], [['2026-01-01 00:00:00.5', 't2', 's']]);
       }
       if (q.includes('stats count() as spans by traceId')) {
         if (q.includes('isnotnull(`attributes.test.suite.run.id`)')) return result([{ name: 'traceId' }], [['t3']]);
@@ -798,9 +804,9 @@ describe('a span read with no condition (PPL)', () => {
   it('UT-RET-094 the trace walk has no where command without a condition, and reads nothing when the sort field is unmapped (PPL)', async () => {
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
     const r = retriever as unknown as {
-      _listTraceIds: (q: { range: object }, limit: number, sort: object) => Promise<string[]>;
+      _listTraceIds: (q: { range: object }, limit: number, sort: object) => Promise<{ ids: string[] }>;
     };
-    expect(await r._listTraceIds.call(retriever, { range: { field: 'startTime' } }, 1, { field: 'startTime', order: 'desc' })).toEqual([]);
+    expect((await r._listTraceIds.call(retriever, { range: { field: 'startTime' } }, 1, { field: 'startTime', order: 'desc' })).ids).toEqual([]);
     expect(data()[0]).toBe('source=otel-v1-apm-span-* | eval sdk_page_key = cast(startTime as string) | sort - sdk_page_key, - traceId, - spanId | head 1000');
     const unmapped = pplStub(() => result(SPAN_SCHEMA, []), ['traceId']);
     expect(await unmapped.retriever.listTraces({ fromTime: new Date('2026-01-01T00:00:00Z') })).toEqual([]);
@@ -835,15 +841,34 @@ describe('a span read with no condition (PPL)', () => {
     expect(traces.map((t) => t.traceId)).toEqual(['t2']);
     // One page of the walk was enough: no next page was asked for.
     expect(data().filter(walk)).toHaveLength(1);
-    const r = retriever as unknown as { _orderedTraceIds: (q: object, sort: object, enough: () => Promise<boolean>) => Promise<string[]> };
+    const r = retriever as unknown as { _orderedTraceIds: (q: object, sort: object, enough: () => Promise<boolean>) => Promise<{ ids: string[] }> };
     const all = await r._orderedTraceIds.call(retriever, { range: { field: 'startTime', fromTime: new Date('2026-01-01T00:00:00Z') } }, { field: 'startTime', order: 'desc' }, async () => false);
-    expect(all).toEqual(['t2', 't1']);
+    expect(all.ids).toEqual(['t2', 't1']);
+  });
+
+  it('UT-RET-100 a trace with several session values belongs to the session of its earliest span that carries one (PPL)', async () => {
+    const { retriever } = pplStub((q) => {
+      if (q.includes('stats min(startTime) as first by traceId, `attributes.gen_ai.conversation.id`')) {
+        return result(
+          [{ name: 'first', type: 'timestamp' }, { name: 'traceId' }, { name: 'sdk_session' }],
+          [['2026-01-01 00:00:02', 't1', 'a-later'], ['2026-01-01 00:00:01', 't1', 'z-first'], ['2026-01-01 00:00:01', 't1', 'zz-tie']],
+        );
+      }
+      if (q.includes('stats count() as spans by traceId')) {
+        if (q.includes('isnotnull(`attributes.test.suite.run.id`)') || q.includes('startTime < ')) return result([{ name: 'traceId' }], []);
+        return result([{ name: 'traceId' }], [['t1']]);
+      }
+      if (q.includes('as bound by traceId')) return result([{ name: 'bound', type: 'timestamp' }, { name: 'traceId' }], [['2026-01-01 00:00:01', 't1']]);
+      if (q.includes('stats min(startTime) as first_start')) return result([{ name: 'traceId' }], [['t1']]);
+      return result(SPAN_SCHEMA, [spanRow({ traceId: 't1', spanId: 'a' })]);
+    }, MAPPED);
+    expect((await retriever.listSessions({ fromTime: new Date('2026-01-01T00:00:00Z') })).map((s) => s.sessionId)).toEqual(['z-first']);
   });
 
   it('UT-RET-096 list sessions of a given session id reads one session id per trace among them (PPL)', async () => {
     const { retriever, data } = pplStub((q) => {
-      if (q.includes('stats count() as spans by traceId, `attributes.gen_ai.conversation.id`')) {
-        return result([{ name: 'traceId' }, { name: 'attributes.gen_ai.conversation.id' }], [['t1', 's']]);
+      if (q.includes('stats min(startTime) as first by traceId, `attributes.gen_ai.conversation.id`')) {
+        return result([{ name: 'first', type: 'timestamp' }, { name: 'traceId' }, { name: 'sdk_session' }], [['2026-01-01 00:00:01', 't1', 's']]);
       }
       if (q.includes('stats count() as spans by traceId')) {
         if (q.includes('isnotnull(`attributes.test.suite.run.id`)') || q.includes('startTime < ')) return result([{ name: 'traceId' }], []);
@@ -855,7 +880,7 @@ describe('a span read with no condition (PPL)', () => {
     }, MAPPED);
     const sessions = await retriever.listSessions({ fromTime: new Date('2026-01-01T00:00:00Z'), sessionId: 's' });
     expect(sessions.map((s) => s.sessionId)).toEqual(['s']);
-    expect(data().some((q) => q.includes("`attributes.gen_ai.conversation.id` = 's' | stats count() as spans by traceId, `attributes.gen_ai.conversation.id`") || q.includes("`attributes.gen_ai.conversation.id` in ('s') | stats count() as spans by traceId, `attributes.gen_ai.conversation.id`"))).toBe(true);
+    expect(data().some((q) => /`attributes\.gen_ai\.conversation\.id` (= 's'|in \('s'\)) \| stats min\(startTime\) as first by traceId, `attributes\.gen_ai\.conversation\.id` \| eval sdk_session = `attributes\.gen_ai\.conversation\.id`/.test(q))).toBe(true);
   });
 });
 
