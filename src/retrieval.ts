@@ -1041,16 +1041,22 @@ function pplFilterOf(expression: unknown): string {
   if (typeof expression !== 'string') throw new Error('pplFilter must be a string');
   const body = expression.trim().replace(/^\|?\s*where(\s+|$)/i, '').trim();
   if (body === '') throw new Error('pplFilter must be a boolean expression');
+  // Quotes as PPL reads them: a backslash escapes the next character in a '...' or "..." string
+  // (so \' does not end it), and a doubled quote is one quote character (the string goes on).
   let quote: string | undefined;
+  let escaped = false;
   for (const ch of body) {
     if (quote) {
-      if (ch === quote) quote = undefined;
+      if (escaped) escaped = false;
+      else if (ch === '\\' && quote !== '`') escaped = true;
+      else if (ch === quote) quote = undefined;
     } else if (ch === "'" || ch === '"' || ch === '`') {
       quote = ch;
     } else if (ch === '|') {
       throw new Error('pplFilter must be one boolean expression: a | outside quotes would start another command');
     }
   }
+  if (quote) throw new Error(`pplFilter has an unterminated ${quote} quote`);
   return body;
 }
 

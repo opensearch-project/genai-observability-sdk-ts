@@ -672,6 +672,18 @@ describe('list reads, filters and time ranges (PPL)', () => {
     await expect(retriever.listSpans({ pplFilter: 5 as never })).rejects.toThrow('pplFilter must be a string');
   });
 
+  it('UT-RET-093 pplFilter: an escaped or doubled quote does not end a string, so a | after it is still caught', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
+    // 'a\'' is the string a' in PPL: the | after it is outside quotes.
+    await expect(retriever.listSpans({ pplFilter: "`name` = 'a\\'' | fields traceId" })).rejects.toThrow(/a \| outside quotes/);
+    await expect(retriever.listSpans({ pplFilter: '`name` = "a\\"" | head 1' })).rejects.toThrow(/a \| outside quotes/);
+    await expect(retriever.listSpans({ pplFilter: "`name` = 'it''s' | head 1" })).rejects.toThrow(/a \| outside quotes/);
+    await expect(retriever.listSpans({ pplFilter: "`name` = 'open | end" })).rejects.toThrow("pplFilter has an unterminated ' quote");
+    // Inside a string, escapes and doubled quotes keep a | quoted.
+    await retriever.listSpans({ fromTime: T0, pplFilter: "`name` = 'a\\' | b' or `name` = 'it''s | x'" });
+    expect(data()[0]).toContain("where (`name` = 'a\\' | b' or `name` = 'it''s | x') and startTime");
+  });
+
   it('UT-RET-082 getTrace and getSession match traces by span bounds, then read them whole (PPL)', async () => {
     const counts: string[] = [];
     const { retriever, data } = pplStub((q) => {

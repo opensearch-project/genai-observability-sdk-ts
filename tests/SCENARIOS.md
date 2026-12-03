@@ -531,3 +531,4 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-REG-044 | a second global register with invalid options throws, as a first one does |
 | UT-REG-045 | after the first setup is shut down, the next register is a first one: a new provider that becomes the global, without a warning |
 | UT-RET-092 | a credential chain failure other than finding no credentials (an expired SSO token, AccessDenied, an IMDS timeout) keeps its own message |
+| UT-RET-093 | a PPL filter honors escaped and doubled quotes, so a pipe after an escaped quote is still rejected; an unterminated quote is rejected |
