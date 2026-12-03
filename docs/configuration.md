@@ -196,13 +196,13 @@ npm install @aws-sdk/credential-providers aws4
 npm install @opensearch-project/opensearch @aws-sdk/credential-providers aws4
 ```
 
-The retriever's SigV4 signer (`@opensearch-project/opensearch/aws`) uses `aws4`; `@aws-sdk/credential-providers` is not needed when you pass `auth.credentials`.
+Without `@opensearch-project/opensearch`, `new OpenSearchTraceRetriever()` throws at construction (unless you pass `client`): `Package '@opensearch-project/opensearch' is required for OpenSearchTraceRetriever. Install it with: npm install @opensearch-project/opensearch`. **Changed:** it threw at the first read. The retriever's SigV4 signer (`@opensearch-project/opensearch/aws`) uses `aws4`; `@aws-sdk/credential-providers` is not needed when you pass `auth.credentials`.
 
 The auto-instrumentation packages are optional peer dependencies: install the ones you want (see [Auto-instrumentation](#auto-instrumentation)).
 
 ## Auto-instrumentation
 
-`register()` turns on each of these packages that is installed and selected, with its own provider (also with `setGlobal: false`). It needs nothing else from you: no `registerInstrumentations()` call. The instrumentations are process-wide, so they send to one provider: the newest `register()` with `setGlobal` (the default). A `setGlobal: false` `register()` (for example a side pipeline with a debug exporter) takes them only when no other live `register()` provider has them, so it does not take the model spans from your main pipeline. A `setGlobal: false` `register()` also leaves the global evaluation pipeline alone: it does not replace or shut down the LoggerProvider of an earlier global `register()` (so `score()` and `evaluate()` results keep flowing there) and does not change the `register()` agent defaults (see [Agent identity](api-reference.md#agent-identity)).
+`register()` turns on each of these packages that is installed and selected, with its own provider (also with `setGlobal: false`). It needs nothing else from you: no `registerInstrumentations()` call. The instrumentations are process-wide, so they send to one provider: that of the `register()` that turned them on last, a `setGlobal: false` one included. For a side pipeline (for example with a debug exporter) that must not take the model spans from your main pipeline, pass `autoInstrument: false` to it. **Changed:** a `setGlobal: false` `register()` took them only when no other live `register()` provider had them. A `setGlobal: false` `register()` also leaves the global evaluation pipeline alone: it does not replace or shut down the LoggerProvider of an earlier global `register()` (so `score()` and `evaluate()` results keep flowing there) and does not change the `register()` agent defaults (see [Agent identity](api-reference.md#agent-identity)).
 
 ### Supported libraries
 
@@ -213,11 +213,19 @@ The auto-instrumentation packages are optional peer dependencies: install the on
 
 **The AWS SDK instrumentation is opt-in.** It traces every AWS SDK v3 client call in the process (S3, DynamoDB, SQS, STS, ...), not only Bedrock, so `register()` turns it on only when you ask: `await register({ autoInstrument: { awsSdk: true } })`. To trace only some clients, or to set `preRequestHook` / `responseHook`, register `AwsInstrumentation` yourself (see [Your own setup](#your-own-setup)).
 
-**Failures.** An installed package that fails to load or to enable (for example a patch error on an incompatible library that is already loaded) logs one warning naming the package and is skipped; `register()` still resolves.
+**Logging.** The levels follow OpenTelemetry's auto-instrumentation (`opentelemetry-instrumentation` in Python):
+
+| Case | Level | Message |
+|---|---|---|
+| The instrumentation package is not installed | debug, through OTel `diag` (shown with `diag.setLogger(..., DiagLogLevel.DEBUG)`) | `Skipped instrumentor <package>: library not importable (<error>)` |
+| Installed, but it fails to load (an unsupported release, a broken install, no such export) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to load: <error>. This SDK supports <package> <range> ...` |
+| Loaded, but instrumenting fails (for example a patch error on an incompatible library that is already loaded) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to instrument: <error>. ...` |
+
+None of them throws: `register()` still resolves. A package that failed is not tried again in the process.
 
 ### Versions
 
-This SDK is on OpenTelemetry JS 1.x (`@opentelemetry/api` 1.9). `@opentelemetry/instrumentation-openai` 0.22+ and `@opentelemetry/instrumentation-aws-sdk` 0.79+ are built on `@opentelemetry/instrumentation` 0.300, which needs `@opentelemetry/api` 1.10, so pin `~0.21.0` / `~0.78.0`. Both packages are optional peer dependencies with these ranges. An installed package that fails to load logs a warning naming the supported versions; one that is not installed is skipped silently.
+This SDK is on OpenTelemetry JS 1.x (`@opentelemetry/api` 1.9). `@opentelemetry/instrumentation-openai` 0.22+ and `@opentelemetry/instrumentation-aws-sdk` 0.79+ are built on `@opentelemetry/instrumentation` 0.300, which needs `@opentelemetry/api` 1.10, so pin `~0.21.0` / `~0.78.0`. Both packages are optional peer dependencies with these ranges. An installed package that fails to load logs an error naming the supported versions; one that is not installed is skipped with a debug message.
 
 ### Load order
 

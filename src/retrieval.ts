@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { AGENT_ROOT_ATTRIBUTE } from './enrich.js';
 import { resolveRegion } from './exporters.js';
@@ -539,20 +540,33 @@ type SignerFactory = (opts: {
  * missing package or another module shape.
  */
 export const optionalModules = {
+  /** Resolve the client package without loading it: throws when it is not installed. */
+  resolveOpensearch: (): string => createRequire(import.meta.url).resolve('@opensearch-project/opensearch'),
   opensearch: (): Promise<unknown> => import('@opensearch-project/opensearch'),
   opensearchAws: (): Promise<unknown> => import('@opensearch-project/opensearch/aws'),
   credentialProviders: (): Promise<unknown> => import('@aws-sdk/credential-providers'),
 };
 
+const MISSING_CLIENT_MESSAGE =
+  "Package '@opensearch-project/opensearch' is required for OpenSearchTraceRetriever. " +
+  'Install it with: npm install @opensearch-project/opensearch';
+
+/** Throws the install hint when the client package is not installed, at construction. */
+function requireClientPackage(): void {
+  try {
+    optionalModules.resolveOpensearch();
+  } catch (error) {
+    throw new Error(MISSING_CLIENT_MESSAGE, { cause: error });
+  }
+}
+
 async function loadClientClass(): Promise<ClientConstructor> {
   try {
     const mod = (await optionalModules.opensearch()) as Record<string, unknown>;
     return mod['Client'] as ClientConstructor;
-  } catch {
-    throw new Error(
-      "Package '@opensearch-project/opensearch' is required for OpenSearchTraceRetriever. " +
-        'Install it with: npm install @opensearch-project/opensearch',
-    );
+  } catch (error) {
+    // Installed (checked at construction) but it cannot be loaded: a broken install.
+    throw new Error(MISSING_CLIENT_MESSAGE, { cause: error });
   }
 }
 
@@ -1271,6 +1285,8 @@ export class OpenSearchTraceRetriever {
       this._clientPromise = Promise.resolve(options.client);
       return;
     }
+    // Checked now, so a missing client package throws here rather than on the first query.
+    requireClientPackage();
     const host = options.host ?? DEFAULT_HOST;
     // Read now, so an unreadable file throws here rather than on the first query.
     const tls = {

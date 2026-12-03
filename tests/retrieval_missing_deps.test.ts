@@ -16,7 +16,24 @@ const notInstalled = (name: string) => () => Promise.reject(new Error(`Cannot fi
 const CREDS = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'test-secret-key', sessionToken: 'tok' };
 
 describe('optional dependencies', () => {
-  it('UT-RET-060 a missing client rejects the first query with an install hint, and no unhandled rejection', async () => {
+  it('UT-RET-060 a missing client fails at construction with the install hint, not at the first query', () => {
+    optionalModules.resolveOpensearch = () => {
+      throw Object.assign(new Error("Cannot find module '@opensearch-project/opensearch'"), { code: 'MODULE_NOT_FOUND' });
+    };
+    const error = (() => {
+      try {
+        new OpenSearchTraceRetriever({ host: 'http://127.0.0.1:1' });
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    expect(error?.message).toMatch(/npm install @opensearch-project\/opensearch/);
+    expect(String((error?.cause as Error).message)).toContain('Cannot find module');
+    // A client passed in needs no package.
+    expect(() => new OpenSearchTraceRetriever({ client: {} })).not.toThrow();
+  });
+
+  it('UT-RET-060 an installed client that fails to load rejects the first query with the hint, and no unhandled rejection', async () => {
     optionalModules.opensearch = notInstalled('@opensearch-project/opensearch');
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);

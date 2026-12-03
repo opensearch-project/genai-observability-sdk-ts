@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
-import { type TracerProvider } from "@opentelemetry/api";
+import { diag, type TracerProvider } from "@opentelemetry/api";
 import { Resource } from "@opentelemetry/resources";
 import {
   BasicTracerProvider,
@@ -153,10 +153,11 @@ export interface RegisterOptions {
    * Turn one off when you register it yourself. A function another
    * instrumentation already patched (your own `OpenAIInstrumentation`
    * enabled before register()) is left to it, with one warning; one you
-   * enable after register() takes the patch over, so a call is traced once. The instrumentations are process-wide: they send to the newest
-   * register() with `setGlobal` (the default), and a `setGlobal: false`
-   * register() takes them only when no live register() provider has them. A package that fails to load or enable logs one warning and is
-   * skipped: register() still resolves.
+   * enable after register() takes the patch over, so a call is traced once. The instrumentations are process-wide: they send to the provider of the
+   * register() that turned them on last, a `setGlobal: false` one included. A package that is
+   * not installed is skipped with an OTel `diag` debug message; one that fails to load or to
+   * instrument logs one error (with the error and its stack) and is skipped: register() still
+   * resolves.
    */
   autoInstrument?: boolean | AutoInstrumentOptions;
   /**
@@ -710,10 +711,8 @@ interface InstrumentationLike {
 
 /** One instance per package and class for the process: a second register() must not patch twice. */
 const instrumentations = new Map<string, InstrumentationLike>();
-/** Package#export keys that failed to load or enable: warned about once, not tried again. */
+/** Package#export keys that failed to load or enable: logged once, not tried again. */
 const failedInstrumentations = new Set<string>();
-/** The provider each instrumentation (by package#export key) currently sends its spans to. */
-const instrumentationTargets = new Map<string, TracerProvider>();
 
 /** The specifier a Node resolver error names: `Cannot find module 'x'` / `Cannot find package 'x'`. */
 const NODE_MISSING_RE = /Cannot find (?:module|package) ['"]([^'"]+)['"]/;
@@ -737,15 +736,25 @@ function instrumentationKey(spec: AutoInstrumentationSpec): string {
   return `${spec.packageName}#${spec.exportName}`;
 }
 
-function warnInstrumentation(spec: AutoInstrumentationSpec, reason: string): void {
+/**
+ * An installed instrumentation that failed to load or to instrument: an error, once per process,
+ * with the error (and its stack) when there is one. The levels follow OpenTelemetry's
+ * auto-instrumentation: a library that is not installed is a debug message, a failure an error.
+ */
+function instrumentationFailed(spec: AutoInstrumentationSpec, reason: string, error?: unknown): void {
   const key = instrumentationKey(spec);
   if (failedInstrumentations.has(key)) return;
   failedInstrumentations.add(key);
-  console.warn(
-    `[opensearch-genai-observability-sdk-ts] register(): ${spec.packageName} is installed but was not ` +
-      `enabled: ${reason}. This SDK supports ${spec.packageName} ${spec.supported} (OpenTelemetry JS API 1.9). ` +
-      `Install a supported version, or pass autoInstrument: false and register it yourself.`,
-  );
+  const message =
+    `[opensearch-genai-observability-sdk-ts] register(): Skipped instrumentor ${spec.packageName}: ${reason}. ` +
+    `This SDK supports ${spec.packageName} ${spec.supported} (OpenTelemetry JS API 1.9). ` +
+    `Install a supported version, or pass autoInstrument: false and register it yourself.`;
+  if (error instanceof Error) console.error(message, error);
+  else console.error(message);
+}
+
+function reasonOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** The `register({ autoInstrument })` option that turns `spec` off, for warnings. */
@@ -808,14 +817,16 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
   try {
     mod = (await import(spec.packageName)) as Record<string, unknown>;
   } catch (err) {
-    if (!isNotInstalled(err, spec.packageName)) {
-      warnInstrumentation(spec, err instanceof Error ? err.message : String(err));
+    if (isNotInstalled(err, spec.packageName)) {
+      diag.debug(`Skipped instrumentor ${spec.packageName}: library not importable (${reasonOf(err)})`);
+    } else {
+      instrumentationFailed(spec, `failed to load: ${reasonOf(err)}`, err);
     }
     return undefined;
   }
   const Ctor = mod[spec.exportName] ?? (mod.default as Record<string, unknown> | undefined)?.[spec.exportName];
   if (typeof Ctor !== "function") {
-    warnInstrumentation(spec, `it has no ${spec.exportName} export`);
+    instrumentationFailed(spec, `failed to load: it has no ${spec.exportName} export`);
     return undefined;
   }
   try {
@@ -823,7 +834,7 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
     keepForeignWraps(instrumentation, spec);
     return instrumentation;
   } catch (err) {
-    warnInstrumentation(spec, err instanceof Error ? err.message : String(err));
+    instrumentationFailed(spec, `failed to load: ${reasonOf(err)}`, err);
     return undefined;
   }
 }
@@ -831,10 +842,11 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
 /**
  * Turn on each installed instrumentation of `specs` (default
  * AUTO_INSTRUMENTATIONS) and point it at `provider`. A package that is not
- * installed is skipped silently; one that fails to load (for example a release
- * built for a newer `@opentelemetry/api`) logs a warning naming the supported
- * versions. Each package is instantiated once per process; a later call only
- * switches it to the new provider. Returns the package names that are on.
+ * installed is skipped with a debug message (OTel `diag`); one that fails to load
+ * (for example a release built for a newer `@opentelemetry/api`) or to instrument
+ * logs an error once per process, with the error, naming the supported versions,
+ * and never throws. Each package is instantiated once per process; a later call
+ * only switches it to the new provider. Returns the package names that are on.
  *
  * Patching happens when the instrumented library is loaded, so this must run
  * before the library is imported (see https://github.com/opensearch-project/genai-observability-sdk-ts/blob/main/docs/configuration.md#load-order).
@@ -842,19 +854,6 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
 export async function autoInstrument(
   provider: TracerProvider,
   specs: readonly AutoInstrumentationSpec[] = AUTO_INSTRUMENTATIONS,
-): Promise<string[]> {
-  return enableInstrumentations(provider, specs, true);
-}
-
-/**
- * autoInstrument(), pointing an instrumentation that already sends to another (live) provider
- * at `provider` only when `repoint` is set. register() repoints for the global pipeline only,
- * so a side pipeline (`setGlobal: false`) does not take the process-wide instrumentations.
- */
-async function enableInstrumentations(
-  provider: TracerProvider,
-  specs: readonly AutoInstrumentationSpec[],
-  repoint: boolean,
 ): Promise<string[]> {
   const enabled: string[] = [];
   for (const spec of specs) {
@@ -868,16 +867,12 @@ async function enableInstrumentations(
     }
     try {
       // What registerInstrumentations({ instrumentations, tracerProvider }) does.
-      if (repoint || !instrumentationTargets.has(key)) {
-        instrumentation.setTracerProvider(provider);
-        instrumentationTargets.set(key, provider);
-      }
+      instrumentation.setTracerProvider(provider);
       if (instrumentation.isEnabled?.() !== true) instrumentation.enable();
     } catch (err) {
       // A patch error (an incompatible, already loaded library) must not fail register().
       instrumentations.delete(key);
-      instrumentationTargets.delete(key);
-      warnInstrumentation(spec, err instanceof Error ? err.message : String(err));
+      instrumentationFailed(spec, `failed to instrument: ${reasonOf(err)}`, err);
       continue;
     }
     enabled.push(spec.packageName);
@@ -987,23 +982,15 @@ export async function register(
     chainLoggerProvider(provider, loggerProvider);
   }
 
-  // Once shut down, the provider no longer holds the instrumentations: the next register() takes them.
-  const shutdownProvider = provider.shutdown.bind(provider);
-  provider.shutdown = async () => {
-    for (const [key, target] of instrumentationTargets) {
-      if (target === provider) instrumentationTargets.delete(key);
-    }
-    await shutdownProvider();
-  };
-
   const specs = instrumentationsFor(options.autoInstrument);
   if (specs.length > 0) {
     try {
-      // The process-wide instrumentations follow the global pipeline, or the first one.
-      await enableInstrumentations(provider, specs, setGlobal);
+      // The process-wide instrumentations send to the pipeline that turned them on last,
+      // also a setGlobal: false one.
+      await autoInstrument(provider, specs);
     } catch (err) {
-      // autoInstrument() warns per package; this only guards register() itself.
-      console.warn(
+      // autoInstrument() logs per package; this only guards register() itself.
+      console.error(
         `[opensearch-genai-observability-sdk-ts] register(): auto-instrumentation failed and was skipped: ${
           err instanceof Error ? err.message : String(err)
         }`,

@@ -19,6 +19,7 @@ const spec = (packageName: string, exportName: string): AutoInstrumentationSpec 
 
 let provider: BasicTracerProvider | undefined;
 let warn: ReturnType<typeof vi.spyOn>;
+let error: ReturnType<typeof vi.spyOn>;
 
 async function freshRegister() {
   vi.resetModules();
@@ -28,9 +29,11 @@ async function freshRegister() {
 }
 
 const warnings = () => warn.mock.calls.map((c) => String(c[0]));
+const errors = () => error.mock.calls.map((c) => String(c[0]));
 
 beforeEach(() => {
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  error = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(async () => {
@@ -42,35 +45,36 @@ afterEach(async () => {
 });
 
 describe('autoInstrument() with thrown values that are not Errors', () => {
-  it('UT-AUTO-006 warns with the value when the package throws one at import', async () => {
+  it('UT-AUTO-006 logs an error with the value when the package throws one at import', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     expect(await autoInstrument(p, [spec(THROWS_NON_ERROR, 'X')])).toEqual([]);
-    expect(warnings()).toHaveLength(1);
-    expect(warnings()[0]).toContain('instrumentation module exploded');
+    expect(errors()).toHaveLength(1);
+    expect(errors()[0]).toContain('instrumentation module exploded');
+    expect(warnings()).toEqual([]);
   });
 
-  it('UT-AUTO-006 warns with the value when the constructor throws one', async () => {
+  it('UT-AUTO-006 logs an error with the value when the constructor throws one', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     expect(await autoInstrument(p, [spec(EDGE, 'CtorThrowsNonError')])).toEqual([]);
-    expect(warnings()[0]).toContain('cannot construct');
+    expect(errors()[0]).toContain('cannot construct');
   });
 
-  it('UT-AUTO-006 warns with the value when setTracerProvider() throws one', async () => {
+  it('UT-AUTO-006 logs an error with the value when setTracerProvider() throws one', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     expect(await autoInstrument(p, [spec(EDGE, 'ProviderThrowsNonError')])).toEqual([]);
-    expect(warnings()[0]).toContain('provider rejected');
+    expect(errors()[0]).toContain('failed to instrument: provider rejected');
   });
 });
 
 describe('autoInstrument()', () => {
-  it('UT-AUTO-009 warns once for a package that fails to load in two concurrent calls', async () => {
+  it('UT-AUTO-009 logs one error for a package that fails to load in two concurrent calls', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     const results = await Promise.all([
       autoInstrument(p, [spec(THROWS_NON_ERROR, 'X')]),
       autoInstrument(p, [spec(THROWS_NON_ERROR, 'X')]),
     ]);
     expect(results).toEqual([[], []]);
-    expect(warnings()).toHaveLength(1);
+    expect(errors()).toHaveLength(1);
   });
 
   it('UT-AUTO-004 does not enable an instrumentation that is already enabled', async () => {
@@ -118,7 +122,7 @@ describe('register() guards itself against auto-instrumentation failures', () =>
   it.each([
     ['an Error', new Error('export getter failed'), 'export getter failed'],
     ['a value that is not an Error', 'export getter failed (string)', 'export getter failed (string)'],
-  ])('UT-AUTO-006 resolves and warns when loading throws %s', async (_kind, thrown, message) => {
+  ])('UT-AUTO-006 resolves and logs an error when loading throws %s', async (_kind, thrown, message) => {
     // A module whose default export throws on access: loadInstrumentation does not guard that read.
     vi.doMock('@opentelemetry/instrumentation-openai', () => ({
       OpenAIInstrumentation: undefined,
@@ -132,7 +136,7 @@ describe('register() guards itself against auto-instrumentation failures', () =>
     const { register } = await import('../src/register.js');
     provider = await register({ exporter: new InMemorySpanExporter(), logs: false, setGlobal: false });
     expect(provider).toBeDefined();
-    expect(warnings()).toEqual([
+    expect(errors()).toEqual([
       `[opensearch-genai-observability-sdk-ts] register(): auto-instrumentation failed and was skipped: ${message}`,
     ]);
   });

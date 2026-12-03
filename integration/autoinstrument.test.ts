@@ -128,25 +128,34 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     expect(attrs(bedrock)['gen_ai.usage.input_tokens']).toBe(5);
   });
 
-  it('IT-AUTO-008 a setGlobal: false side pipeline does not take the instrumentations', async () => {
+  it('IT-AUTO-008 a setGlobal: false pipeline with auto-instrumentation instruments with its own provider', async () => {
     const debug = new InMemorySpanExporter();
     const side = await register({ exporter: debug, batch: false, logs: false, setGlobal: false, autoInstrument: true });
     try {
-      await chat();
+      await agentCalling('side_agent', chat)();
+      // Read before shutdown: an InMemorySpanExporter forgets its spans when shut down.
+      const chats = debug.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat');
+      expect(chats.map((s) => s.attributes['gen_ai.request.model'])).toEqual(['mock-gpt']);
     } finally {
       await side.shutdown();
     }
-    expect(debug.getFinishedSpans()).toHaveLength(0);
+    // Handed back to the global pipeline, the next call is traced there.
+    await autoInstrument(second);
+    await chat();
     await second.forceFlush();
-    await waitFor(
+    const spans = await waitFor(
       () => spansOf(secondService),
       (s) => s.filter((d) => attrs(d)['gen_ai.request.model'] === 'mock-gpt').length >= 2,
-      { what: 'the side call on the global pipeline' },
+      { what: 'the call after the hand back, on the global pipeline' },
     );
+    // The side call went to the side pipeline only: its agent span is in OpenSearch, its chat span is not.
+    const sideAgent = spans.find((d) => d['name'] === 'invoke_agent side_agent')!;
+    expect(sideAgent).toBeDefined();
+    expect(spans.filter((d) => d['parentSpanId'] === sideAgent['spanId'])).toEqual([]);
   });
 
-  it('IT-AUTO-003 autoInstrument() skips a package that is not installed and warns for one that fails to load', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('IT-AUTO-003 autoInstrument() skips a package that is not installed (debug) and logs an error for one that fails to load', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const enabled = await autoInstrument(second, [
       { packageName: '@opentelemetry/instrumentation-not-installed', exportName: 'X', supported: '*' },
       { packageName: new URL('../tests/fixtures/broken-instrumentation.mjs', import.meta.url).href, exportName: 'X', supported: '~0.1.0' },
@@ -177,7 +186,9 @@ describe('autoInstrument() with instrumentations that misbehave', () => {
   const spec = (packageName: string, exportName: string) => ({ packageName, exportName, supported: '*' });
   let side: BasicTracerProvider;
   let warn: ReturnType<typeof vi.spyOn>;
+  let error: ReturnType<typeof vi.spyOn>;
   const messages = () => warn.mock.calls.map((c) => String(c[0]));
+  const errors = () => error.mock.calls.map((c) => String(c[0]));
 
   beforeAll(async () => {
     side = (await register({ exporter: new InMemorySpanExporter(), logs: false, setGlobal: false, autoInstrument: false })) as unknown as BasicTracerProvider;
@@ -187,10 +198,14 @@ describe('autoInstrument() with instrumentations that misbehave', () => {
   });
   beforeEach(() => {
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    error = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
-  afterEach(() => warn.mockRestore());
+  afterEach(() => {
+    warn.mockRestore();
+    error.mockRestore();
+  });
 
-  it('IT-AUTO-003 warns with what import, the constructor or setTracerProvider() threw, Error or not', async () => {
+  it('IT-AUTO-003 logs an error with what import, the constructor or setTracerProvider() threw, Error or not', async () => {
     const enabled = await autoInstrument(side, [
       spec(fixture('throws-non-error-instrumentation.mjs'), 'X'),
       spec(EDGE, 'CtorThrowsNonError'),
@@ -198,27 +213,30 @@ describe('autoInstrument() with instrumentations that misbehave', () => {
       spec(EDGE, 'CtorThrowsError'),
     ]);
     expect(enabled).toEqual([]);
-    expect(messages()).toHaveLength(4);
-    expect(messages()[3]).toContain('incompatible @opentelemetry/instrumentation');
-    expect(messages()[0]).toContain('instrumentation module exploded');
-    expect(messages()[1]).toContain('cannot construct');
-    expect(messages()[2]).toContain('provider rejected');
-  });
-
-  it('IT-AUTO-010 skips a package that already failed, without warning again', async () => {
-    expect(await autoInstrument(side, [spec(EDGE, 'CtorThrowsNonError')])).toEqual([]);
+    expect(errors()).toHaveLength(4);
     expect(messages()).toEqual([]);
+    expect(errors()[3]).toContain('incompatible @opentelemetry/instrumentation');
+    expect(errors()[0]).toContain('failed to load: instrumentation module exploded');
+    expect(errors()[1]).toContain('failed to load: cannot construct');
+    expect(errors()[2]).toContain('failed to instrument: provider rejected');
+    // An Error thrown is passed along, so its stack is printed.
+    expect(error.mock.calls[3][1]).toBeInstanceOf(Error);
   });
 
-  it('IT-AUTO-010 warns once when the same failing package loads in two concurrent calls', async () => {
+  it('IT-AUTO-010 skips a package that already failed, without logging it again', async () => {
+    expect(await autoInstrument(side, [spec(EDGE, 'CtorThrowsNonError')])).toEqual([]);
+    expect(errors()).toEqual([]);
+  });
+
+  it('IT-AUTO-010 logs one error when the same failing package loads in two concurrent calls', async () => {
     const url = `${fixture('throws-non-error-instrumentation.mjs')}?concurrent`;
     expect(await Promise.all([autoInstrument(side, [spec(url, 'X')]), autoInstrument(side, [spec(url, 'X')])])).toEqual([[], []]);
-    expect(messages()).toHaveLength(1);
+    expect(errors()).toHaveLength(1);
   });
 
-  it('IT-AUTO-011 a missing dependency of an installed package is a broken install, and warns', async () => {
+  it('IT-AUTO-011 a missing dependency of an installed package is a broken install, and logs an error', async () => {
     expect(await autoInstrument(side, [spec(fixture('missing-dependency-instrumentation.mjs'), 'Unreachable')])).toEqual([]);
-    expect(messages()[0]).toContain('opensearch-sdk-ts-fixture-dependency-that-does-not-exist');
+    expect(errors()[0]).toContain('opensearch-sdk-ts-fixture-dependency-that-does-not-exist');
   });
 
   it('IT-AUTO-002 does not enable an instrumentation that is already enabled', async () => {

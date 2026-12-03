@@ -5,6 +5,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { Readable } from 'node:stream';
+import { diag, DiagLogLevel } from '@opentelemetry/api';
 import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
 import { register, autoInstrument } from '../src/register.js';
 
@@ -67,24 +68,30 @@ describe('register() auto-instrumentation', () => {
     const p1 = await register({ exporter: first, batch: false, logs: false, setGlobal: false });
     provider = await register({ exporter: second, batch: false, logs: false });
     await chatWithOpenAI();
-    await p1.shutdown();
-
+    // Read before shutdown: an InMemorySpanExporter forgets its spans when shut down.
     expect(first.getFinishedSpans()).toHaveLength(0);
     expect(second.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat')).toHaveLength(1);
+    await p1.shutdown();
   });
 
-  it('UT-AUTO-008 a side pipeline (setGlobal: false) does not take the instrumentation from the primary one', async () => {
+  it('UT-AUTO-008 a side pipeline (setGlobal: false) with auto-instrumentation instruments with its own provider; autoInstrument: false leaves them', async () => {
     const primary = new InMemorySpanExporter();
     const debug = new InMemorySpanExporter();
+    const quiet = new InMemorySpanExporter();
     provider = await register({ exporter: primary, batch: false, logs: false });
     const side = await register({ exporter: debug, batch: false, logs: false, setGlobal: false });
+    const untouched = await register({ exporter: quiet, batch: false, logs: false, setGlobal: false, autoInstrument: false });
+    const chats = (e: InMemorySpanExporter) => e.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat');
     try {
       await chatWithOpenAI();
+      // Read before shutdown: an InMemorySpanExporter forgets its spans when shut down.
+      expect(chats(debug)).toHaveLength(1);
+      expect(chats(primary)).toHaveLength(0);
+      expect(chats(quiet)).toHaveLength(0);
     } finally {
       await side.shutdown();
+      await untouched.shutdown();
     }
-    expect(debug.getFinishedSpans()).toHaveLength(0);
-    expect(primary.getFinishedSpans().filter((s) => s.attributes['gen_ai.operation.name'] === 'chat')).toHaveLength(1);
   });
 
   it('UT-AUTO-001 patches the AWS SDK with autoInstrument: { awsSdk: true }: a Bedrock Converse call becomes a span', async () => {
@@ -120,8 +127,11 @@ describe('register() auto-instrumentation', () => {
 });
 
 describe('autoInstrument()', () => {
-  it('UT-AUTO-002 skips an instrumentation package that is not installed, silently', async () => {
+  it('UT-AUTO-002 skips an instrumentation package that is not installed, with a debug message only', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const debug = vi.fn();
+    diag.setLogger({ debug, verbose() {}, info() {}, warn() {}, error() {} }, DiagLogLevel.DEBUG);
     const exporter = new InMemorySpanExporter();
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false, autoInstrument: false });
     const enabled = await autoInstrument(provider, [
@@ -129,10 +139,15 @@ describe('autoInstrument()', () => {
     ]);
     expect(enabled).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    diag.disable();
+    expect(debug.mock.calls.map((c) => String(c[0]))).toContainEqual(
+      expect.stringMatching(/^Skipped instrumentor @opentelemetry\/instrumentation-does-not-exist: library not importable \(/),
+    );
   });
 
-  it('UT-AUTO-003 warns, naming the package and the supported versions, when one fails to load', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('UT-AUTO-003 logs an error with the error, naming the package and the supported versions, when one fails to load', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exporter = new InMemorySpanExporter();
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false, autoInstrument: false });
     const enabled = await autoInstrument(provider, [
@@ -144,6 +159,10 @@ describe('autoInstrument()', () => {
     expect(warn.mock.calls[0][0]).toContain('broken-instrumentation.mjs');
     expect(warn.mock.calls[0][0]).toContain('~0.1.0');
     expect(warn.mock.calls[0][0]).toContain('does not provide an export');
+    expect(warn.mock.calls[0][0]).toContain('Skipped instrumentor');
+    // The error itself, with its stack, as the second argument.
+    expect(warn.mock.calls[0][1]).toBeInstanceOf(Error);
     expect(warn.mock.calls[1][0]).toContain('NoSuchExport');
+    expect(warn.mock.calls[1]).toHaveLength(1);
   });
 });

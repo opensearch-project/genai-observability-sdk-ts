@@ -187,7 +187,7 @@ describe('ensureGlobalTestCaseProcessor', () => {
     expect(addSpanProcessor).toHaveBeenCalledTimes(1);
   });
 
-  it('warns once when the registered provider cannot take span processors', () => {
+  it('UT-EVL-043 evaluate() on a tracer provider without addSpanProcessor warns once', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     trace.setGlobalTracerProvider({ getTracer: () => trace.getTracer('x') });
     ensureGlobalTestCaseProcessor();

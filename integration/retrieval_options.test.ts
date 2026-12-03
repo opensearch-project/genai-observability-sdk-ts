@@ -182,10 +182,11 @@ describe('client options', () => {
   it('IT-CFG-008 explains missing optional packages', async () => {
     const real = { ...optionalModules };
     try {
-      optionalModules.opensearch = () => Promise.reject(new Error('Cannot find package'));
-      await expect(new OpenSearchTraceRetriever({ host: OPENSEARCH_URL }).listRootSpans()).rejects.toThrow(
-        /npm install @opensearch-project\/opensearch/,
-      );
+      optionalModules.resolveOpensearch = () => {
+        throw new Error("Cannot find module '@opensearch-project/opensearch'");
+      };
+      // At construction, not at the first query.
+      expect(() => new OpenSearchTraceRetriever({ host: OPENSEARCH_URL })).toThrow(/npm install @opensearch-project\/opensearch/);
       Object.assign(optionalModules, real);
       optionalModules.credentialProviders = () => Promise.reject(new Error('Cannot find package'));
       await expect(
