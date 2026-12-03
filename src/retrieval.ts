@@ -2141,6 +2141,7 @@ export class OpenSearchTraceRetriever {
     for (const { x, ids, total } of page) {
       const held = ids.slice(0, maxTraces);
       let whole = held.every((id) => readWhole(id, read.cut));
+      let alone = false;
       if (!whole) {
         // A session not read whole ends the page before it (the next page reads it with a fresh
         // budget); a first session is read alone and returned, cut if it is over the budget.
@@ -2150,6 +2151,7 @@ export class OpenSearchTraceRetriever {
         }
         read = await this._readTraces(held, budget);
         whole = read.cut === undefined;
+        alone = true;
       }
       consumed += 1;
       last = x;
@@ -2170,10 +2172,14 @@ export class OpenSearchTraceRetriever {
         spent += read.byTrace.get(id)!.length;
       }
       // Every trace of it gone since it was found: no session.
-      if (traces.length === 0) continue;
+      if (traces.length === 0) {
+        if (alone) break;
+        continue;
+      }
       sessions.push({ sessionId: x.traceId, traces, truncated: !whole || total > maxTraces });
-      // A first session over the budget: the next page moves past it.
-      if (!whole) break;
+      // Read alone (the other sessions are not in that read): the page ends after it; the next
+      // page moves past it.
+      if (alone) break;
     }
     const more = cut || rest.length > consumed;
     return {

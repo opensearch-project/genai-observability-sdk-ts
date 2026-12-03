@@ -397,9 +397,40 @@ describe('page reads: final review', () => {
     const vanishing = new OpenSearchTraceRetriever({ client: { search: goneLater }, queryLanguage: 'dsl' });
     const first = await vanishing.pageTraces({ ...ALL, maxSpans: 2 });
     expect([first.traces.map((t) => t.traceId), first.nextCursor, reads > 0]).toEqual([['small'], undefined, true]);
+    // A first session over the budget whose traces are gone by its own read: no session, and the
+    // next page goes on after it.
+    const sessionDocs = [
+      ...[0, 1, 2, 3].map((n) => span('big', `big-${n}`, 100 + n, { 'gen_ai.conversation.id': 's-big' }, { parent: n === 0 ? '' : 'big-0' })),
+      span('small', 'small-0', 0, { 'gen_ai.conversation.id': 's-small' }),
+    ];
+    const sessionInner = fakeSearch(sessionDocs);
+    const sessionsGone = async (params: Doc) => {
+      const response = (await sessionInner(params)) as { body: { hits?: { hits: Doc[] } } };
+      if (response.body.hits && JSON.stringify(params).includes('"big"') && !JSON.stringify(params).includes('"small"')) response.body.hits.hits = [];
+      return response;
+    };
+    const vanishingSessions = new OpenSearchTraceRetriever({ client: { search: sessionsGone }, queryLanguage: 'dsl' });
+    const firstSessions = await vanishingSessions.pageSessions({ ...ALL, maxSpans: 2 });
+    expect(firstSessions.sessions).toEqual([]);
+    expect((await vanishingSessions.pageSessions({ ...ALL, maxSpans: 2, cursor: firstSessions.nextCursor })).sessions.map((x) => x.sessionId)).toEqual(['s-small']);
     // Any other error of the read is the caller's.
     const failing = new OpenSearchTraceRetriever({ client: { search: async () => { throw new Error('boom'); } }, queryLanguage: 'dsl' });
     await expect(failing.pageSessions({ ...ALL })).rejects.toThrow('boom');
+  });
+
+  it('UT-RET-113 after a first session read alone, the page ends: the sessions after it come on the next page, none is lost', async () => {
+    // By trace id the page's read holds a1, a2 and cuts b1 (s-b, newest): s-b is read alone, whole.
+    const docs = [...three('b1', 200, { 'gen_ai.conversation.id': 's-b' }), ...three('a1', 0, { 'gen_ai.conversation.id': 's-a' }), ...three('a2', 100, { 'gen_ai.conversation.id': 's-a' })];
+    for (const r of [dsl(docs), ppl(docs)]) {
+      const all: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await r.pageSessions({ ...ALL, maxSpans: 6, cursor });
+        all.push(...page.sessions.map((x) => `${x.sessionId}:${x.traces.map((t) => t.traceId).join(',')}`));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(all).toEqual(['s-b:b1', 's-a:a1,a2']);
+    }
   });
 
   it('UT-RET-113 a cut session is read alone: whole when it fits, else its traces by start up to the cut one', async () => {
