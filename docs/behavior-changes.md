@@ -34,6 +34,8 @@ Release-notes list for the next release, relative to the previous one. Only one 
 
 - **`scored` not counted as passed.** A case with no pass/fail verdict is no longer counted in `passCount`; `BenchmarkSummary` adds `scoredCount` and `passRate` (pass / (pass + fail)).
 - **Bad telemetry input warns instead of throwing.** `score()` with a `spanId` and no `traceId` ignores both ids and warns once (it threw). `Benchmark.log()` warns once for trace or span ids that are not hex and sends the results without trace context. `Benchmark.close()` is idempotent: a second call returns the same summary (it threw). `observe()` skips an input or output that JSON cannot represent instead of recording `"[object Object]"`.
+- **Anonymous functions.** `observe(() => ...)` (a function with no name) names its span `"anonymous"` (`"<op> anonymous"` with an op), where the name was empty. An empty `name` option falls back the same way.
+- **`evaluate()` option checks.** Invalid options throw at the call, before any task runs, also with an async task; no rejected Promise.
 - **Default `score()` level.** The level defaults to `"span"` for a result on an evaluated span, then `"trace"` for a trace id alone, then `"session"` for a conversation id alone. An explicit level wins.
 - **Pass/fail label over a threshold.** `score()` warns once per evaluation name when a pass/fail label wins over a threshold that disagrees.
 - **Shared warning without `addSpanProcessor`.** `evaluate()` and `Benchmark.case()` on a global tracer provider that cannot take span processors (OTel JS 2.x) warn once: `evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes`.
