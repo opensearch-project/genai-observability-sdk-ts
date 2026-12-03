@@ -14,7 +14,7 @@ import { OpenSearchTraceRetriever } from '../src/index.js';
 import { OPENSEARCH_URL, unique } from './helpers.js';
 
 /** The documents start on 2026-01-01: older than the 15-minute default window of list reads. */
-const ALL_TIME = { startTime: new Date('2020-01-01T00:00:00Z') };
+const ALL_TIME = { fromTime: new Date('2020-01-01T00:00:00Z') };
 const MARKER_ONLY = unique('it-custom-marker');
 const OPS_ONLY = unique('it-custom-ops');
 /** A span index with service names and conversation ids but no marker, agent name or test run field. */

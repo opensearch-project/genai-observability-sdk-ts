@@ -187,7 +187,7 @@ describe('retryOnTimeout', () => {
 });
 
 describe('explicit reads under the lowered size_limit', () => {
-  it('IT-RET-039 getTrace and getSpans read the same in both languages, and time bounds cut at the millisecond exactly', async () => {
+  it('IT-RET-039 getTrace, listSpans and listTraces read the same in both languages; span bounds cut at the millisecond, trace bounds keep traces whole', async () => {
     const ms = (n: number) => new Date(base * 1000 + n);
     for (const pageSize of [undefined, 5]) {
       const { dsl, ppl } = both({ pageSize });
@@ -196,16 +196,23 @@ describe('explicit reads under the lowered size_limit', () => {
       expect(strip(b!.spans)).toEqual(strip(a!.spans));
       // The SAME_MS spans start in millisecond 5, nanoseconds apart: [5 ms, 6 ms) has exactly them.
       for (const retriever of [dsl, ppl]) {
-        const inMs = await retriever.getSpans({ traceId, startTime: ms(5), endTime: ms(6) });
+        const inMs = await retriever.listSpans({ traceIds: traceId, fromTime: ms(5), toTime: ms(6) });
         expect(inMs.map((s) => s.name)).toEqual(Array.from({ length: SAME_MS }, (_, i) => `execute_tool step-${i + 1}`));
-        expect(await retriever.getSpans({ traceId, startTime: ms(1), endTime: ms(5) })).toEqual([]);
+        expect(await retriever.listSpans({ traceIds: traceId, fromTime: ms(1), toTime: ms(5) })).toEqual([]);
         // The root starts at 0 ms exactly: in [0, 1), not in [1, ...).
-        expect((await retriever.getSpans({ traceId, startTime: ms(0), endTime: ms(1) })).map((s) => s.name)).toEqual(['invoke_agent paged']);
-        expect((await retriever.getTrace(traceId, { startTime: ms(1) }))?.spans).toHaveLength(SPANS - 1);
-        expect((await retriever.getSpans({ traceId, startTime: ms(0), maxResults: 12 }))).toHaveLength(12);
+        expect((await retriever.listSpans({ traceIds: traceId, fromTime: ms(0), toTime: ms(1) })).map((s) => s.name)).toEqual(['invoke_agent paged']);
+        // Trace reads match the whole trace by its start (0 ms) or end (200 ms) and never cut it.
+        expect(await retriever.getTrace(traceId, { fromTime: ms(1) })).toBeUndefined();
+        expect((await retriever.getTrace(traceId, { fromTime: ms(0), toTime: ms(1) }))?.spans).toHaveLength(SPANS);
+        expect((await retriever.getTrace(traceId, { timeField: 'endTime', fromTime: ms(200), toTime: ms(201) }))?.spans).toHaveLength(SPANS);
+        expect(await retriever.getTrace(traceId, { timeField: 'endTime', toTime: ms(200) })).toBeUndefined();
+        const crossing = await retriever.listTraces({ traceIds: traceId, fromTime: ms(0), toTime: ms(1) });
+        expect(crossing.map((t) => t.spans.length)).toEqual([SPANS]);
+        expect(await retriever.listTraces({ traceIds: traceId, fromTime: ms(1), toTime: ms(300) })).toEqual([]);
+        expect((await retriever.listSpans({ traceIds: traceId, fromTime: ms(0), maxResults: 12 }))).toHaveLength(12);
       }
-      expect(strip(await ppl.getSpans({ services: [SERVICE], startTime: ms(0), maxResults: 25 }))).toEqual(
-        strip(await dsl.getSpans({ services: [SERVICE], startTime: ms(0), maxResults: 25 })),
+      expect(strip(await ppl.listSpans({ services: [SERVICE], fromTime: ms(0), maxResults: 25 }))).toEqual(
+        strip(await dsl.listSpans({ services: [SERVICE], fromTime: ms(0), maxResults: 25 })),
       );
     }
   });

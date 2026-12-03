@@ -281,17 +281,17 @@ describe('explicit read inputs', () => {
   it.each(['dsl', 'ppl'] as const)('IT-RET-042 time ranges, ids and limits are checked before any request; since still works (%s)', async (queryLanguage) => {
     const retriever = new OpenSearchTraceRetriever({ host: OPENSEARCH_URL, queryLanguage });
     const t = new Date();
-    await expect(retriever.getSpans({ startTime: t, endTime: t })).rejects.toThrow(/startTime must be before endTime/);
+    await expect(retriever.listSpans({ fromTime: t, toTime: t })).rejects.toThrow(/fromTime must be before toTime/);
     await expect(retriever.getTrace('', {})).rejects.toThrow(/traceId must be a non-empty string/);
-    await expect(retriever.getSession('s', { endTime: new Date('x') })).rejects.toThrow(/endTime must be a valid Date/);
-    await expect(retriever.getSpans({ sessionId: '' })).rejects.toThrow(/sessionId must be a non-empty string/);
-    await expect(retriever.getSpans({ maxResults: 0 })).rejects.toThrow(/maxResults must be a positive integer/);
-    await expect(retriever.listRootSpans({ since: t, startTime: t })).rejects.toThrow(/not both/);
+    await expect(retriever.getSession('s', { toTime: new Date('x') })).rejects.toThrow(/toTime must be a valid Date/);
+    await expect(retriever.listSpans({ sessionId: 's' } as never)).rejects.toThrow(/sessionId is not a span filter/);
+    await expect(retriever.listSpans({ maxResults: 0 })).rejects.toThrow(/maxResults must be a positive integer/);
+    await expect(retriever.listRootSpans({ since: t, fromTime: t })).rejects.toThrow(/not both/);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       expect(await retriever.listRootSpans({ services: [SERVICE], since: new Date(Date.now() - 3600_000) })).toHaveLength(2);
-      expect((await retriever.getSpans({ services: [SERVICE], operationName: 'invoke_agent', excludeTestRuns: true, endTime: new Date() })).length).toBe(2);
-      expect(await retriever.getSpans({ services: [SERVICE], agentName: 'nobody' })).toEqual([]);
+      expect((await retriever.listSpans({ services: [SERVICE], operationName: 'invoke_agent', excludeTestRuns: true, toTime: new Date() })).length).toBe(2);
+      expect(await retriever.listSpans({ services: [SERVICE], agentName: 'nobody' })).toEqual([]);
     } finally {
       warn.mockRestore();
     }

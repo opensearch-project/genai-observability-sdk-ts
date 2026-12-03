@@ -248,9 +248,9 @@ describe('findEvaluatedTraceIds', () => {
     ['ppl', ppl],
   ])('IT-RET-041 findEvaluatedTraceIds counts only results in the time range (%s)', async (_language, retriever) => {
     const hourAgo = new Date(Date.now() - 3600_000);
-    expect([...(await retriever.findEvaluatedTraceIds([second], { evaluator: 'it_online_judge', startTime: hourAgo }))]).toEqual([second]);
-    expect((await retriever.findEvaluatedTraceIds([second], { startTime: new Date(Date.now() + 60_000) })).size).toBe(0);
-    expect((await retriever.findEvaluatedTraceIds([second], { endTime: hourAgo })).size).toBe(0);
+    expect([...(await retriever.findEvaluatedTraceIds([second], { evaluator: 'it_online_judge', fromTime: hourAgo }))]).toEqual([second]);
+    expect((await retriever.findEvaluatedTraceIds([second], { fromTime: new Date(Date.now() + 60_000) })).size).toBe(0);
+    expect((await retriever.findEvaluatedTraceIds([second], { toTime: hourAgo })).size).toBe(0);
   });
 
   it.each([
@@ -279,7 +279,7 @@ describe('explicit reads', () => {
   it.each([
     ['dsl', dsl],
     ['ppl', ppl],
-  ])('IT-RET-038 getSession, getTrace and getSpans read the agent runs (%s)', async (_language, retriever) => {
+  ])('IT-RET-038 getSession, getTrace, listSpans, listTraces and listSessions read the agent runs (%s)', async (_language, retriever) => {
     const session = await retriever.getSession(CONVERSATION);
     expect(session?.traces.map((t) => t.traceId)).toEqual((await dsl.getTraces(CONVERSATION)).traces.map((t) => t.traceId));
     expect(session?.traces[0].traceId).toBe(first);
@@ -287,23 +287,34 @@ describe('explicit reads', () => {
     const trace = await retriever.getTrace(second);
     expect(trace?.spans.map((s) => s.name).sort()).toEqual([`invoke_agent ${AGENT}`, 'chat mock-model', 'execute_tool lookup_weather'].sort());
     expect(await retriever.getTrace('0123456789abcdef0123456789abcdef')).toBeUndefined();
-    const chats = await retriever.getSpans({ services: [SERVICE], operationName: 'chat', traceId: second });
+    const chats = await retriever.listSpans({ services: [SERVICE], operationName: 'chat', traceIds: second });
     expect(chats.map((s) => s.model)).toEqual(['mock-model']);
-    // sessionId matches the spans that carry the session id (here the agent spans); getSession
-    // returns whole traces.
-    const carrying = await retriever.getSpans({ sessionId: CONVERSATION, excludeTestRuns: true });
-    expect(carrying.map((s) => s.traceId).sort()).toEqual([first, second].sort());
-    expect(new Set(carrying.map((s) => s.operationName))).toEqual(new Set(['invoke_agent']));
+    // A session is a trace filter: listTraces returns the session's online traces, whole.
+    const traces = await retriever.listTraces({ sessionId: CONVERSATION });
+    expect(traces.map((t) => t.traceId)).toEqual([second, first]);
+    expect(traces.every((t) => t.spans.length === 3)).toBe(true);
+    // A trace matches when one span matches every filter: the chat span has no session id.
+    expect(await retriever.listTraces({ sessionId: CONVERSATION, operationName: 'chat' })).toEqual([]);
+    expect((await retriever.listTraces({ sessionId: CONVERSATION, excludeTestRuns: false })).length).toBe(4);
+    const sessions = await retriever.listSessions({ services: [SERVICE] });
+    expect(sessions.map((x) => x.sessionId)).toEqual([CONVERSATION]);
+    expect(sessions[0].traces.map((t) => t.traceId)).toEqual([first, second]);
     // The default window (15 minutes) holds every span of this run.
-    expect((await retriever.getSpans({ services: [SERVICE], agentName: AGENT })).length).toBeGreaterThan(0);
+    expect((await retriever.listSpans({ services: [SERVICE], agentName: AGENT })).length).toBeGreaterThan(0);
     // Nothing starts after now.
-    expect(await retriever.getSpans({ services: [SERVICE], startTime: new Date(Date.now() + 60_000) })).toEqual([]);
+    expect(await retriever.listSpans({ services: [SERVICE], fromTime: new Date(Date.now() + 60_000) })).toEqual([]);
   });
 
-  it('IT-RET-040 DSL and PPL agree on getSession and getSpans', async () => {
+  it('IT-RET-040 DSL and PPL agree on getSession, listSpans, listTraces and listSessions', async () => {
     const [a, b] = [await dsl.getSession(CONVERSATION), await ppl.getSession(CONVERSATION)];
     expect(b!.traces.map((t) => strip(t.spans))).toEqual(a!.traces.map((t) => strip(t.spans)));
     const opts = { services: [SERVICE], maxResults: 50 };
-    expect(strip(await ppl.getSpans(opts))).toEqual(strip(await dsl.getSpans(opts)));
+    expect(strip(await ppl.listSpans(opts))).toEqual(strip(await dsl.listSpans(opts)));
+    const traces = async (r: OpenSearchTraceRetriever) =>
+      (await r.listTraces({ services: [SERVICE], excludeTestRuns: false })).map((t) => [t.traceId, strip(t.spans)]);
+    expect(await traces(ppl)).toEqual(await traces(dsl));
+    const sessions = async (r: OpenSearchTraceRetriever) =>
+      (await r.listSessions({ services: [SERVICE], excludeTestRuns: false })).map((x) => [x.sessionId, x.traces.map((t) => t.traceId)]);
+    expect(await sessions(ppl)).toEqual(await sessions(dsl));
   });
 });
