@@ -505,4 +505,6 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 
 | ID | Scenario |
 |---|---|
-| UT-EVL-043 | evaluate on a tracer provider that cannot take span processors warns once that root spans are not stamped |
+| UT-EVL-043 | evaluate on a tracer provider that cannot take span processors warns once per process, with the shared text, that agent spans are not stamped |
+| UT-REG-041 | a second global register keeps the logs pipeline of the first; a register after the globals are reset replaces it |
+| UT-REG-042 | a second global register replaces nothing, warns once with the shared text and returns the first provider; a non-global register still builds its own pipeline; a register that did not become the global is not a first setup |

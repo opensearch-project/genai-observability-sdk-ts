@@ -85,12 +85,12 @@ describe('an OpenAIInstrumentation the app registered first', () => {
   });
 
   it('IT-AUTO-003 autoInstrument() skips an instrumentation that fails when wired to the provider', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const enabled = await autoInstrument(provider, [
       { packageName: new URL('../tests/fixtures/throwing-instrumentation.mjs', import.meta.url).href, exportName: 'Throwing', supported: '*' },
     ]);
     expect(enabled).toEqual([]);
-    expect(String(warn.mock.calls[0][0])).toContain('no provider for you');
+    expect(String(warn.mock.calls[0][0])).toContain('failed to instrument: no provider for you');
     warn.mockRestore();
   });
 });

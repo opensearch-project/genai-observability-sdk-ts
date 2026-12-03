@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
-import { diag, type TracerProvider } from "@opentelemetry/api";
+import { diag, trace, type ProxyTracerProvider, type TracerProvider } from "@opentelemetry/api";
 import { Resource } from "@opentelemetry/resources";
 import {
   BasicTracerProvider,
@@ -169,6 +169,13 @@ export interface RegisterOptions {
    * (a no-op unless you registered one).
    */
   exporter?: SpanExporter;
+  /**
+   * Register the tracer provider and the LoggerProvider as the OTel globals (default true).
+   * OpenTelemetry's "first wins": while the provider of a first global register() is still the
+   * global one, another global register() builds nothing, warns once per process
+   * ("register() was already called; the first setup stays active. ...") and returns that first
+   * provider unchanged. Pass `setGlobal: false` for a separate pipeline.
+   */
   setGlobal?: boolean;
   /**
    * Headers sent with every export (traces and logs). Over gRPC they are sent
@@ -484,9 +491,35 @@ function warnNoLogsDestinationOnce(): void {
   );
 }
 
-/** Test hook: let the next register() warn again about a missing logs destination. */
+/** Logged once per process when register() is called again for the globals. */
+export const SECOND_REGISTER_MESSAGE =
+  "register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.";
+
+let warnedSecondRegister = false;
+
+/**
+ * The provider the first global register() made the global one. Weakly held and compared with
+ * the live global: once the globals are reset (`trace.disable()`), the next register() is a
+ * first one again.
+ */
+let firstGlobal: WeakRef<BasicTracerProvider> | undefined;
+
+/** The OTel tracer provider behind the global proxy. */
+function globalTracerDelegate(): unknown {
+  // The API always hands out its ProxyTracerProvider.
+  return (trace.getTracerProvider() as ProxyTracerProvider).getDelegate();
+}
+
+/** The first global register()'s provider, while it is still the global one. */
+function activeFirstGlobal(): BasicTracerProvider | undefined {
+  const first = firstGlobal?.deref();
+  return first !== undefined && globalTracerDelegate() === first ? first : undefined;
+}
+
+/** Test hook: let the next register() warn again (missing logs destination, second register()). */
 export function resetRegisterWarnings(): void {
   warnedNoLogsDestination = false;
+  warnedSecondRegister = false;
 }
 
 /**
@@ -931,6 +964,17 @@ export async function autoInstrument(
 export async function register(
   options: RegisterOptions = {},
 ): Promise<BasicTracerProvider> {
+  if (options.setGlobal ?? true) {
+    const first = activeFirstGlobal();
+    if (first !== undefined) {
+      // OpenTelemetry's "first wins": nothing new is built, exported or instrumented.
+      if (!warnedSecondRegister) {
+        warnedSecondRegister = true;
+        console.warn(`[opensearch-genai-observability-sdk-ts] ${SECOND_REGISTER_MESSAGE}`);
+      }
+      return first;
+    }
+  }
   assertSignalEndpointsPaired(options);
   if (options.endpoint) assertBaseUrl(options.endpoint, "endpoint");
   // Only the global pipeline sets the agent defaults: a setGlobal: false side pipeline keeps them.
@@ -971,6 +1015,8 @@ export async function register(
   if (setGlobal) {
     ensureContextManager();
     provider.register();
+    // OTel keeps a global it already has (an app's NodeSDK, say): remember ours only when set.
+    if (globalTracerDelegate() === provider) firstGlobal = new WeakRef(provider);
   }
 
   const loggerProvider = await setupLogs(

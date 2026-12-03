@@ -30,7 +30,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Promise.all(providers.splice(0).map((p) => p.shutdown().catch(() => {})));
-  // A later register() then becomes the global tracer provider again.
+  // Reset the globals: each test's register() is then a first one (OpenTelemetry's first wins).
   trace.disable();
   logs.disable();
   setSdkLoggerProvider(undefined);
@@ -170,11 +170,12 @@ describe('register() from code', () => {
     expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('no logs destination'))).toHaveLength(1);
   });
 
-  it('a custom exporter with no logs destination drops the previous logs pipeline', async () => {
+  it('a custom exporter with no logs destination drops the previous logs pipeline, after the globals are reset', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await start({ serviceName: unique('it-reg-before-custom'), endpoint: OTLP_HTTP_URL });
     const previous = getSdkLoggerProvider();
     expect(logs.getLoggerProvider()).toBe(previous);
+    trace.disable();
     await start({ exporter: new InMemorySpanExporter() });
     expect(getSdkLoggerProvider()).toBeUndefined();
     expect(logs.getLoggerProvider()).not.toBe(previous);
@@ -288,18 +289,20 @@ describe('several register() calls', () => {
     expect(attrs(traceLevel)['gen_ai.agent.name']).toBe('main_agent');
   });
 
-  it('a second register() replaces the logs pipeline of the first', async () => {
+  it('IT-CFG-015 a second global register() keeps the logs pipeline of the first: results go to the first service', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const first = unique('it-reg-first');
     const second = unique('it-reg-second');
-    await start({ serviceName: first, endpoint: OTLP_HTTP_URL });
+    const provider = await start({ serviceName: first, endpoint: OTLP_HTTP_URL, batch: false });
     const firstLogs = getSdkLoggerProvider();
-    const provider = await start({ serviceName: second, endpoint: OTLP_HTTP_URL, batch: false });
-    expect(getSdkLoggerProvider()).not.toBe(firstLogs);
-    expect(logs.getLoggerProvider()).toBe(getSdkLoggerProvider());
+    expect(await start({ serviceName: second, endpoint: OTLP_HTTP_URL, batch: false })).toBe(provider);
+    expect(warn.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringContaining('register() was already called'));
+    expect(getSdkLoggerProvider()).toBe(firstLogs);
+    expect(logs.getLoggerProvider()).toBe(firstLogs);
     score({ name: 'after_reregister', value: 1 });
     await provider.forceFlush();
-    await resultNamed(second, 'after_reregister');
-    expect(await resultsOf(first)).toEqual([]);
+    await resultNamed(first, 'after_reregister');
+    expect(await resultsOf(second)).toEqual([]);
   });
 });
 

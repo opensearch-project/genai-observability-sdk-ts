@@ -2,8 +2,9 @@
 // Copyright OpenSearch Contributors
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider, InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
 import { logs } from '@opentelemetry/api-logs';
+import { trace } from '@opentelemetry/api';
 import {
   LoggerProvider,
   SimpleLogRecordProcessor,
@@ -22,6 +23,7 @@ import {
   sigV4Options,
   grpcMetadata,
   resetRegisterWarnings,
+  SECOND_REGISTER_MESSAGE,
   DEFAULT_BASE_ENDPOINT,
   DEFAULT_GRPC_ENDPOINT,
   DEFAULT_ENDPOINT,
@@ -34,6 +36,11 @@ import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter } from '../src/exporters.
 import { createRequire } from 'module';
 
 // Independent OTLP decoder (as in exporters.test.ts): the protobufjs root of the otlp-transformer.
+// Each test's global register() is a first one: OpenTelemetry keeps the first global otherwise.
+afterEach(() => {
+  trace.disable();
+});
+
 const otlpRoot = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/exporter-trace-otlp-proto'))(
   '@opentelemetry/otlp-transformer/build/src/generated/root',
 ) as {
@@ -812,19 +819,68 @@ describe('register - custom span exporter without a logs destination', () => {
     await userProvider.shutdown();
   });
 
-  it('drops the LoggerProvider of a previous register()', async () => {
+  it('UT-REG-041 a second global register() keeps the LoggerProvider of the first; after the globals are reset, a new one replaces it', async () => {
     const earlier = new InMemoryLogRecordExporter();
-    await register({ exporter: new InMemorySpanExporter(), logExporter: earlier, batch: false, autoInstrument: false });
+    const first = await register({ exporter: new InMemorySpanExporter(), logExporter: earlier, batch: false, autoInstrument: false });
     const sdkProvider = getSdkLoggerProvider();
     expect(logs.getLoggerProvider()).toBe(sdkProvider);
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const provider = await register({ exporter: new InMemorySpanExporter(), batch: false, autoInstrument: false });
+    const again = await register({ exporter: new InMemorySpanExporter(), batch: false, autoInstrument: false });
+    expect(again).toBe(first);
+    expect(getSdkLoggerProvider()).toBe(sdkProvider);
+    score({ name: 'x', value: 1 });
+    expect(earlier.getFinishedLogRecords()).toHaveLength(1);
+    // Reset: the next register() is a first one and drops the earlier LoggerProvider.
+    trace.disable();
+    const fresh = await register({ exporter: new InMemorySpanExporter(), batch: false, autoInstrument: false });
+    expect(fresh).not.toBe(first);
     expect(getSdkLoggerProvider()).toBeUndefined();
     expect(logs.getLoggerProvider()).not.toBe(sdkProvider);
-    score({ name: 'x', value: 1 });
-    expect(earlier.getFinishedLogRecords()).toHaveLength(0);
     warnSpy.mockRestore();
-    await provider.shutdown();
+    await fresh.shutdown();
+    await first.shutdown();
+  });
+
+  it('UT-REG-042 a second global register() replaces nothing, warns once and returns the first provider; setGlobal: false still builds a pipeline', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const firstSpans = new InMemorySpanExporter();
+    const first = await register({ exporter: firstSpans, logExporter: new InMemoryLogRecordExporter(), batch: false, agentName: 'first_agent', autoInstrument: false });
+    const secondSpans = new InMemorySpanExporter();
+    const second = await register({ exporter: secondSpans, batch: false, agentName: 'second_agent', serviceName: 'other', autoInstrument: false });
+    // Even invalid options: nothing of the second call is used.
+    const third = await register({ endpoint: 'http://c:4318/v1/traces' });
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(agentDefaults()).toEqual(['first_agent', undefined]);
+    trace.getTracer('t').startSpan('after').end();
+    expect(firstSpans.getFinishedSpans().map((s) => s.name)).toEqual(['after']);
+    expect(secondSpans.getFinishedSpans()).toEqual([]);
+    expect(warnSpy.mock.calls).toEqual([[`[opensearch-genai-observability-sdk-ts] ${SECOND_REGISTER_MESSAGE}`]]);
+    expect(SECOND_REGISTER_MESSAGE).toBe(
+      'register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.',
+    );
+    const sideSpans = new InMemorySpanExporter();
+    const side = await register({ exporter: sideSpans, batch: false, logs: false, setGlobal: false, autoInstrument: false });
+    expect(side).not.toBe(first);
+    side.getTracer('t').startSpan('side').end();
+    expect(sideSpans.getFinishedSpans().map((s) => s.name)).toEqual(['side']);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
+    await side.shutdown();
+    await first.shutdown();
+    setAgentDefaults(undefined, undefined);
+  });
+
+  it('UT-REG-042 a register() whose provider did not become the global (an app set one first) is not a first setup', async () => {
+    const app = new BasicTracerProvider();
+    trace.setGlobalTracerProvider(app);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const a = await register({ exporter: new InMemorySpanExporter(), logs: false, autoInstrument: false });
+    const b = await register({ exporter: new InMemorySpanExporter(), logs: false, autoInstrument: false });
+    expect(b).not.toBe(a);
+    expect(warnSpy.mock.calls.flat().some((m) => String(m).includes('already called'))).toBe(false);
+    warnSpy.mockRestore();
+    await Promise.all([a.shutdown(), b.shutdown(), app.shutdown()]);
   });
 
   it.each([
@@ -987,15 +1043,17 @@ describe('register - logs pipeline for evaluation events', () => {
     await userProvider.shutdown();
   });
 
-  it('a second register() replaces the SDK LoggerProvider', async () => {
+  it('UT-REG-041 a register() after the globals are reset replaces the SDK LoggerProvider', async () => {
     const first = new InMemoryLogRecordExporter();
     const second = new InMemoryLogRecordExporter();
-    await register({ exporter: new InMemorySpanExporter(), logExporter: first, batch: false, autoInstrument: false });
+    const p1 = await register({ exporter: new InMemorySpanExporter(), logExporter: first, batch: false, autoInstrument: false });
+    trace.disable();
     const provider = await register({ exporter: new InMemorySpanExporter(), logExporter: second, batch: false, autoInstrument: false });
     score({ name: 'x', value: 1 });
     expect(first.getFinishedLogRecords()).toHaveLength(0);
     expect(second.getFinishedLogRecords()).toHaveLength(1);
     await provider.shutdown();
+    await p1.shutdown();
   });
 
   it('UT-REG-009 logs: false skips the logs pipeline', async () => {

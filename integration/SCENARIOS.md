@@ -178,7 +178,7 @@ TypeScript integration scenarios without an id until now. Same rules as above.
 |---|---|
 | IT-AUTO-005 | an instrumentation the application set up first keeps its patch: each LLM call is traced once, by the application's pipeline, and the SDK never unwraps it |
 | IT-AUTO-006 | an LLM client already patched by the application warns once, naming the option that turns the SDK's instrumentation off |
-| IT-AUTO-007 | a new global register() takes over the active instrumentations, and turning on the AWS SDK instrumentation traces Bedrock calls under the agent |
+| IT-AUTO-007 | a global register after the globals are reset takes over the active instrumentations, and turning on the AWS SDK instrumentation traces Bedrock calls under the agent |
 | IT-AUTO-008 | a non-global pipeline with auto-instrumentation instruments with its own provider |
 | IT-AUTO-009 | each auto-instrumentation setting turns on the documented instrumentations: OpenAI by default, the AWS SDK on request, none when off |
 | IT-AUTO-010 | an instrumentation that failed to load logs one error per process, also when loaded again or by two setups at once |
@@ -309,3 +309,10 @@ Against the security-enabled OpenSearch (`opensearch-secure`), over real TLS, in
 |---|---|
 | IT-PRP-001 | after propagate attributes, every span of a session (agent, tool and LLM) carries the session, user, version and metadata in OpenSearch, and get session returns its traces |
 | IT-PRP-002 | a downstream service stamps its spans from the W3C baggage header, and list traces finds them by service and session |
+
+## Added in round 8 (instrumentation logs, setup errors and repeated register, both SDKs)
+
+| ID | Scenario |
+|---|---|
+| IT-EVL-024 | evaluate and Benchmark.case on a global tracer provider without a way to add span processors warn once per process, with the shared text |
+| IT-CFG-015 | a second global register keeps the first setup (no new exporters, instrumentations or defaults), warns once and returns the first provider; after the globals are reset, register starts over |

@@ -34,9 +34,8 @@ describe('register() instrumentation failures', () => {
     const call = warn.mock.calls.find((c) => String(c[0]).includes('instrumentation-openai'))!;
     expect((call[1] as Error).stack).toContain('patch failed');
 
-    // A second register() does not log it again.
-    await provider.shutdown();
-    provider = await register({ exporter, batch: false, logs: false });
+    // Trying again does not log it again.
+    expect(await autoInstrument(provider)).toEqual([]);
     expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('instrumentation-openai'))).toHaveLength(1);
   });
 

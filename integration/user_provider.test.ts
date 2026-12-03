@@ -18,6 +18,7 @@ import { BatchLogRecordProcessor, LoggerProvider } from '@opentelemetry/sdk-logs
 import { BasicTracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  Benchmark,
   evaluate,
   observe,
   Op,
@@ -115,7 +116,7 @@ describe('a provider the application set up', () => {
     }
   });
 
-  it('warns once when the provider cannot take processors', async () => {
+  it('IT-EVL-024 evaluate() and Benchmark.case() on a global provider without addSpanProcessor warn once, with the shared text', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     trace.disable();
     // No SDK provider at all: nothing to stamp, and nothing to warn about.
@@ -127,8 +128,14 @@ describe('a provider the application set up', () => {
       for (let i = 0; i < 2; i++) {
         await evaluate({ name: 'no-processor', task: (q) => String(q), data: [{ input: 'q' }], scores: [] });
       }
-      const warnings = warn.mock.calls.filter((c) => String(c[0]).includes('could not add TestCaseSpanProcessor'));
-      expect(warnings).toHaveLength(1);
+      const bench = new Benchmark('no-processor-bench');
+      bench.case({ caseId: 'c1' }, () => 'out');
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      bench.close();
+      const warnings = warn.mock.calls.filter((c) => String(c[0]).includes('has no addSpanProcessor'));
+      expect(warnings).toEqual([
+        ['evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes'],
+      ]);
     } finally {
       warn.mockRestore();
       trace.disable();

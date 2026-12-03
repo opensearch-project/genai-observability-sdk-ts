@@ -106,8 +106,22 @@ describe('register() auto-instrumentation into OpenSearch', () => {
     expect(requests).toContain('POST /v1/chat/completions');
   });
 
-  it('IT-AUTO-007 a new global register() takes the instrumentations; { awsSdk: true } adds Bedrock', async () => {
+  it('IT-CFG-015 a second global register() keeps the first setup and warns once; after the globals are reset, register() starts over', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const again = await register({ endpoint: OTLP_HTTP_URL, serviceName: unique('it-auto-ignored'), autoInstrument: { awsSdk: true } });
+      expect(again).toBe(first);
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
+        '[opensearch-genai-observability-sdk-ts] register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.',
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('IT-AUTO-007 a register() after the globals are reset takes the instrumentations; { awsSdk: true } adds Bedrock', async () => {
     await first.shutdown();
+    // OpenTelemetry's "first wins": only after a reset is a new global register() a first one.
     trace.disable();
     second = (await register({
       endpoint: OTLP_HTTP_URL,

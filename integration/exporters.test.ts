@@ -48,7 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // A later register() then becomes the global tracer provider again.
+  // Reset the globals: each test's register() is then a first one (OpenTelemetry's first wins).
   trace.disable();
   await Promise.all(stubs.splice(0).map((s) => s.close()));
   process.env = { ...saved };

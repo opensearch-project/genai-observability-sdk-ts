@@ -11,6 +11,7 @@ import {
   enterTestCase,
   ensureGlobalTestCaseProcessor,
   installTestCaseProcessor,
+  NO_SPAN_PROCESSOR_MESSAGE,
   type ActiveTestCase,
 } from '../src/testcase.js';
 
@@ -187,12 +188,14 @@ describe('ensureGlobalTestCaseProcessor', () => {
     expect(addSpanProcessor).toHaveBeenCalledTimes(1);
   });
 
-  it('UT-EVL-043 evaluate() on a tracer provider without addSpanProcessor warns once', () => {
+  it('UT-EVL-043 evaluate() on a tracer provider without addSpanProcessor warns once, with the shared text', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     trace.setGlobalTracerProvider({ getTracer: () => trace.getTracer('x') });
     ensureGlobalTestCaseProcessor();
     ensureGlobalTestCaseProcessor();
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain('could not add TestCaseSpanProcessor');
+    expect(warn.mock.calls).toEqual([[NO_SPAN_PROCESSOR_MESSAGE]]);
+    expect(NO_SPAN_PROCESSOR_MESSAGE).toBe(
+      'evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes',
+    );
   });
 });

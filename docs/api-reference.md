@@ -19,6 +19,8 @@ Every public API of `@opensearch-project/genai-observability-sdk-ts`. For endpoi
 
 Configures the OTel tracing pipeline and the logs pipeline that carries evaluation events from `score()`. Call once at startup.
 
+**Calling it again.** `register()` follows OpenTelemetry's "first wins" for globals. While the provider of the first global `register()` is still the global tracer provider, another `register()` with `setGlobal: true` (the default) replaces nothing: it builds no exporters, sets no agent defaults, turns on no instrumentations, logs `register() was already called; the first setup stays active. Use setGlobal: false for a separate pipeline.` once per process, and returns the first provider. `register({ setGlobal: false })` always builds a separate pipeline. After the globals are reset (`trace.disable()`), the next `register()` is a first one again. **Changed:** a second global `register()` replaced the logs pipeline and the agent defaults (the tracer provider stayed the first, as OpenTelemetry keeps a global it already has).
+
 ```typescript
 await register({
   endpoint: "http://my-collector:4318",  // base URL for traces and logs, or use env vars
@@ -38,7 +40,7 @@ Per field, the SDK uses the first of:
 
 1. the explicit option (`score({ agentName, agentVersion })`, `evaluate({...})`, `new Benchmark(name, {...})`);
 2. the evaluated span's own attribute: the active span for inline `score()`, the agent root span for `evaluate()`;
-3. the default of the last `register()` with `setGlobal` (the default): it is replaced on each such call and cleared when that call omits `agentName` / `agentVersion`. A `register({ setGlobal: false })` side pipeline leaves it unchanged.
+3. the default of the first `register()` with `setGlobal` (the default): a later global call returns the first setup and does not change it (see [Calling it again](#register)). A `register({ setGlobal: false })` side pipeline leaves it unchanged.
 
 An unknown agent is left out, never invented. `evaluate()` also stamps the agent on the agent root spans where the span names none itself, so traces can be filtered by agent version.
 
@@ -61,7 +63,7 @@ An unknown agent is left out, never invented. `evaluate()` also stamps the agent
 | `headers` | `Record<string, string>` | none | Headers for every export (traces and logs). Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys) |
 | `logs` | `boolean` | `true` | Set up a LoggerProvider for evaluation events |
 | `logExporter` | `LogRecordExporter` | none | Custom log exporter, used as given (logs only) |
-| `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. With `false`, `score()` still emits through this `register()`'s LoggerProvider, and an earlier global `register()`'s LoggerProvider and agent defaults are left in place |
+| `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. A second global call returns the first setup (see Calling it again above). With `false`, `score()` still emits through this `register()`'s LoggerProvider, and an earlier global `register()`'s LoggerProvider and agent defaults are left in place |
 | `agentName` | `string` | none | Default `gen_ai.agent.name` of evaluation results (see [Agent identity](#agent-identity)) |
 | `agentVersion` | `string` | none | Default `gen_ai.agent.version` of evaluation results |
 | `baggageKeyPredicate` | `(key: string) => boolean` | none | More baggage keys to copy onto every span, besides `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the `metadata` keys `propagateAttributes()` set in this process (see [`propagateAttributes()`](#propagateattributes)). For example `(key) => key.startsWith("app.")` |
@@ -403,6 +405,8 @@ const provider = new BasicTracerProvider({
   spanProcessors: [new TestCaseSpanProcessor(), new BatchSpanProcessor(exporter)],
 });
 ```
+
+Without it, the first `evaluate()` or `Benchmark.case()` on such a global provider warns once per process: `evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes`. With no SDK tracer provider at all (the OTel no-op one) there are no spans to stamp, and nothing is logged.
 
 **Parameters:**
 
