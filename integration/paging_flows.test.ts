@@ -127,6 +127,25 @@ describe.each(['dsl', 'ppl'] as const)('cursor-paged flows (%s)', (queryLanguage
     }
   });
 
+  it('IT-RET-057 the span budget fits traces by start: get session, a first session over the budget, get trace, a full page', async () => {
+    const r = read();
+    // s-a holds a1 (2 spans, first) and a2 (2): a budget of 3 keeps a1 whole and a2's first span.
+    const shape = (traces: Array<{ traceId: string; spans: unknown[]; truncated?: boolean }>) => traces.map((t) => [t.traceId, t.spans.length, t.truncated]);
+    const session = await r.getSession('s-a', { maxSpans: 3 });
+    expect([shape(session!.traces), session!.truncated]).toEqual([[['a1', 2, undefined], ['a2', 1, true]], true]);
+    const bounded = await r.getSession('s-a', { ...WINDOW, maxSpans: 3 });
+    expect(shape(bounded!.traces)).toEqual([['a1', 2, undefined], ['a2', 1, true]]);
+    const page = await r.pageSessions({ ...WINDOW, sessionId: 's-a', maxSpans: 3 });
+    expect([page.sessions.map((x) => [x.sessionId, x.truncated, shape(x.traces)]), page.nextCursor]).toEqual([[['s-a', true, [['a1', 2, undefined], ['a2', 1, true]]]], undefined]);
+    expect(await r.getTrace('big', { maxSpans: 2 })).toMatchObject({ traceId: 'big', truncated: true });
+    expect((await r.getTrace('big', { maxSpans: 6 }))?.truncated).toBeUndefined();
+    // big (6) fits 7; a2 (2) does not: the page ends before it and the next page starts with it.
+    const traces = await r.pageTraces({ ...WINDOW, maxSpans: 7 });
+    expect(shape(traces.traces)).toEqual([['big', 6, undefined]]);
+    const next = await r.pageTraces({ ...WINDOW, maxSpans: 7, cursor: traces.nextCursor });
+    expect(next.traces.map((t) => t.traceId)).toEqual(['a2', 'b1', 'a1']);
+  });
+
   it('IT-RET-056 an index pattern that matches nothing, and a sort field the index does not map, give empty pages', async () => {
     expect(await read(unique('it-nothing-*')).pageTraces({ ...WINDOW })).toEqual({ traces: [] });
     expect(await read(unique('it-nothing-*')).pageSessions({ ...WINDOW })).toEqual({ sessions: [] });
