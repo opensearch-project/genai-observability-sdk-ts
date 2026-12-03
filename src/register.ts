@@ -761,6 +761,8 @@ interface InstrumentationLike {
 
 /** One instance per package and class for the process: a second register() must not patch twice. */
 const instrumentations = new Map<string, InstrumentationLike>();
+/** Loads in flight, by package#export key: concurrent calls wait for the same one. */
+const loadingInstrumentations = new Map<string, Promise<InstrumentationLike | undefined>>();
 /** Package#export keys that failed to load or enable: logged once, not tried again. */
 const failedInstrumentations = new Set<string>();
 /**
@@ -797,9 +799,9 @@ function instrumentationKey(spec: AutoInstrumentationSpec): string {
  * auto-instrumentation: a library that is not installed is a debug message, a failure an error.
  */
 function instrumentationFailed(spec: AutoInstrumentationSpec, reason: string, error?: unknown): void {
-  const key = instrumentationKey(spec);
-  if (failedInstrumentations.has(key)) return;
-  failedInstrumentations.add(key);
+  // Called once per package: autoInstrument() skips one that failed, and concurrent calls
+  // share one load.
+  failedInstrumentations.add(instrumentationKey(spec));
   const message =
     `[opensearch-genai-observability-sdk-ts] register(): Skipped instrumentor ${spec.packageName}: ${reason}. ` +
     `This SDK supports ${spec.packageName} ${spec.supported} (OpenTelemetry JS API 1.9). ` +
@@ -917,16 +919,28 @@ export async function autoInstrument(
     const key = instrumentationKey(spec);
     if (failedInstrumentations.has(key)) continue;
     let instrumentation = instrumentations.get(key);
-    if (instrumentation?.isEnabled?.() === true && instrumentationTargets.has(key)) {
+    if (!instrumentation) {
+      // One load per package, shared by concurrent calls, so they never make two instances.
+      let loading = loadingInstrumentations.get(key);
+      if (!loading) {
+        loading = loadInstrumentation(spec).then((loaded) => {
+          if (loaded) instrumentations.set(key, loaded);
+          return loaded;
+        });
+        loadingInstrumentations.set(key, loading);
+        // The awaiting callers get a rejection; this cleanup must not leave another unhandled.
+        loading.finally(() => loadingInstrumentations.delete(key)).catch(() => {});
+      }
+      instrumentation = await loading;
+      if (!instrumentation) continue;
+    }
+    // Checked after the load: a concurrent call may have turned it on, or failed to, meanwhile.
+    if (failedInstrumentations.has(key)) continue;
+    if (instrumentation.isEnabled?.() === true && instrumentationTargets.has(key)) {
       // First wins (OTel Python's BaseInstrumentor is a singleton): it keeps its provider.
       diag.debug(`Already instrumented: ${spec.packageName}`);
       enabled.push(spec.packageName);
       continue;
-    }
-    if (!instrumentation) {
-      instrumentation = await loadInstrumentation(spec);
-      if (!instrumentation) continue;
-      instrumentations.set(key, instrumentation);
     }
     try {
       // What registerInstrumentations({ instrumentations, tracerProvider }) does.

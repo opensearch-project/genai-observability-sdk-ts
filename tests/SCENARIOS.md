@@ -516,3 +516,4 @@ TypeScript unit behaviors without an id until now. Same rules as above.
 | UT-TRC-036 | a function without a name, or an empty name option, gives the entity name "anonymous" |
 | UT-REG-043 | a non-global pipeline next to another builds no logs pipeline of its own and warns once when given its own log destination; results stay on the main pipeline |
 | UT-EVL-044 | evaluate with invalid options throws at the call, before any task runs, for a sync and an async task alike |
+| UT-AUTO-014 | concurrent first register calls load one instrumentation instance: the first wins, with no warning |

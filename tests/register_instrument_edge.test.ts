@@ -77,6 +77,17 @@ describe('autoInstrument()', () => {
     expect(errors()).toHaveLength(1);
   });
 
+  it('UT-AUTO-009 logs one error for a package that fails to instrument in two concurrent calls', async () => {
+    const { autoInstrument, provider: p } = await freshRegister();
+    const results = await Promise.all([
+      autoInstrument(p, [spec(EDGE, 'ProviderThrowsNonError')]),
+      autoInstrument(p, [spec(EDGE, 'ProviderThrowsNonError')]),
+    ]);
+    expect(results).toEqual([[], []]);
+    expect(errors()).toHaveLength(1);
+    expect(errors()[0]).toContain('failed to instrument');
+  });
+
   it('UT-AUTO-004 does not enable an instrumentation that is already enabled', async () => {
     const { autoInstrument, provider: p } = await freshRegister();
     const before = edgeState()?.enableCalls ?? 0;
