@@ -204,12 +204,12 @@ describe('getTraces (PPL)', () => {
     expect(session.truncated).toBe(false);
     const [lookup, fetch] = data();
     expect(lookup).toBe(
-      "source=otel-v1-apm-span-* | where `attributes.gen_ai.conversation.id` = 'conv\\'1' or " +
+      "source=`otel-v1-apm-span-*` | where `attributes.gen_ai.conversation.id` = 'conv\\'1' or " +
         "`attributes.conversation_id` = 'conv\\'1' or `attributes.gen_ai.conversation_id` = 'conv\\'1'" +
         ' | stats min(startTime) as first_start by traceId | eval sdk_page_key = cast(first_start as string)' +
         ' | sort sdk_page_key, traceId | head 1000',
     );
-    expect(fetch).toBe("source=otel-v1-apm-span-* | where `traceId` in ('t1', 't2') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
+    expect(fetch).toBe("source=`otel-v1-apm-span-*` | where `traceId` in ('t1', 't2') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
   });
 
   it('UT-RET-025 reports truncation by maxTraces or maxSpans', async () => {
@@ -240,7 +240,7 @@ describe('getTraces (PPL)', () => {
     const session = await retriever.getTraces('t9');
     expect(session.traces[0].traceId).toBe('t9');
     expect(data()[0]).toContain("where `attributes.gen_ai.conversation.id` = 't9' | stats");
-    expect(data()[1]).toBe("source=otel-v1-apm-span-* | where `traceId` = 't9' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
+    expect(data()[1]).toBe("source=`otel-v1-apm-span-*` | where `traceId` = 't9' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000");
   });
 
   it('UT-RET-038 finds a conversation by the attribute older SDK versions wrote', async () => {
@@ -254,7 +254,7 @@ describe('getTraces (PPL)', () => {
     const session = await retriever.getTraces('old-conv');
     expect(session.traces.map((t) => t.traceId)).toEqual(['t9']);
     expect(data()[0]).toBe(
-      "source=otel-v1-apm-span-* | where `attributes.conversation_id` = 'old-conv'" +
+      "source=`otel-v1-apm-span-*` | where `attributes.conversation_id` = 'old-conv'" +
         ' | stats min(startTime) as first_start by traceId | eval sdk_page_key = cast(first_start as string)' +
         ' | sort sdk_page_key, traceId | head 1000',
     );
@@ -264,7 +264,7 @@ describe('getTraces (PPL)', () => {
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), ['startTime']);
     const session = await retriever.getTraces('t1');
     expect(session).toEqual({ sessionId: 't1', traces: [], truncated: false });
-    expect(data()).toEqual(["source=otel-v1-apm-span-* | where `traceId` = 't1' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000"]);
+    expect(data()).toEqual(["source=`otel-v1-apm-span-*` | where `traceId` = 't1' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000"]);
   });
 
   it('UT-RET-041 finds nothing, without a data query, in a missing index or one that is not a span index', async () => {
@@ -324,12 +324,12 @@ describe('listRootSpans (PPL)', () => {
       'isnull(`attributes.test.suite.run.id`)';
     const [traces, rootsQuery] = data();
     expect(traces).toBe(
-      `source=otel-v1-apm-span-* | where ${where} and startTime >= '2026-01-01 00:00:00.000'` +
+      `source=\`otel-v1-apm-span-*\` | where ${where} and startTime >= '2026-01-01 00:00:00.000'` +
         ' | stats max(startTime) as latest by traceId | eval sdk_page_key = cast(latest as string)' +
         ' | sort - sdk_page_key, - traceId | head 3',
     );
     expect(rootsQuery).toBe(
-      `source=otel-v1-apm-span-* | where ${where} and \`traceId\` in ('t2', 't1', 'gone') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000`,
+      `source=\`otel-v1-apm-span-*\` | where ${where} and \`traceId\` in ('t2', 't1', 'gone') | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId | head 1000`,
     );
   });
 
@@ -383,7 +383,7 @@ describe('listRootSpans (PPL)', () => {
     try {
       expect(await retriever.listRootSpans()).toEqual([]);
       expect(data()[0]).toBe(
-        `source=otel-v1-apm-span-* | where ((parentSpanId = '' and ${AGENT_OPS}))${DEFAULT_WINDOW}` +
+        `source=\`otel-v1-apm-span-*\` | where ((parentSpanId = '' and ${AGENT_OPS}))${DEFAULT_WINDOW}` +
           ' | stats max(startTime) as latest by traceId | eval sdk_page_key = cast(latest as string)' +
           ' | sort - sdk_page_key, - traceId | head 50',
       );
@@ -493,7 +493,7 @@ describe('findEvaluatedTraceIds (PPL)', () => {
     const found = await retriever.findEvaluatedTraceIds(['t1', 't2'], { evaluator: 'judge', evaluationName: 'q' });
     expect([...found]).toEqual(['t1']);
     expect(data()).toEqual([
-      "source=otel-v1-genai-evaluation* | where `eventName` = 'gen_ai.evaluation.result' and " +
+      "source=`otel-v1-genai-evaluation*` | where `eventName` = 'gen_ai.evaluation.result' and " +
         "`attributes.opensearch.gen_ai.evaluation.evaluator.name` = 'judge' and " +
         "`attributes.gen_ai.evaluation.name` = 'q' and `traceId` in ('t1', 't2') | stats count() as results by traceId | sort traceId | head 2",
     ]);
@@ -662,7 +662,7 @@ describe('list reads, filters and time ranges (PPL)', () => {
     });
     expect(spans.map((s) => s.spanId)).toEqual(['s']);
     expect(data()[0]).toBe(
-      "source=otel-v1-apm-span-* | where `traceId` = 't' and " +
+      "source=`otel-v1-apm-span-*` | where `traceId` = 't' and " +
         "`spanId` in ('s', 'r') and `parentSpanId` in ('p') and `name` in ('n') and `attributes.gen_ai.operation.name` in ('chat') and " +
         "`serviceName` in ('svc') and `attributes.gen_ai.agent.name` in ('A') and `attributes.gen_ai.agent.version` in ('v1') and " +
         "`attributes.gen_ai.request.model` in ('gpt') and `resource.attributes.deployment.environment.name` in ('prod') and " +
@@ -677,7 +677,7 @@ describe('list reads, filters and time ranges (PPL)', () => {
     const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
     await retriever.listSpans({ isRoot: true, hasError: false, timeField: 'endTime', fromTime: T0, sort: { field: 'endTime', order: 'desc' } });
     expect(data()[0]).toBe(
-      "source=otel-v1-apm-span-* | where parentSpanId = '' and (isnull(`status.code`) or `status.code` != 2) and " +
+      "source=`otel-v1-apm-span-*` | where parentSpanId = '' and (isnull(`status.code`) or `status.code` != 2) and " +
         "endTime >= '2026-01-01 00:00:00.124' | eval sdk_page_key = cast(endTime as string) | sort - sdk_page_key, - traceId, - spanId | head 1000",
     );
     // Without a status field, no span has an error: hasError false is no condition.
@@ -727,6 +727,37 @@ describe('list reads, filters and time ranges (PPL)', () => {
     expect(data()[0]).toContain("where (`name` = 'a\\' | b' or `name` = 'it''s | x') and startTime");
   });
 
+  it('UT-RET-124 pplFilter: parentheses must balance outside quotes; a parenthesis inside quotes is allowed', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
+    // An early ) would close the SDK's (...) and take an `or` out from under its AND.
+    for (const pplFilter of ['1=1) or (1=1', '(a = 1', 'a = 1)', ')a = 1(']) {
+      await expect(retriever.listSpans({ pplFilter })).rejects.toThrow('pplFilter has unbalanced parentheses outside quotes');
+    }
+    await retriever.listSpans({ fromTime: T0, pplFilter: "`name` = 'a)b' or (`name` = \"(\" and `x(` = 1)" });
+    expect(data()[0]).toContain("where (`name` = 'a)b' or (`name` = \"(\" and `x(` = 1)) and startTime");
+  });
+
+  it('UT-RET-125 an attribute name: a backtick is dropped from the field name; a blank name is rejected', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), [...MAPPED, 'attributes.derived.gen_ai.is_root | eval z = attributes.derived.gen_ai.is_root']);
+    const key = 'derived.gen_ai.is_root` | eval z = `attributes.derived.gen_ai.is_root';
+    await retriever.listSpans({ fromTime: T0, excludeTestRuns: true, attributes: { [key]: true } });
+    // One field name: the conditions after it (test runs, the window) stay in the same where.
+    expect(data()[0]).toContain(
+      "where `attributes.derived.gen_ai.is_root | eval z = attributes.derived.gen_ai.is_root` in (true) and isnull(`attributes.test.suite.run.id`) and startTime >=",
+    );
+    for (const blank of ['', '  ']) {
+      await expect(retriever.listSpans({ attributes: { [blank]: 'x' } })).rejects.toThrow(`attributes: ${JSON.stringify(blank)} is not an attribute name`);
+    }
+  });
+
+  it('UT-RET-126 PPL reads name each index or pattern of the index list in backticks', async () => {
+    const { request, queries } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
+    const retriever = new OpenSearchTraceRetriever({ client: { transport: { request } }, queryLanguage: 'ppl', index: ' spans-a*, spans`b ,, ' });
+    await retriever.listSpans({ fromTime: T0 });
+    expect(queries.every((q) => q.startsWith('source=`spans-a*`,`spansb` | '))).toBe(true);
+    expect(queries.length).toBeGreaterThan(0);
+  });
+
   it('UT-RET-082 getTrace and getSession match traces by span bounds, then read them whole (PPL)', async () => {
     const counts: string[] = [];
     const { retriever, data } = pplStub((q) => {
@@ -740,13 +771,13 @@ describe('list reads, filters and time ranges (PPL)', () => {
     }, ['startTime', 'endTime', 'attributes.gen_ai.conversation.id']);
     expect(await retriever.getTrace('t1', { fromTime: T0 })).toBeUndefined();
     expect(counts[0]).toBe(
-      "source=otel-v1-apm-span-* | where `traceId` = 't1' and startTime < '2026-01-01 00:00:00.124' | stats count() as spans by traceId | sort traceId | head 1",
+      "source=`otel-v1-apm-span-*` | where `traceId` = 't1' and startTime < '2026-01-01 00:00:00.124' | stats count() as spans by traceId | sort traceId | head 1",
     );
     const session = await retriever.getSession('c', { fromTime: T0 });
     expect(session?.traces.map((t) => t.traceId)).toEqual(['t2']);
     // Whole traces: the span read has no time bound.
 
-    expect(data().at(-1)).toBe("source=otel-v1-apm-span-* | where `traceId` = 't2' | eval sdk_page_key = cast(startTime as string) | sort traceId, sdk_page_key, spanId | head 2");
+    expect(data().at(-1)).toBe("source=`otel-v1-apm-span-*` | where `traceId` = 't2' | eval sdk_page_key = cast(startTime as string) | sort traceId, sdk_page_key, spanId | head 2");
     // By the end: a trace ends in range when a span ends at or after fromTime, and none at or after toTime.
     counts.length = 0;
     await retriever.getTrace('t1', { timeField: 'endTime', fromTime: T0, toTime: T1 });
@@ -766,9 +797,9 @@ describe('a span read with no condition (PPL)', () => {
       _traceIdsWhere: (ids: undefined, q: { range: object }) => Promise<Set<string>>;
     };
     expect(await r._spanDocs.call(retriever, { range: { field: 'startTime' } }, 5)).toEqual([]);
-    expect(data()[0]).toBe(`source=otel-v1-apm-span-*${' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId'} | head 5`);
+    expect(data()[0]).toBe(`source=\`otel-v1-apm-span-*\`${' | eval sdk_page_key = cast(startTime as string) | sort sdk_page_key, traceId, spanId'} | head 5`);
     await r._traceIdsWhere.call(retriever, undefined, { range: { field: 'startTime' } });
-    expect(data()[1]).toBe('source=otel-v1-apm-span-* | stats count() as spans by traceId | sort traceId | head 1000');
+    expect(data()[1]).toBe('source=`otel-v1-apm-span-*` | stats count() as spans by traceId | sort traceId | head 1000');
   });
 
 });

@@ -626,8 +626,17 @@ async function credentialsFunction(sigV4: RetrieverSigV4Auth): Promise<() => Pro
 // PPL
 // ---------------------------------------------------------------------------
 
-/** A PPL field name, back-quoted. */
-const fld = (field: string) => `\`${field}\``;
+/** A PPL field name, back-quoted (a backtick in it is dropped: it would end the name). */
+const fld = (field: string) => `\`${field.replace(/`/g, '')}\``;
+
+/** `source=` of an index, pattern or comma-separated list, each back-quoted. */
+const pplSource = (index: string) =>
+  `source=${index
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p !== '')
+    .map(fld)
+    .join(',')}`;
 
 /** @internal A PPL string literal. */
 export function pplQuote(value: string): string {
@@ -1217,6 +1226,8 @@ const ERROR_STATUS = 2;
 const STATUS_FIELD = 'status.code';
 const DURATION_FIELD = 'durationInNanos';
 
+const UNBALANCED_PARENS = (name: string) => `${name} has unbalanced parentheses outside quotes`;
+
 /** A PPL expression of `pplFilter`: a leading `where` dropped; no other command. */
 function pplFilterOf(expression: unknown): string {
   if (typeof expression !== 'string') throw new Error('pplFilter must be a string');
@@ -1224,8 +1235,11 @@ function pplFilterOf(expression: unknown): string {
   if (body === '') throw new Error('pplFilter must be a boolean expression');
   // Quotes as PPL reads them: a backslash escapes the next character in a '...' or "..." string
   // (so \' does not end it), and a doubled quote is one quote character (the string goes on).
+  // Parentheses outside quotes must balance: the expression is wrapped as `(...)` and ANDed
+  // with the SDK's own conditions, which an early `)` would close.
   let quote: string | undefined;
   let escaped = false;
+  let depth = 0;
   for (const ch of body) {
     if (quote) {
       if (escaped) escaped = false;
@@ -1235,9 +1249,14 @@ function pplFilterOf(expression: unknown): string {
       quote = ch;
     } else if (ch === '|') {
       throw new Error('pplFilter must be one boolean expression: a | outside quotes would start another command');
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')' && --depth < 0) {
+      throw new Error(UNBALANCED_PARENS('pplFilter'));
     }
   }
   if (quote) throw new Error(`pplFilter has an unterminated ${quote} quote`);
+  if (depth !== 0) throw new Error(UNBALANCED_PARENS('pplFilter'));
   return body;
 }
 
@@ -1285,6 +1304,7 @@ function queryOf(
       throw new Error('attributes must be an object of attribute names to values');
     }
     for (const [key, value] of Object.entries(filters.attributes)) {
+      if (!key.trim()) throw new Error(`attributes: ${JSON.stringify(key)} is not an attribute name`);
       if (!['string', 'number', 'boolean'].includes(typeof value)) {
         throw new Error(`attributes: the value of ${JSON.stringify(key)} must be a string, number or boolean`);
       }
@@ -1619,7 +1639,7 @@ export class OpenSearchTraceRetriever {
     const known = this._fieldChecks.get(key);
     if (known && Date.now() - known.checkedAt < UNMAPPED_RECHECK_MS) return known.present;
     if (known && (await known.present)) return true;
-    const present = this._ppl(`source=${index} | fields ${fld(field)} | head 1`).then(
+    const present = this._ppl(`${pplSource(index)} | fields ${fld(field)} | head 1`).then(
       () => true,
       (error: unknown) => {
         if (isUnknownFieldError(error) || isMissingIndexError(error)) return false;
@@ -1779,7 +1799,7 @@ export class OpenSearchTraceRetriever {
         const where = await this._pplSpanWhere(query);
         if (where === undefined) continue;
         const rows = await this._pplKeyset(
-          `source=${this._index}${where === null ? '' : ` | where ${where}`} | stats count() as spans by traceId`,
+          `${pplSource(this._index)}${where === null ? '' : ` | where ${where}`} | stats count() as spans by traceId`,
           [{ field: TRACE_ID_FIELD }],
           size,
         );
@@ -1885,7 +1905,7 @@ export class OpenSearchTraceRetriever {
         const keyset = from ? ` | where sdk_key ${op} ${at} or (sdk_key = ${at} and traceId ${op} ${pplQuote(from.traceId)})` : '';
         const rows = pplRows(
           await this._ppl(
-            `source=${this._index}${where === null ? '' : ` | where ${where}`} | stats ${fn}(${sort.field}) as sdk_raw by traceId | where isnotnull(sdk_raw)` +
+            `${pplSource(this._index)}${where === null ? '' : ` | where ${where}`} | stats ${fn}(${sort.field}) as sdk_raw by traceId | where isnotnull(sdk_raw)` +
               // The key at the millisecond, as a fixed-width string (so the keyset, the sort and the
               // cursor agree also when the engine aggregates below the millisecond).
               ` | eval sdk_key = substring(date_format(sdk_raw, '%Y-%m-%d %H:%i:%s.%f'), 1, 23)${keyset} | sort ${order} | head ${size}`,
@@ -2004,7 +2024,7 @@ export class OpenSearchTraceRetriever {
         }
       } else {
         const rows = await this._pplKeyset(
-          `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, chunk)} | stats count() as spans, min(startTime) as trace_start by traceId`,
+          `${pplSource(this._index)} | where ${pplIn(TRACE_ID_FIELD, chunk)} | stats count() as spans, min(startTime) as trace_start by traceId`,
           [{ field: TRACE_ID_FIELD }],
           chunk.length,
         );
@@ -2129,19 +2149,21 @@ export class OpenSearchTraceRetriever {
               },
             },
           });
-          const aggs = responseBody(response)['aggregations'] as Record<string, unknown>;
-          for (const b of (aggs['by_trace'] as Record<string, unknown>)['buckets'] as Record<string, unknown>[]) {
-            for (const v of (b['session'] as Record<string, unknown>)['buckets'] as Record<string, unknown>[]) {
-              const value = (v['first'] as { value: number | null }).value;
+          type Bucket = { key: unknown; session: { buckets: Array<{ key: unknown; first: { value: number | null } }> } };
+          // No aggregations (no index matches): no session ids.
+          const aggs = responseBody(response)['aggregations'] as { by_trace?: { buckets: Bucket[] } } | undefined;
+          for (const b of aggs?.by_trace?.buckets ?? []) {
+            for (const v of b.session.buckets) {
+              const value = v.first.value;
               const first = typeof value === 'number' ? timeKey(new Date(value).toISOString()) : LAST;
-              firsts.push({ traceId: String(b['key']), session: String(v['key']), first });
+              firsts.push({ traceId: String(b.key), session: String(v.key), first });
             }
           }
         } else {
           if (!(await this._mapped(this._index, field))) continue;
           const match = sessionIds ? pplEq(field, sessionIds) : `isnotnull(${fld(field)})`;
           const rows = await this._pplKeyset(
-            `source=${this._index} | where ${pplIn(TRACE_ID_FIELD, todo)} and ${match}` +
+            `${pplSource(this._index)} | where ${pplIn(TRACE_ID_FIELD, todo)} and ${match}` +
               ` | stats min(startTime) as first by traceId, ${fld(field)} | eval ${PPL_SESSION} = ${fld(field)}`,
             [{ field: TRACE_ID_FIELD }, { field: PPL_SESSION }],
             // Every (trace, session) pair of the chunk.
@@ -2380,7 +2402,7 @@ export class OpenSearchTraceRetriever {
     const where = match;
     // Traces by their first span, earliest first; ties by trace id, as the DSL terms order.
     const rows = await this._pplKeyset(
-      `source=${index} | where ${where}` +
+      `${pplSource(index)} | where ${where}` +
         ` | stats min(startTime) as first_start by traceId | eval ${PPL_KEY} = cast(first_start as string)`,
       [{ field: PPL_KEY }, { field: TRACE_ID_FIELD }],
       maxTraces + 1,
@@ -2569,7 +2591,7 @@ export class OpenSearchTraceRetriever {
   private async _pplSpans(where: string | null, limit: number, sort: ListSort = DEFAULT_SORT): Promise<Record<string, unknown>[]> {
     const desc = sort.order === 'desc';
     const rows = await this._pplKeyset(
-      `source=${this._index}${where === null ? '' : ` | where ${where}`} | eval ${PPL_KEY} = cast(${sort.field} as string)`,
+      `${pplSource(this._index)}${where === null ? '' : ` | where ${where}`} | eval ${PPL_KEY} = cast(${sort.field} as string)`,
       'traceFirst' in sort
         ? [{ field: TRACE_ID_FIELD, desc }, { field: PPL_KEY, desc }, { field: 'spanId', desc }]
         : [{ field: PPL_KEY, desc }, { field: TRACE_ID_FIELD, desc }, { field: 'spanId', desc }],
@@ -2688,7 +2710,7 @@ export class OpenSearchTraceRetriever {
     // PPL aggregates timestamps to the millisecond: when the page is full, the traces tied with
     // the last one at that millisecond are read too, and ordered to the nanosecond below.
     const traces =
-      `source=${index} | where ${where}${since} | stats max(startTime) as latest by traceId` +
+      `${pplSource(index)} | where ${where}${since} | stats max(startTime) as latest by traceId` +
       ` | eval ${PPL_KEY} = cast(latest as string)`;
     const keys = [{ field: PPL_KEY, desc: true }, { field: TRACE_ID_FIELD, desc: true }];
     const rows = await this._pplKeyset(traces, keys, f.maxResults);
@@ -2815,7 +2837,7 @@ export class OpenSearchTraceRetriever {
       ...pplRange(range),
     ].join(' and ');
     const rows = await this._pplKeyset(
-      `source=${index} | where ${where} | stats count() as results by traceId`,
+      `${pplSource(index)} | where ${where} | stats count() as results by traceId`,
       [{ field: TRACE_ID_FIELD }],
       traceIds.length,
     );

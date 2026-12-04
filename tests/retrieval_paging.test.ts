@@ -750,3 +750,40 @@ describe('page reads: v2 review', () => {
     expect([pplRoots.length, most]).toEqual([1500, 1]);
   }, 120_000);
 });
+
+describe('page reads: round 15 review', () => {
+  /** A search whose count aggregations and span reads leave out `gone` traces, and that answers session lookups (`noSessionAggs`) without aggregations. */
+  const vanishing = (docs: Doc[], o: { gone?: string[]; noSessionAggs?: boolean }) => {
+    const inner = fakeSearch(docs);
+    const gone = (id: unknown) => (o.gone ?? []).includes(String(id));
+    return async (params: Doc) => {
+      const response = (await inner(params)) as { body: { aggregations?: { by_trace?: { buckets: Doc[] } }; hits?: { hits: Doc[] } } };
+      const sub = ((params['body'] as Doc)['aggs'] as { by_trace?: { aggs?: Doc } } | undefined)?.by_trace?.aggs ?? {};
+      if ('session' in sub && o.noSessionAggs) delete response.body.aggregations;
+      const buckets = response.body.aggregations?.by_trace?.buckets;
+      if ('trace_start' in sub && buckets) response.body.aggregations!.by_trace!.buckets = buckets.filter((b) => !gone(b['key']));
+      if (response.body.hits) response.body.hits.hits = response.body.hits.hits.filter((h) => !gone((h['_source'] as Doc)['traceId']));
+      return response;
+    };
+  };
+  const inS = (id: string) => ({ 'gen_ai.conversation.id': id });
+
+  it('UT-RET-127 a page whose candidates are all gone before the read is empty but keeps a cursor past them', async () => {
+    const docs = [span('c', 'c-0', 300, inS('s-c')), span('b', 'b-0', 200, inS('s-b')), span('a', 'a-0', 100, inS('s-a'))];
+    const r = new OpenSearchTraceRetriever({ client: { search: vanishing(docs, { gone: ['c', 'b'] }) }, queryLanguage: 'dsl' });
+    const page = await r.pageTraces({ ...ALL, pageSize: 2 });
+    expect(page.traces).toEqual([]);
+    expect(decodeCursor(page.nextCursor!).key[1]).toBe('b');
+    const next = await r.pageTraces({ ...ALL, pageSize: 2, cursor: page.nextCursor });
+    expect([next.traces.map((t) => t.traceId), next.nextCursor]).toEqual([['a'], undefined]);
+    // A session page skips its gone sessions and walks on to the next one.
+    const sessions = await r.pageSessions({ ...ALL, pageSize: 1 });
+    expect([sessions.sessions.map((x) => x.sessionId), sessions.nextCursor]).toEqual([['s-a'], undefined]);
+  });
+
+  it('UT-RET-128 a DSL session lookup answered without aggregations finds no session ids', async () => {
+    const docs = [span('a', 'a-0', 100, inS('s-a'))];
+    const r = new OpenSearchTraceRetriever({ client: { search: vanishing(docs, { noSessionAggs: true }) }, queryLanguage: 'dsl' });
+    expect(await r.pageSessions({ ...ALL })).toEqual({ sessions: [] });
+  });
+});
