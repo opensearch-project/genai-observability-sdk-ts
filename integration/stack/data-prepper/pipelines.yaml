@@ -1,0 +1,470 @@
+# Data Prepper pipelines for the SDK integration tests (compose project sdkts-it).
+#
+# Copied from opensearch-project/observability-stack (main, b9a7499)
+# docker-compose/data-prepper/pipelines.template.yaml with these changes only:
+#   - OpenSearch is http://opensearch:9200 with the security plugin off, so no credentials.
+#   - Every opensearch sink sets flush_timeout: 0 (default 60000 ms). The sink holds a partial
+#     bulk request per worker until that much time has passed since its last flush, so with the
+#     default a test waits up to a minute for its documents.
+#   - traces-raw-pipeline sets delay: 100 (default 3000 ms) so spans are written sooner.
+#   - The service map pipeline writes the service map to OpenSearch only; the RED metrics
+#     branch to Cortex (Prometheus remote write) is dropped, there is no Cortex here.
+# Keep the routing and index names in sync with the stack.
+
+# Data Prepper Pipeline Configuration
+# Processes and transforms logs, traces, and metrics before writing to OpenSearch
+
+# Main OTLP pipeline - receives all telemetry and routes by type
+otlp-pipeline:
+  delay: 10
+  source:
+    # OTLP source receives telemetry via OpenTelemetry Protocol
+    otlp:
+      # Listen on port 21890 for gRPC connections from OpenTelemetry Collector
+      port: 21890
+      # Disable SSL for development
+      ssl: false
+  # Route telemetry by signal type
+  route:
+    # GenAI evaluation results (OTel log events named gen_ai.evaluation.result) go only to
+    # the evaluation index, never to the logs index.
+    - logs: "getEventType() == \"LOG\" and /eventName != \"gen_ai.evaluation.result\""
+    - evaluations: "getEventType() == \"LOG\" and /eventName == \"gen_ai.evaluation.result\""
+    - traces: "getEventType() == \"TRACE\""
+  # Send to appropriate sub-pipelines
+  sink:
+    - pipeline:
+        name: "otel-logs-pipeline"
+        routes:
+          - "logs"
+    - pipeline:
+        name: "otel-evaluations-pipeline"
+        routes:
+          - "evaluations"
+    - pipeline:
+        name: "otel-traces-pipeline"
+        routes:
+          - "traces"
+
+# Log processing pipeline
+# Receives logs from main pipeline and writes to OpenSearch
+otel-logs-pipeline:
+  workers: 5
+  delay: 10
+  source:
+    pipeline:
+      name: "otlp-pipeline"
+  buffer:
+    bounded_blocking:
+  processor:
+    - copy_values:
+        entries:
+          - from_key: "time"
+            to_key: "@timestamp"
+  # Write processed logs to OpenSearch
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        flush_timeout: 0
+        # Disable SSL verification for development
+        insecure: true
+        # Use log analytics index type for automatic index management
+        index_type: log-analytics-plain
+
+# GenAI evaluation results pipeline (Agent Evaluations)
+# gen_ai.evaluation.result log events go to the write alias otel-v1-genai-evaluation over
+# otel-v1-genai-evaluation-000001, -000002, ... The genai-evaluation-index-init job (here
+# integration/stack/opensearch/init-indices.sh) creates the ISM rollover policy, the index template and the
+# first index with the alias before Data Prepper starts, the same way the AWS installer prepares a
+# managed domain. The template below is the whole evaluation template inlined, identical to
+# otel-v1-genai-evaluation-index-template.json without index_patterns (the sink sets those); it is
+# not replaced while the installed template has the same or a higher version.
+otel-evaluations-pipeline:
+  delay: 10
+  source:
+    pipeline:
+      name: "otlp-pipeline"
+  processor:
+    # The Agent Evaluations UI filters on @timestamp
+    - copy_values:
+        entries:
+          - from_key: "time"
+            to_key: "@timestamp"
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        flush_timeout: 0
+        insecure: true
+        index_type: custom
+        index: otel-v1-genai-evaluation
+        template_type: index-template
+        template_content: |
+          {
+            "version": 1,
+            "priority": 100,
+            "template": {
+              "settings": {
+                "plugins.index_state_management.rollover_alias": "otel-v1-genai-evaluation"
+              },
+              "mappings": {
+                "date_detection": false,
+                "_source": {
+                  "enabled": true
+                },
+                "dynamic_templates": [
+                  {
+                    "long_resource_attributes": {
+                      "mapping": {
+                        "type": "long"
+                      },
+                      "path_match": "resource.attributes.*",
+                      "match_mapping_type": "long"
+                    }
+                  },
+                  {
+                    "double_resource_attributes": {
+                      "mapping": {
+                        "type": "double"
+                      },
+                      "path_match": "resource.attributes.*",
+                      "match_mapping_type": "double"
+                    }
+                  },
+                  {
+                    "string_resource_attributes": {
+                      "mapping": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      },
+                      "path_match": "resource.attributes.*",
+                      "match_mapping_type": "string"
+                    }
+                  },
+                  {
+                    "long_scope_attributes": {
+                      "mapping": {
+                        "type": "long"
+                      },
+                      "path_match": "instrumentationScope.attributes.*",
+                      "match_mapping_type": "long"
+                    }
+                  },
+                  {
+                    "double_scope_attributes": {
+                      "mapping": {
+                        "type": "double"
+                      },
+                      "path_match": "instrumentationScope.attributes.*",
+                      "match_mapping_type": "double"
+                    }
+                  },
+                  {
+                    "string_scope_attributes": {
+                      "mapping": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      },
+                      "path_match": "instrumentationScope.attributes.*",
+                      "match_mapping_type": "string"
+                    }
+                  },
+                  {
+                    "long_attributes": {
+                      "mapping": {
+                        "type": "long"
+                      },
+                      "path_match": "attributes.*",
+                      "match_mapping_type": "long"
+                    }
+                  },
+                  {
+                    "double_attributes": {
+                      "mapping": {
+                        "type": "double"
+                      },
+                      "path_match": "attributes.*",
+                      "match_mapping_type": "double"
+                    }
+                  },
+                  {
+                    "string_attributes": {
+                      "mapping": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      },
+                      "path_match": "attributes.*",
+                      "match_mapping_type": "string"
+                    }
+                  }
+                ],
+                "properties": {
+                  "droppedAttributesCount": {
+                    "type": "integer"
+                  },
+                  "instrumentationScope": {
+                    "properties": {
+                      "droppedAttributesCount": {
+                        "type": "integer"
+                      },
+                      "schemaUrl": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      },
+                      "name": {
+                        "type": "keyword",
+                        "ignore_above": 128
+                      },
+                      "version": {
+                        "type": "keyword",
+                        "ignore_above": 64
+                      }
+                    }
+                  },
+                  "resource": {
+                    "properties": {
+                      "droppedAttributesCount": {
+                        "type": "integer"
+                      },
+                      "schemaUrl": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  },
+                  "severity": {
+                    "properties": {
+                      "number": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "keyword",
+                        "ignore_above": 32
+                      }
+                    }
+                  },
+                  "body": {
+                    "type": "text"
+                  },
+                  "@timestamp": {
+                    "type": "date_nanos"
+                  },
+                  "time": {
+                    "type": "date_nanos"
+                  },
+                  "observedTime": {
+                    "type": "date_nanos"
+                  },
+                  "traceId": {
+                    "type": "keyword",
+                    "ignore_above": 32
+                  },
+                  "spanId": {
+                    "type": "keyword",
+                    "ignore_above": 16
+                  },
+                  "eventName": {
+                    "type": "text",
+                    "fields": {
+                      "keyword": {
+                        "type": "keyword",
+                        "ignore_above": 256
+                      }
+                    }
+                  },
+                  "flags": {
+                    "type": "long"
+                  },
+                  "attributes": {
+                    "properties": {
+                      "gen_ai": {
+                        "properties": {
+                          "evaluation": {
+                            "properties": {
+                              "score": {
+                                "properties": {
+                                  "value": {
+                                    "type": "double"
+                                  },
+                                  "label": {
+                                    "type": "keyword",
+                                    "ignore_above": 256
+                                  }
+                                }
+                              },
+                              "explanation": {
+                                "type": "text"
+                              },
+                              "name": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              }
+                            }
+                          },
+                          "agent": {
+                            "properties": {
+                              "version": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              },
+                              "name": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              }
+                            }
+                          },
+                          "prompt": {
+                            "properties": {
+                              "version": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              }
+                            }
+                          },
+                          "conversation": {
+                            "properties": {
+                              "id": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "opensearch": {
+                        "properties": {
+                          "gen_ai": {
+                            "properties": {
+                              "evaluation": {
+                                "properties": {
+                                  "score": {
+                                    "properties": {
+                                      "min": {
+                                        "type": "double"
+                                      },
+                                      "max": {
+                                        "type": "double"
+                                      },
+                                      "threshold": {
+                                        "type": "double"
+                                      },
+                                      "direction": {
+                                        "type": "keyword",
+                                        "ignore_above": 256
+                                      }
+                                    }
+                                  },
+                                  "evaluator": {
+                                    "properties": {
+                                      "version": {
+                                        "type": "keyword",
+                                        "ignore_above": 256
+                                      }
+                                    }
+                                  },
+                                  "level": {
+                                    "type": "keyword",
+                                    "ignore_above": 256
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "test": {
+                        "properties": {
+                          "case": {
+                            "properties": {
+                              "id": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              }
+                            }
+                          },
+                          "suite": {
+                            "properties": {
+                              "run": {
+                                "properties": {
+                                  "id": {
+                                    "type": "keyword",
+                                    "ignore_above": 256
+                                  }
+                                }
+                              },
+                              "name": {
+                                "type": "keyword",
+                                "ignore_above": 256
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "error": {
+                        "properties": {
+                          "type": {
+                            "type": "keyword",
+                            "ignore_above": 256
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+# Trace processing pipeline
+# Receives traces from main pipeline and distributes to raw and service map pipelines
+otel-traces-pipeline:
+  delay: 100
+  source:
+    pipeline:
+      name: "otlp-pipeline"
+  # Send traces to both raw storage and service map generation
+  sink:
+    - pipeline:
+        name: "traces-raw-pipeline"
+    - pipeline:
+        name: "service-map-pipeline"
+
+# Raw trace storage pipeline
+# Stores individual trace spans in OpenSearch
+traces-raw-pipeline:
+  # Not in the stack: the default buffer read delay of 3000 ms adds 3 s to every span.
+  delay: 100
+  source:
+    pipeline:
+      name: "otel-traces-pipeline"
+  processor:
+    # Process raw trace data for OpenSearch storage
+    - otel_traces:
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        flush_timeout: 0
+        insecure: true
+        # Use trace analytics index type for automatic index management
+        index_type: trace-analytics-plain-raw
+
+# Service map generation pipeline (APM)
+# Builds service dependency maps from trace relationships. The stack also routes the RED
+# metrics this processor emits to Cortex; this stack has no Cortex, so they are dropped.
+service-map-pipeline:
+  delay: 100
+  source:
+    pipeline:
+      name: "otel-traces-pipeline"
+  processor:
+    - otel_apm_service_map:
+        group_by_attributes: [telemetry.sdk.language]
+        window_duration: 10s
+  route:
+    - otel_apm_service_map_route: 'getEventType() == "SERVICE_MAP"'
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        flush_timeout: 0
+        index_type: otel-v2-apm-service-map
+        routes: [otel_apm_service_map_route]
+        insecure: true

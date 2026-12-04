@@ -244,14 +244,15 @@ const retriever = new OpenSearchTraceRetriever({
   verifyCerts: false, // local self-signed certificate only
 });
 
-const since = new Date(Date.now() - 60 * 60 * 1000); // time window
-// The filters run after maxResults: keep the page large so offline runs don't push real traffic out
-const roots = (await retriever.listRootSpans({ services: ["observability-assistant-ts"], since, maxResults: 500 }))
-  .filter(
-    (r) =>
-      r.agentName === AGENT_NAME && // this agent's runs, not a traced judge's chat traces
-      !("test.suite.run.id" in ((r.raw.attributes ?? {}) as Record<string, unknown>)), // not offline cases
-  );
+const fromTime = new Date(Date.now() - 60 * 60 * 1000); // time window (default: the last 15 minutes)
+// Filtered on the server, before maxResults: this agent's roots only, offline cases left out
+// (excludeTestRuns defaults to true).
+const roots = await retriever.listRootSpans({
+  services: ["observability-assistant-ts"],
+  agentName: AGENT_NAME,
+  fromTime,
+  maxResults: 50,
+});
 const done = await retriever.findEvaluatedTraceIds(roots.map((r) => r.traceId), {
   evaluator: "answer_quality_judge", // this job's own results
 });
@@ -285,7 +286,7 @@ await provider.forceFlush();
 
 - Run it on a schedule (cron, a loop with a sleep, a Lambda). The example's `onlineEval.ts --interval 300` loops.
 - Pair the LLM judge with a cheap deterministic check (for example "the answer names a service that exists"): it costs nothing and catches regressions the judge misses.
-- `listRootSpans()` returns one agent root per trace: the span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP handler), or a trace root (no parent) whose `gen_ai.operation.name` is `invoke_agent` or `create_agent`. A traced judge's own parentless `chat` span is listed too when Data Prepper marks it `derived.gen_ai.is_root`, which is why the snippet keeps only the agent's roots and skips offline cases (`test.suite.run.id`). When a trace has no parentless agent root and several marked spans (agents of several services), the earliest marked span is returned. Its `agentName` and `agentVersion` come from the span; pass both to `score()`, or the results are grouped under "(no version)" on the agent page.
+- `listRootSpans()` returns one agent root per trace: the span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP handler), or a trace root (no parent) whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`. A traced judge's own `chat` span is not listed, also when Data Prepper marks it `derived.gen_ai.is_root`. `agentName` keeps only the agent's roots and `excludeTestRuns` (default `true`) skips offline cases (`test.suite.run.id`), both on the server, so a small `maxResults` is enough. SDK versions before these filters return judge and offline roots too; filter them on the client there, with a large `maxResults`. When a trace has no parentless agent root and several marked spans (agents of several services), the earliest marked span is returned. Its `agentName` and `agentVersion` come from the span; pass both to `score()`, or the results are grouped under "(no version)" on the agent page.
 - `findEvaluatedTraceIds(traceIds, { evaluator })` makes the job safe to re-run: a trace that already has a result from this evaluator is skipped. Without `evaluator` (or `evaluationName`), a result from any evaluator counts, so a new judge would skip traces another evaluator already scored. Results count as done once indexed (the pipeline flush interval), so do not run two passes at once.
 - Run the judge outside the agent's span. If the judge is itself traced, pass `judgeTraceId` so the result links to the judge's run.
 
@@ -344,7 +345,7 @@ const spansByTrace = new Map<string, Promise<SpanRecord[]>>();
 function spansOf(traceId: string): Promise<SpanRecord[]> {
   let spans = spansByTrace.get(traceId);
   if (!spans) {
-    spans = retriever.getTraces(traceId).then((s) => s.traces.flatMap((t) => t.spans));
+    spans = retriever.getTrace(traceId).then((t) => t?.spans ?? []);
     spansByTrace.set(traceId, spans);
   }
   return spans;
@@ -357,7 +358,7 @@ async function agentRun(answer: string, traceId: string, durationMs: number): Pr
 const toolCalls = (run: AgentRun) => run.spans.filter((s) => s.operationName === "execute_tool").map((s) => s.toolName);
 ```
 
-The spans must be in OpenSearch before `getTraces()` runs: flush the tracer provider after `ask()` (`await provider.forceFlush()`) and allow for the pipeline's flush interval, or collect the spans in process with your own span processor and skip the lookup.
+The spans must be in OpenSearch before `getTrace()` runs: flush the tracer provider after `ask()` (`await provider.forceFlush()`) and allow for the pipeline's flush interval, or collect the spans in process with your own span processor and skip the lookup.
 
 ### answerCorrectness (deterministic)
 
@@ -579,7 +580,7 @@ SDK: evaluate() with defineScorer() scorers (the task and scorers may be async; 
 Add an online evaluator for this TypeScript agent with the OpenSearch GenAI observability SDK.
 
 - Use OpenSearchTraceRetriever (host, auth, verifyCerts from env) to list root spans of the
-  agent's service from the last N minutes (listRootSpans({ services, since, maxResults })),
+  agent's service from the last N minutes (listRootSpans({ services, fromTime, maxResults })),
   keep the ones whose agentName is our agent, and skip the trace ids
   findEvaluatedTraceIds(traceIds, { evaluator: <this judge's evaluator name> }) returns.
 - Sample with a configurable rate (--sample-rate, default 0.5) and window (--minutes,
@@ -602,7 +603,7 @@ Add an online evaluator for this TypeScript agent with the OpenSearch GenAI obse
 | No evaluation events | The pipeline does not accept OTLP logs on `/v1/logs`, or does not route `eventName == "gen_ai.evaluation.result"` | Check the logs pipeline; without the route Data Prepper writes them to `logs-otel-v1*` |
 | Results not linked to the agent trace | No `traceId` / `spanId` passed | Pass the ids of the agent span to `Benchmark.log()` or `score()` |
 | `result.summary` is undefined after `evaluate()` | The task or a scorer is async, so `evaluate()` returned a Promise | `await evaluate(...)` |
-| Online evaluator finds no traces | Wrong service, agent name or time window, or the agent span is not a root | `listRootSpans()` filters on `serviceName` and `startTime`; check the `serviceName` passed to `register()`. A root is a span marked `derived.gen_ai.is_root` or a parentless `invoke_agent` / `create_agent` span: call `markAgentRoot()` in the agent's span or trace it with `observe({ op: Op.INVOKE_AGENT })`. When nothing matches, the SDK logs this rule once (`console.info`) |
+| Online evaluator finds no traces | Wrong service, agent name or time window, or the agent span is not a root | `listRootSpans()` filters on `serviceName`, `startTime`, `agentName` and (by default) leaves out offline runs; check the `serviceName` passed to `register()`. A root is a parentless `invoke_agent` / `invoke_workflow` / `create_agent` span, or a span marked `derived.gen_ai.is_root` that is not a model or tool call: call `markAgentRoot()` in the agent's span or trace it with `observe({ op: Op.INVOKE_AGENT })`. When nothing matches, the SDK logs this rule once (`console.info`) |
 | A trace is graded twice | Two passes overlapped, or ran before the last results were indexed | Run one pass at a time, wait for the pipeline flush interval |
 | Runs show an id instead of a name | No `runName` | Pass `runName` to `evaluate()` or `new Benchmark()` |
 | Judge model or prompt version missing | Not set on the score | Set `judgeModel`, `judgePromptName`, `judgePromptVersion` (on `EvalScore`, `score()` or `defineScorer()`) |

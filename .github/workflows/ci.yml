@@ -30,6 +30,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm typecheck:examples
+      # Every scenario of tests/SCENARIOS.md and integration/SCENARIOS.md has a test, and only those.
+      - run: pnpm check:scenarios
 
   test:
     name: Test (Node ${{ matrix.node-version }})
@@ -51,7 +54,64 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+      # Fails below 100% lines, branches, functions or statements of src/ (vitest.config.ts).
+      - run: pnpm test:coverage
+
+  lowest-deps:
+    # The unit suite against the lowest versions package.json allows for every runtime and
+    # optional dependency (OTel JS, @opensearch-project/opensearch, ...), so the declared
+    # ranges are tested, not only the versions in the lockfile.
+    name: Test (lowest dependency versions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 18
+
+      - run: node scripts/lowest-deps.mjs
+      # The lockfile pins the current versions; resolve again from the rewritten package.json.
+      - run: rm pnpm-lock.yaml && pnpm install --no-frozen-lockfile
       - run: pnpm test
+
+  integration:
+    name: Integration (OpenSearch + Data Prepper)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: sdkts-it
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Start OpenSearch, Data Prepper and the OTel Collector
+        run: docker compose -p sdkts-it -f integration/docker-compose.yml up -d --wait --wait-timeout 300
+
+      # Fails below 95% of src/ covered by the integration tests alone (vitest.integration.config.ts).
+      - run: pnpm test:integration --coverage
+
+      - name: Stack logs
+        if: failure()
+        run: docker compose -p sdkts-it -f integration/docker-compose.yml logs --no-color --tail 300
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -p sdkts-it -f integration/docker-compose.yml down -v
 
   build:
     name: Build

@@ -15,7 +15,7 @@ function callWithinSpan(fn: () => void): void {
 }
 
 describe('enrich', () => {
-  it('sets model attribute', () => {
+  it('UT-TRC-030 sets model attribute', () => {
     callWithinSpan(() => enrich({ model: 'gpt-4' }));
 
     const spans = getFinishedSpans();
@@ -23,7 +23,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.request.model']).toBe('gpt-4');
   });
 
-  it('sets provider attribute', () => {
+  it('UT-TRC-030 sets provider attribute', () => {
     callWithinSpan(() => enrich({ provider: 'openai' }));
 
     const spans = getFinishedSpans();
@@ -31,7 +31,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.provider.name']).toBe('openai');
   });
 
-  it('sets token usage attributes', () => {
+  it('UT-TRC-012 sets token usage attributes', () => {
     callWithinSpan(() =>
       enrich({ inputTokens: 100, outputTokens: 50, totalTokens: 150 }),
     );
@@ -43,7 +43,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.usage.total_tokens']).toBe(150);
   });
 
-  it('sets response id', () => {
+  it('UT-TRC-030 sets response id', () => {
     callWithinSpan(() => enrich({ responseId: 'resp-123' }));
 
     const spans = getFinishedSpans();
@@ -51,7 +51,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.response.id']).toBe('resp-123');
   });
 
-  it('sets finish reason as array', () => {
+  it('UT-TRC-030 sets finish reason as array', () => {
     callWithinSpan(() => enrich({ finishReason: 'stop' }));
 
     const spans = getFinishedSpans();
@@ -60,7 +60,7 @@ describe('enrich', () => {
     expect(reasons).toEqual(['stop']);
   });
 
-  it('sets temperature and maxTokens', () => {
+  it('UT-TRC-030 sets temperature and maxTokens', () => {
     callWithinSpan(() => enrich({ temperature: 0.7, maxTokens: 1024 }));
 
     const spans = getFinishedSpans();
@@ -69,7 +69,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.request.max_tokens']).toBe(1024);
   });
 
-  it('sets session and agent attributes', () => {
+  it('UT-TRC-031 sets session and agent attributes', () => {
     callWithinSpan(() =>
       enrich({
         sessionId: 'sess-1',
@@ -85,7 +85,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.agent.description']).toBe('A helpful agent');
   });
 
-  it('sets tool definitions as JSON', () => {
+  it('UT-TRC-032 sets tool definitions as JSON', () => {
     const tools = [{ name: 'search', description: 'Search the web' }];
     callWithinSpan(() => enrich({ toolDefinitions: tools }));
 
@@ -96,7 +96,7 @@ describe('enrich', () => {
     expect(JSON.parse(defs as string)).toEqual(tools);
   });
 
-  it('sets system instructions', () => {
+  it('UT-TRC-032 sets system instructions', () => {
     callWithinSpan(() =>
       enrich({ systemInstructions: 'You are a helpful assistant.' }),
     );
@@ -108,7 +108,7 @@ describe('enrich', () => {
     );
   });
 
-  it('sets input and output messages as JSON', () => {
+  it('UT-TRC-032 sets input and output messages as JSON', () => {
     const inputMsgs = [{ role: 'user', content: 'Hello' }];
     const outputMsgs = [{ role: 'assistant', content: 'Hi there!' }];
     callWithinSpan(() =>
@@ -121,7 +121,7 @@ describe('enrich', () => {
     expect(JSON.parse(span.attributes['gen_ai.output.messages'] as string)).toEqual(outputMsgs);
   });
 
-  it('passes extra kwargs as attributes', () => {
+  it('UT-TRC-033 passes extra kwargs as attributes', () => {
     callWithinSpan(() =>
       enrich({ model: 'gpt-4', 'custom.metric': 0.95 }),
     );
@@ -132,7 +132,7 @@ describe('enrich', () => {
     expect(span.attributes['custom.metric']).toBe(0.95);
   });
 
-  it('skips undefined and null values', () => {
+  it('UT-TRC-013 skips undefined and null values', () => {
     callWithinSpan(() =>
       // Pass null via index signature to test runtime null handling
       enrich({ model: undefined, provider: null as unknown as string }),
@@ -144,7 +144,7 @@ describe('enrich', () => {
     expect(span.attributes['gen_ai.provider.name']).toBeUndefined();
   });
 
-  it('no-ops when there is no active span', () => {
+  it('UT-TRC-014 no-ops when there is no active span', () => {
     // Should not throw
     enrich({ model: 'gpt-4' });
     // No spans should be created by enrich itself
@@ -152,7 +152,7 @@ describe('enrich', () => {
     expect(spans).toHaveLength(0);
   });
 
-  it('sets all attributes in a single call', () => {
+  it('UT-TRC-030 sets all attributes in a single call', () => {
     callWithinSpan(() =>
       enrich({
         model: 'claude-3',
@@ -190,7 +190,7 @@ describe('enrich', () => {
 });
 
 describe('markAgentRoot', () => {
-  it('marks the active span', () => {
+  it('UT-TRC-015 marks the active span', () => {
     const run = observe({ name: 'planner' }, () => {
       markAgentRoot();
       observe({ name: 'chat' }, () => undefined)();
@@ -203,7 +203,7 @@ describe('markAgentRoot', () => {
     expect(spans.find(s => s.name === 'chat')!.attributes[AGENT_ROOT_ATTRIBUTE]).toBeUndefined();
   });
 
-  it('does nothing without an active span', () => {
+  it('UT-TRC-034 does nothing without an active span', () => {
     expect(() => markAgentRoot()).not.toThrow();
     expect(getFinishedSpans()).toHaveLength(0);
   });

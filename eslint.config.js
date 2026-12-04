@@ -11,7 +11,7 @@ export default tseslint.config(
     ignores: ["dist/**", "**/node_modules/**", "**/dist/**"],
   },
   {
-    files: ["src/**/*.ts", "tests/**/*.ts", "examples/**/*.ts"],
+    files: ["src/**/*.ts", "tests/**/*.ts", "examples/**/*.ts", "integration/**/*.ts"],
     rules: {
       "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
     },

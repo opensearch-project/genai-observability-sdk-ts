@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 describe('evaluate() declared return type', () => {
-  it('matches the runtime: a union whenever the task or a scorer may be async', () => {
+  it('UT-EVL-012 matches the runtime: a union whenever the task or a scorer may be async', () => {
     const file = fileURLToPath(new URL('./types/evaluate-result.ts', import.meta.url));
     const program = ts.createProgram([file], {
       strict: true,

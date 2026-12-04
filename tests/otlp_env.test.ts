@@ -27,7 +27,7 @@ describe('OTLP env settings', () => {
     vi.restoreAllMocks();
   });
 
-  it('compression: option, then per-signal env, then general env, then none', () => {
+  it('UT-REG-007 compression: option, then per-signal env, then general env, then none', () => {
     expect(resolveCompression('traces')).toBe('none');
     process.env.OTEL_EXPORTER_OTLP_COMPRESSION = 'gzip';
     expect(resolveCompression('traces')).toBe('gzip');
@@ -38,7 +38,7 @@ describe('OTLP env settings', () => {
     expect(resolveCompression('logs', 'gzip')).toBe('gzip');
   });
 
-  it('compression: an invalid option throws, an invalid env value warns and is ignored', () => {
+  it('UT-REG-008 compression: an invalid option throws, an invalid env value warns and is ignored', () => {
     expect(() => resolveCompression('traces', 'br')).toThrow(/"none" or "gzip"/);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     process.env.OTEL_EXPORTER_OTLP_TRACES_COMPRESSION = 'deflate';
@@ -46,7 +46,7 @@ describe('OTLP env settings', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('OTEL_EXPORTER_OTLP_TRACES_COMPRESSION="deflate"'));
   });
 
-  it('timeout: option, then per-signal env, then general env, then 10000', () => {
+  it('UT-REG-038 timeout: option, then per-signal env, then general env, then 10000', () => {
     expect(resolveTimeoutMillis('logs')).toBe(10000);
     process.env.OTEL_EXPORTER_OTLP_TIMEOUT = '3000';
     process.env.OTEL_EXPORTER_OTLP_TRACES_TIMEOUT = '2000';
@@ -60,7 +60,7 @@ describe('OTLP env settings', () => {
     expect(warn).toHaveBeenCalled();
   });
 
-  it('headers: general env, then per-signal env, then code, per key', () => {
+  it('UT-REG-039 headers: general env, then per-signal env, then code, per key', () => {
     process.env.OTEL_EXPORTER_OTLP_HEADERS = 'x-tenant=env,x-scope=all%20signals, bad ,=nokey';
     process.env.OTEL_EXPORTER_OTLP_LOGS_HEADERS = 'x-tenant=logs-env';
     expect(resolveHeaders('traces')).toEqual({ 'x-tenant': 'env', 'x-scope': 'all signals' });
@@ -70,5 +70,10 @@ describe('OTLP env settings', () => {
       'x-code': '1',
     });
     expect(resolveHeaders('logs', { 'x-tenant': 'code' })['x-tenant']).toBe('code');
+  });
+
+  it('UT-REG-039 headers: skips an entry whose key is blank and keeps a value that is not valid URL encoding', () => {
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = '  =blank-key,x-raw=100%,x-ok=a%2Cb';
+    expect(resolveHeaders('traces')).toEqual({ 'x-raw': '100%', 'x-ok': 'a,b' });
   });
 });

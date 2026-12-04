@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
-import { type TracerProvider } from "@opentelemetry/api";
+import { diag, trace, type ProxyTracerProvider, type TracerProvider } from "@opentelemetry/api";
 import { Resource } from "@opentelemetry/resources";
 import {
   BasicTracerProvider,
@@ -25,6 +25,7 @@ import {
   type OtlpSignal,
 } from "./otlp-env.js";
 import { installTestCaseProcessor } from "./testcase.js";
+import { PropagatedAttributesProcessor } from "./propagate.js";
 import { ensureContextManager, setAgentDefaults } from "./internal.js";
 import {
   hasGlobalLoggerProvider,
@@ -123,10 +124,17 @@ export interface RegisterOptions {
    * AWSSigV4OTLPExporter for traces and an AWSSigV4OTLPLogExporter for logs.
    * OTLP/HTTP (protobuf) only, which is all OSIS accepts (it has no gRPC
    * endpoint): register() throws if a signal it builds an exporter for
-   * resolves to gRPC.
+   * resolves to gRPC. `true` signs with the defaults; an object may set
+   * `service` and `region` only (other keys, or a value that is neither,
+   * throw).
    */
-  sigv4?: SigV4Options;
+  sigv4?: SigV4Options | boolean;
+  /** Alias of `serviceName`. */
   projectName?: string;
+  /**
+   * `service.name`. Default: `projectName`, else OTEL_SERVICE_NAME, else OPENSEARCH_PROJECT,
+   * else `"unknown_service"`.
+   */
   serviceName?: string;
   serviceVersion?: string;
   batch?: boolean;
@@ -145,10 +153,12 @@ export interface RegisterOptions {
    * Turn one off when you register it yourself. A function another
    * instrumentation already patched (your own `OpenAIInstrumentation`
    * enabled before register()) is left to it, with one warning; one you
-   * enable after register() takes the patch over, so a call is traced once. The instrumentations are process-wide: they send to the newest
-   * register() with `setGlobal` (the default), and a `setGlobal: false`
-   * register() takes them only when no live register() provider has them. A package that fails to load or enable logs one warning and is
-   * skipped: register() still resolves.
+   * enable after register() takes the patch over, so a call is traced once. The instrumentations are process-wide and the first wins: they send to the
+   * provider of the register() that turned them on first (a `setGlobal: false` one included),
+   * and a later register() leaves them there until that provider is shut down. A package that is
+   * not installed is skipped with an OTel `diag` debug message; one that fails to load or to
+   * instrument logs one error (with the error and its stack) and is skipped: register() still
+   * resolves.
    */
   autoInstrument?: boolean | AutoInstrumentOptions;
   /**
@@ -160,6 +170,15 @@ export interface RegisterOptions {
    * (a no-op unless you registered one).
    */
   exporter?: SpanExporter;
+  /**
+   * Register the tracer provider and the LoggerProvider as the OTel globals (default true).
+   * OpenTelemetry's "first wins": while the provider of a first global register() is still the
+   * global one, another global register() builds nothing, warns once per process
+   * ("register() was already called; the first setup stays active. ...") and returns that first
+   * provider unchanged (invalid options still throw). To replace it, call `shutdown()` on it,
+   * which also removes it as the global tracer provider; the next register() then counts as
+   * first (the instrumentations move to it). Pass `setGlobal: false` for a separate pipeline.
+   */
   setGlobal?: boolean;
   /**
    * Headers sent with every export (traces and logs). Over gRPC they are sent
@@ -187,6 +206,15 @@ export interface RegisterOptions {
   agentName?: string;
   /** Version of that agent (`gen_ai.agent.version`), stamped the same way. */
   agentVersion?: string;
+  /**
+   * Copy incoming W3C baggage entries onto every span, for the keys this accepts (OTel's
+   * BaggageSpanProcessor `keyPredicate`, Strands Agents' `baggage_key_predicate`). Off by
+   * default: any caller can set baggage, so trust only keys you expect from your own services,
+   * for example the ones a caller's `propagateAttributes({ ..., asBaggage: true })` writes:
+   * `(key) => [SESSION_ID_KEY, USER_ID_KEY, "gen_ai.agent.version"].includes(key)`. A key the
+   * span already has keeps its value.
+   */
+  baggageKeyPredicate?: (key: string) => boolean;
 }
 
 /** Which instrumentations `register({ autoInstrument })` turns on, when installed. */
@@ -234,18 +262,57 @@ export const AWS_SDK_INSTRUMENTATION: AutoInstrumentationSpec = {
 /** Instrumentations `autoInstrument: true` (the default) turns on, when installed. */
 export const AUTO_INSTRUMENTATIONS: readonly AutoInstrumentationSpec[] = [OPENAI_INSTRUMENTATION];
 
+/** The prefix OTEL_NODE_ENABLED_INSTRUMENTATIONS / OTEL_NODE_DISABLED_INSTRUMENTATIONS names drop. */
+const INSTRUMENTATION_PREFIX = "@opentelemetry/instrumentation-";
+
 /**
- * @internal The instrumentations a `register({ autoInstrument })` value turns on. `undefined`
- * is the default (OpenAI on); any other falsy value (`false`, `null`, `0`, `""` from a JS or
- * JSON config) turns all off; an object is the option object; any other value is the default.
+ * The package names an OTEL_NODE_*_INSTRUMENTATIONS value lists, as
+ * `@opentelemetry/auto-instrumentations-node` reads it: comma-separated names without the
+ * `@opentelemetry/instrumentation-` prefix, each trimmed. Unset or empty is undefined.
+ */
+function instrumentationsFromEnv(name: string): string[] | undefined {
+  const value = process.env[name];
+  if (!value) return undefined;
+  return value.split(",").map((item) => `${INSTRUMENTATION_PREFIX}${item.trim()}`);
+}
+
+/**
+ * @internal The instrumentations a `register({ autoInstrument })` value turns on, with the
+ * environment. `false` (or another falsy value such as `null`, `0`, `""` from a JS or JSON
+ * config) turns all off; `undefined`, `true` or any other non-object value is the default set.
+ * Per instrumentation, as `getNodeAutoInstrumentations()` of
+ * `@opentelemetry/auto-instrumentations-node` decides:
+ *
+ * 1. an explicit `{ openai, awsSdk }` boolean wins;
+ * 2. else a name in OTEL_NODE_DISABLED_INSTRUMENTATIONS turns it off;
+ * 3. else, when OTEL_NODE_ENABLED_INSTRUMENTATIONS is set, it is on only when listed there
+ *    (an allowlist, which also turns on the AWS SDK instrumentation, off by default);
+ * 4. else the default: OpenAI on, the AWS SDK off.
  */
 export function instrumentationsFor(
   option: boolean | AutoInstrumentOptions | null | undefined,
 ): AutoInstrumentationSpec[] {
-  if (option === undefined) return [OPENAI_INSTRUMENTATION];
-  if (!option) return [];
-  const { openai = true, awsSdk = false } = typeof option === "object" ? option : {};
-  return [...(openai ? [OPENAI_INSTRUMENTATION] : []), ...(awsSdk ? [AWS_SDK_INSTRUMENTATION] : [])];
+  if (option !== undefined && !option) return [];
+  const explicit: AutoInstrumentOptions = typeof option === "object" && option !== null ? option : {};
+  const enabledFromEnv = instrumentationsFromEnv("OTEL_NODE_ENABLED_INSTRUMENTATIONS");
+  const disabledFromEnv = instrumentationsFromEnv("OTEL_NODE_DISABLED_INSTRUMENTATIONS") ?? [];
+  const on = (spec: AutoInstrumentationSpec, setting: boolean | undefined, byDefault: boolean): boolean => {
+    if (typeof setting === "boolean") return setting;
+    if (disabledFromEnv.includes(spec.packageName)) {
+      diag.debug(`Disabling instrumentation for ${spec.packageName} - disabled by env var`);
+      return false;
+    }
+    if (enabledFromEnv !== undefined) {
+      const listed = enabledFromEnv.includes(spec.packageName);
+      if (!listed) diag.debug(`Disabling instrumentation for ${spec.packageName} - not in enabled env var list`);
+      return listed;
+    }
+    return byDefault;
+  };
+  return [
+    ...(on(OPENAI_INSTRUMENTATION, explicit.openai, true) ? [OPENAI_INSTRUMENTATION] : []),
+    ...(on(AWS_SDK_INSTRUMENTATION, explicit.awsSdk, false) ? [AWS_SDK_INSTRUMENTATION] : []),
+  ];
 }
 
 const SIGNAL_PATH_RE = /\/v1\/(traces|logs)$/;
@@ -314,6 +381,29 @@ function protocolOption(value: string | undefined): OtlpProtocol | undefined {
   throw new Error(`register(): protocol must be "http", "http/protobuf" or "grpc"; got "${value}"`);
 }
 
+const SIGV4_KEYS = ["service", "region"];
+
+/**
+ * `sigv4` as exporter options, or undefined for unsigned: `true` is the defaults, `false` or
+ * unset is unsigned, an object may set `service` and `region` only (the Python SDK's rule and
+ * messages).
+ */
+export function sigV4Options(sigv4: RegisterOptions["sigv4"]): SigV4Options | undefined {
+  if (sigv4 === undefined || sigv4 === false) return undefined;
+  if (sigv4 === true) return {};
+  if (sigv4 === null || typeof sigv4 !== "object" || Array.isArray(sigv4)) {
+    throw new Error("sigv4 must be true or an object with 'service' and/or 'region'.");
+  }
+  const unknown = Object.keys(sigv4).filter((k) => !SIGV4_KEYS.includes(k)).sort();
+  if (unknown.length > 0) {
+    throw new Error(`Unknown sigv4 keys ${JSON.stringify(unknown)}. Supported keys: 'service', 'region'.`);
+  }
+  const out: SigV4Options = {};
+  if (sigv4.service) out.service = String(sigv4.service);
+  if (sigv4.region) out.region = String(sigv4.region);
+  return out;
+}
+
 function schemeProtocol(url: string): OtlpProtocol {
   return /^grpcs?:\/\//i.test(url.trim()) ? "grpc" : "http";
 }
@@ -337,6 +427,14 @@ export function resolveSignalProtocol(
   fromCode = false,
 ): OtlpProtocol {
   const option = protocolOption(options.protocol);
+  if (option === "http" && schemeProtocol(url) === "grpc") {
+    const scheme = /^(\w+):/.exec(url.trim())![1].toLowerCase();
+    throw new Error(
+      `Conflicting protocol: endpoint '${url}' (scheme '${scheme}://') implies gRPC but protocol ` +
+        `'${options.protocol}' was specified. Either use protocol 'grpc' or change the endpoint scheme ` +
+        `to 'http://' or 'https://'.`,
+    );
+  }
   if (option) return option;
   if (fromCode && schemeProtocol(url) === "grpc") return "grpc";
   const signalEnv = `OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_PROTOCOL`;
@@ -425,6 +523,18 @@ function hasLogsDestination(options: RegisterOptions): boolean {
 }
 
 let warnedNoLogsDestination = false;
+let warnedSideLogsUnused = false;
+
+/** Logged once per process for a setGlobal: false register() given its own logs destination. */
+export const SIDE_LOGS_UNUSED_MESSAGE =
+  "register({ setGlobal: false }): logExporter / logsEndpoint are not used while another register() " +
+  "pipeline is set up: score() and evaluate() results go to that pipeline's logs.";
+
+function warnSideLogsUnusedOnce(): void {
+  if (warnedSideLogsUnused) return;
+  warnedSideLogsUnused = true;
+  console.warn(`[opensearch-genai-observability-sdk-ts] ${SIDE_LOGS_UNUSED_MESSAGE}`);
+}
 
 function warnNoLogsDestinationOnce(): void {
   if (warnedNoLogsDestination) return;
@@ -438,9 +548,36 @@ function warnNoLogsDestinationOnce(): void {
   );
 }
 
-/** Test hook: let the next register() warn again about a missing logs destination. */
+/** Logged once per process when register() is called again for the globals. */
+export const SECOND_REGISTER_MESSAGE =
+  "register() was already called; the first setup stays active. Call shutdown() on the returned provider and trace.disable() first to replace it, or use setGlobal: false for a separate pipeline.";
+
+let warnedSecondRegister = false;
+
+/**
+ * The provider the first global register() made the global one. Weakly held and compared with
+ * the live global: once the globals are reset (`trace.disable()`), the next register() is a
+ * first one again.
+ */
+let firstGlobal: WeakRef<BasicTracerProvider> | undefined;
+
+/** The OTel tracer provider behind the global proxy. */
+function globalTracerDelegate(): unknown {
+  // The API always hands out its ProxyTracerProvider.
+  return (trace.getTracerProvider() as ProxyTracerProvider).getDelegate();
+}
+
+/** The first global register()'s provider, while it is still the global one. */
+function activeFirstGlobal(): BasicTracerProvider | undefined {
+  const first = firstGlobal?.deref();
+  return first !== undefined && globalTracerDelegate() === first ? first : undefined;
+}
+
+/** Test hook: let the next register() warn again (missing logs destination, second register()). */
 export function resetRegisterWarnings(): void {
   warnedNoLogsDestination = false;
+  warnedSecondRegister = false;
+  warnedSideLogsUnused = false;
 }
 
 /**
@@ -497,14 +634,33 @@ function otelTransport(transport: TransportOptions): { compression: never; timeo
   return { compression: transport.compression as never, timeoutMillis: transport.timeoutMillis };
 }
 
+/**
+ * The setup errors register() throws, without building anything: for a global register() that
+ * returns the first setup, so invalid options fail the same way on every call.
+ */
+function validateOptions(options: RegisterOptions): void {
+  assertSignalEndpointsPaired(options);
+  const sigv4 = sigV4Options(options.sigv4);
+  const check = (signal: OtlpSignal) => {
+    const endpoint = resolveSignalEndpoint(signal, options);
+    transportOptions(signal, options);
+    if (sigv4) requireHttpForSigV4(signal, endpoint);
+  };
+  if (!options.exporter) check("traces");
+  if (options.logs !== false && !options.logExporter && (!options.exporter || hasLogsDestination(options))) {
+    check("logs");
+  }
+}
+
 /** The span exporter register() uses: `exporter`, else one built from the traces endpoint. */
 export async function createSpanExporter(options: RegisterOptions): Promise<SpanExporter> {
   if (options.exporter) return options.exporter;
   const endpoint = resolveSignalEndpoint("traces", options);
   const transport = transportOptions("traces", options);
-  if (options.sigv4) {
+  const sigv4 = sigV4Options(options.sigv4);
+  if (sigv4) {
     requireHttpForSigV4("traces", endpoint);
-    return new AWSSigV4OTLPExporter({ endpoint: endpoint.url, ...options.sigv4, ...transport, headers: options.headers });
+    return new AWSSigV4OTLPExporter({ endpoint: endpoint.url, ...sigv4, ...transport, headers: options.headers });
   }
   if (endpoint.protocol === "grpc") {
     const { OTLPTraceExporter } = await import("@opentelemetry/exporter-trace-otlp-grpc");
@@ -533,9 +689,10 @@ export async function createLogExporter(options: RegisterOptions): Promise<LogRe
   }
   const endpoint = resolveSignalEndpoint("logs", options);
   const transport = transportOptions("logs", options);
-  if (options.sigv4) {
+  const sigv4 = sigV4Options(options.sigv4);
+  if (sigv4) {
     requireHttpForSigV4("logs", endpoint);
-    return new AWSSigV4OTLPLogExporter({ endpoint: endpoint.url, ...options.sigv4, ...transport, headers: options.headers });
+    return new AWSSigV4OTLPLogExporter({ endpoint: endpoint.url, ...sigv4, ...transport, headers: options.headers });
   }
   if (endpoint.protocol === "grpc") {
     const { OTLPLogExporter } = await import("@opentelemetry/exporter-logs-otlp-grpc");
@@ -597,9 +754,10 @@ async function setupLogs(
   if (!setGlobal && previous !== undefined) {
     // A side pipeline next to an existing one leaves the SDK's evaluation-result
     // LoggerProvider (and the global one) alone: score() and evaluate() keep emitting through
-    // it. Its own logs destination, when given, gets a provider chained to its shutdown.
-    if (!options.logExporter && !hasLogsDestination(options)) return null;
-    return newLoggerProvider(options, resourceAttrs);
+    // it, as in the Python SDK, where a set_global=False register() sets up no logs pipeline.
+    // A LoggerProvider of its own would receive nothing, so none is built.
+    if (options.logExporter || options.logsEndpoint) warnSideLogsUnusedOnce();
+    return null;
   }
   const globalIsOurs = previous !== undefined && logs.getLoggerProvider() === previous;
   if (setGlobal && hasGlobalLoggerProvider() && !globalIsOurs) {
@@ -663,42 +821,50 @@ interface InstrumentationLike {
 
 /** One instance per package and class for the process: a second register() must not patch twice. */
 const instrumentations = new Map<string, InstrumentationLike>();
-/** Package#export keys that failed to load or enable: warned about once, not tried again. */
+/** Loads in flight, by package#export key: concurrent calls wait for the same one. */
+const loadingInstrumentations = new Map<string, Promise<InstrumentationLike | undefined>>();
+/** Package#export keys that failed to load or enable: logged once, not tried again. */
 const failedInstrumentations = new Set<string>();
-/** The provider each instrumentation (by package#export key) currently sends its spans to. */
+/**
+ * The live provider each instrumentation (by package#export key) sends its spans to. First
+ * wins: a later call leaves it there, until register()'s provider is shut down.
+ */
 const instrumentationTargets = new Map<string, TracerProvider>();
 
-/** The specifier a Node resolver error names: `Cannot find module 'x'` / `Cannot find package 'x'`. */
-const NODE_MISSING_RE = /Cannot find (?:module|package) ['"]([^'"]+)['"]/;
-
 /**
- * @internal Whether `err` from importing `packageName` means it is not installed: a
- * MODULE_NOT_FOUND / ERR_MODULE_NOT_FOUND error about that package itself. Node quotes the
- * missing specifier; Yarn PnP names it unquoted ("tried to access <package> ..."). A missing
- * dependency of the installed package (another specifier) is a broken install, not this.
+ * @internal Whether `err` from importing an instrumentation is a module that was not found
+ * (MODULE_NOT_FOUND / ERR_MODULE_NOT_FOUND): the package itself, or a module it imports. Like
+ * OpenTelemetry Python's loader, which treats a ModuleNotFoundError as a library that is not
+ * installed whichever module it names, this is a debug message, not an error.
  */
-export function isNotInstalled(err: unknown, packageName: string): boolean {
-  const e = err as { code?: string; message?: string } | undefined;
-  if (e?.code !== "ERR_MODULE_NOT_FOUND" && e?.code !== "MODULE_NOT_FOUND") return false;
-  const message = String(e.message ?? "");
-  const missing = NODE_MISSING_RE.exec(message)?.[1];
-  if (missing !== undefined) return missing === packageName || missing.startsWith(`${packageName}/`);
-  return message.includes(packageName);
+export function isNotInstalled(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
 }
 
 function instrumentationKey(spec: AutoInstrumentationSpec): string {
   return `${spec.packageName}#${spec.exportName}`;
 }
 
-function warnInstrumentation(spec: AutoInstrumentationSpec, reason: string): void {
-  const key = instrumentationKey(spec);
-  if (failedInstrumentations.has(key)) return;
-  failedInstrumentations.add(key);
-  console.warn(
-    `[opensearch-genai-observability-sdk-ts] register(): ${spec.packageName} is installed but was not ` +
-      `enabled: ${reason}. This SDK supports ${spec.packageName} ${spec.supported} (OpenTelemetry JS API 1.9). ` +
-      `Install a supported version, or pass autoInstrument: false and register it yourself.`,
-  );
+/**
+ * An installed instrumentation that failed to load or to instrument: an error, once per process,
+ * with the error (and its stack) when there is one. The levels follow OpenTelemetry's
+ * auto-instrumentation: a library that is not installed is a debug message, a failure an error.
+ */
+function instrumentationFailed(spec: AutoInstrumentationSpec, reason: string, error?: unknown): void {
+  // Called once per package: autoInstrument() skips one that failed, and concurrent calls
+  // share one load.
+  failedInstrumentations.add(instrumentationKey(spec));
+  const message =
+    `[opensearch-genai-observability-sdk-ts] register(): Skipped instrumentor ${spec.packageName}: ${reason}. ` +
+    `This SDK supports ${spec.packageName} ${spec.supported} (OpenTelemetry JS API 1.9). ` +
+    `Install a supported version, or pass autoInstrument: false and register it yourself.`;
+  if (error instanceof Error) console.error(message, error);
+  else console.error(message);
+}
+
+function reasonOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** The `register({ autoInstrument })` option that turns `spec` off, for warnings. */
@@ -761,14 +927,16 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
   try {
     mod = (await import(spec.packageName)) as Record<string, unknown>;
   } catch (err) {
-    if (!isNotInstalled(err, spec.packageName)) {
-      warnInstrumentation(spec, err instanceof Error ? err.message : String(err));
+    if (isNotInstalled(err)) {
+      diag.debug(`Skipped instrumentor ${spec.packageName}: library not importable (${reasonOf(err)})`);
+    } else {
+      instrumentationFailed(spec, `failed to load: ${reasonOf(err)}`, err);
     }
     return undefined;
   }
   const Ctor = mod[spec.exportName] ?? (mod.default as Record<string, unknown> | undefined)?.[spec.exportName];
   if (typeof Ctor !== "function") {
-    warnInstrumentation(spec, `it has no ${spec.exportName} export`);
+    instrumentationFailed(spec, `failed to load: it has no ${spec.exportName} export`);
     return undefined;
   }
   try {
@@ -776,7 +944,7 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
     keepForeignWraps(instrumentation, spec);
     return instrumentation;
   } catch (err) {
-    warnInstrumentation(spec, err instanceof Error ? err.message : String(err));
+    instrumentationFailed(spec, `failed to load: ${reasonOf(err)}`, err);
     return undefined;
   }
 }
@@ -784,10 +952,13 @@ async function loadInstrumentation(spec: AutoInstrumentationSpec): Promise<Instr
 /**
  * Turn on each installed instrumentation of `specs` (default
  * AUTO_INSTRUMENTATIONS) and point it at `provider`. A package that is not
- * installed is skipped silently; one that fails to load (for example a release
- * built for a newer `@opentelemetry/api`) logs a warning naming the supported
- * versions. Each package is instantiated once per process; a later call only
- * switches it to the new provider. Returns the package names that are on.
+ * installed is skipped with a debug message (OTel `diag`); one that fails to load
+ * (for example a release built for a newer `@opentelemetry/api`) or to instrument
+ * logs an error once per process, with the error, naming the supported versions,
+ * and never throws. Each package is instantiated once per process, and the first
+ * call wins: while the provider it sends to is live (a register() provider not shut
+ * down), a later call leaves it there and logs "Already instrumented: <package>" at
+ * debug. Returns the package names that are on.
  *
  * Patching happens when the instrumented library is loaded, so this must run
  * before the library is imported (see https://github.com/opensearch-project/genai-observability-sdk-ts/blob/main/docs/configuration.md#load-order).
@@ -796,41 +967,44 @@ export async function autoInstrument(
   provider: TracerProvider,
   specs: readonly AutoInstrumentationSpec[] = AUTO_INSTRUMENTATIONS,
 ): Promise<string[]> {
-  return enableInstrumentations(provider, specs, true);
-}
-
-/**
- * autoInstrument(), pointing an instrumentation that already sends to another (live) provider
- * at `provider` only when `repoint` is set. register() repoints for the global pipeline only,
- * so a side pipeline (`setGlobal: false`) does not take the process-wide instrumentations.
- */
-async function enableInstrumentations(
-  provider: TracerProvider,
-  specs: readonly AutoInstrumentationSpec[],
-  repoint: boolean,
-): Promise<string[]> {
   const enabled: string[] = [];
   for (const spec of specs) {
     const key = instrumentationKey(spec);
     if (failedInstrumentations.has(key)) continue;
     let instrumentation = instrumentations.get(key);
     if (!instrumentation) {
-      instrumentation = await loadInstrumentation(spec);
+      // One load per package, shared by concurrent calls, so they never make two instances.
+      let loading = loadingInstrumentations.get(key);
+      if (!loading) {
+        loading = loadInstrumentation(spec).then((loaded) => {
+          if (loaded) instrumentations.set(key, loaded);
+          return loaded;
+        });
+        loadingInstrumentations.set(key, loading);
+        // The awaiting callers get a rejection; this cleanup must not leave another unhandled.
+        loading.finally(() => loadingInstrumentations.delete(key)).catch(() => {});
+      }
+      instrumentation = await loading;
       if (!instrumentation) continue;
-      instrumentations.set(key, instrumentation);
+    }
+    // Checked after the load: a concurrent call may have turned it on, or failed to, meanwhile.
+    if (failedInstrumentations.has(key)) continue;
+    if (instrumentation.isEnabled?.() === true && instrumentationTargets.has(key)) {
+      // First wins (OTel Python's BaseInstrumentor is a singleton): it keeps its provider.
+      diag.debug(`Already instrumented: ${spec.packageName}`);
+      enabled.push(spec.packageName);
+      continue;
     }
     try {
       // What registerInstrumentations({ instrumentations, tracerProvider }) does.
-      if (repoint || !instrumentationTargets.has(key)) {
-        instrumentation.setTracerProvider(provider);
-        instrumentationTargets.set(key, provider);
-      }
+      instrumentation.setTracerProvider(provider);
+      instrumentationTargets.set(key, provider);
       if (instrumentation.isEnabled?.() !== true) instrumentation.enable();
     } catch (err) {
       // A patch error (an incompatible, already loaded library) must not fail register().
       instrumentations.delete(key);
       instrumentationTargets.delete(key);
-      warnInstrumentation(spec, err instanceof Error ? err.message : String(err));
+      instrumentationFailed(spec, `failed to instrument: ${reasonOf(err)}`, err);
       continue;
     }
     enabled.push(spec.packageName);
@@ -889,18 +1063,38 @@ async function enableInstrumentations(
 export async function register(
   options: RegisterOptions = {},
 ): Promise<BasicTracerProvider> {
+  if (options.setGlobal ?? true) {
+    const first = activeFirstGlobal();
+    if (first !== undefined) {
+      // Invalid options still throw, as on a first call.
+      validateOptions(options);
+      // OpenTelemetry's "first wins": nothing new is built, exported or instrumented.
+      if (!warnedSecondRegister) {
+        warnedSecondRegister = true;
+        console.warn(`[opensearch-genai-observability-sdk-ts] ${SECOND_REGISTER_MESSAGE}`);
+      }
+      return first;
+    }
+  }
   assertSignalEndpointsPaired(options);
   if (options.endpoint) assertBaseUrl(options.endpoint, "endpoint");
   // Only the global pipeline sets the agent defaults: a setGlobal: false side pipeline keeps them.
   if (options.setGlobal ?? true) setAgentDefaults(options.agentName, options.agentVersion);
 
+  // Config errors fail at setup.
+  sigV4Options(options.sigv4);
   const serviceName =
-    options.serviceName ?? options.projectName ?? "unknown_service";
+    options.serviceName ??
+    options.projectName ??
+    (process.env.OTEL_SERVICE_NAME || undefined) ??
+    (process.env.OPENSEARCH_PROJECT || undefined) ??
+    "unknown_service";
   const resourceAttrs: Record<string, string> = {
     "service.name": serviceName,
   };
-  if (options.serviceVersion) {
-    resourceAttrs["service.version"] = options.serviceVersion;
+  const serviceVersion = options.serviceVersion || process.env.OTEL_SERVICE_VERSION;
+  if (serviceVersion) {
+    resourceAttrs["service.version"] = serviceVersion;
   }
 
   const resource = new Resource(resourceAttrs);
@@ -914,12 +1108,16 @@ export async function register(
       : new BatchSpanProcessor(exporter);
   // Stamps test.* ids on agent root spans while evaluate() runs a test case.
   installTestCaseProcessor(provider);
+  // Copies propagateAttributes() attributes (and, opted in, accepted baggage entries) onto spans.
+  provider.addSpanProcessor(new PropagatedAttributesProcessor(options.baggageKeyPredicate));
   provider.addSpanProcessor(processor);
 
   const setGlobal = options.setGlobal ?? true;
   if (setGlobal) {
     ensureContextManager();
     provider.register();
+    // OTel keeps a global it already has (an app's NodeSDK, say): remember ours only when set.
+    if (globalTracerDelegate() === provider) firstGlobal = new WeakRef(provider);
   }
 
   const loggerProvider = await setupLogs(
@@ -937,17 +1135,24 @@ export async function register(
     for (const [key, target] of instrumentationTargets) {
       if (target === provider) instrumentationTargets.delete(key);
     }
+    // A shut-down provider is no first setup: the next register() builds a new one. Our global
+    // is removed too (as the logs pipeline's is), so that one can become the global.
+    if (firstGlobal?.deref() === provider) {
+      firstGlobal = undefined;
+      if (globalTracerDelegate() === provider) trace.disable();
+    }
     await shutdownProvider();
   };
 
   const specs = instrumentationsFor(options.autoInstrument);
   if (specs.length > 0) {
     try {
-      // The process-wide instrumentations follow the global pipeline, or the first one.
-      await enableInstrumentations(provider, specs, setGlobal);
+      // The process-wide instrumentations stay with the live pipeline that turned them on
+      // first, also a setGlobal: false one.
+      await autoInstrument(provider, specs);
     } catch (err) {
-      // autoInstrument() warns per package; this only guards register() itself.
-      console.warn(
+      // autoInstrument() logs per package; this only guards register() itself.
+      console.error(
         `[opensearch-genai-observability-sdk-ts] register(): auto-instrumentation failed and was skipped: ${
           err instanceof Error ? err.message : String(err)
         }`,
