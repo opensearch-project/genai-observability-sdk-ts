@@ -293,7 +293,8 @@ describe.skipIf(EXAMPLE !== 'evals/native')('evals/native', () => {
       const ids = traffic.map((r) => r.traceId);
       const judged = await waitFor(() => retriever.findEvaluatedTraceIds(ids), (s) => s.size === ids.length, { ...WAIT, what: 'the online results' });
       expect([...judged].sort()).toEqual([...ids].sort());
-      const online = (await resultsOf(service)).filter((r) => ids.includes(String(r['traceId'])));
+      // The online job may export as a service of its own: read the results by trace.
+      const online = await search(EVALUATION_INDEX, { terms: { traceId: ids } }, 1000);
       expect(online.length).toBeGreaterThanOrEqual(ids.length);
       for (const r of online) expect(attrs(r)['test.suite.run.id']).toBeUndefined();
       for (const root of traffic) expect(attrs(root.raw)['test.suite.run.id']).toBeUndefined();
@@ -340,7 +341,8 @@ describe.skipIf(EXAMPLE !== 'end-to-end/strands-observability-agent')('end-to-en
         { ...WAIT, what: 'the online results' },
       );
       expect(judged.size).toBe(ids.length);
-      const online = (await resultsOf(service)).filter((r) => ids.includes(String(r['traceId'])));
+      // The online job may export as a service of its own: read the results by trace.
+      const online = await search(EVALUATION_INDEX, { terms: { traceId: ids } }, 1000);
       for (const r of online) expect(attrs(r)['test.suite.run.id']).toBeUndefined();
     },
     TIMEOUT,
