@@ -638,7 +638,7 @@ const pplSource = (index: string) =>
     .map(fld)
     .join(',')}`;
 
-/** @internal A PPL string literal. */
+/** @internal A PPL string literal: a backslash and a quote are each escaped by a backslash, as in Python. */
 export function pplQuote(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }

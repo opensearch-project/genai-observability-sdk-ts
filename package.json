@@ -51,7 +51,7 @@
     "node": "^18.19.0 || >=20.6.0"
   },
   "dependencies": {
-    "@grpc/grpc-js": "^1.14.4",
+    "@grpc/grpc-js": "^1.14.5",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/api-logs": "^0.223.0",
     "@opentelemetry/context-async-hooks": "^2.6.1",
@@ -99,15 +99,15 @@
   },
   "pnpm": {
     "overrides": {
-      "protobufjs": "^7.6.3",
+      "protobufjs": "^7.6.5",
       "@protobufjs/utf8": "^1.1.1",
-      "@grpc/grpc-js": "^1.14.4",
+      "@grpc/grpc-js": "^1.14.5",
       "vite": "^7.3.5",
       "esbuild": "^0.28.1",
       "vitest": "^3.2.6",
       "postcss": "^8.5.10",
       "js-yaml": "^4.2.0",
-      "fast-xml-parser": "^5.7.0",
+      "fast-xml-parser": "^5.12.1",
       "fast-xml-builder": "^1.1.7"
     }
   }
