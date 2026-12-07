@@ -11,18 +11,21 @@
  *
  * Prerequisites:
  * - AWS credentials configured (via env vars, profile, or IAM role)
- * - An OSIS traces pipeline and an OSIS logs pipeline
+ * - An OSIS traces pipeline and an OSIS logs pipeline: set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+ *   and OTEL_EXPORTER_OTLP_LOGS_ENDPOINT to their URLs (and AWS_REGION to their region)
  * - `@aws-sdk/credential-providers` and `aws4` (optional dependencies of this
  *   package, installed by default unless you omit optional dependencies)
  */
 
 import { register, observe, Op, enrich } from '../../src/index.js';
 
-await register({
+const region = process.env.AWS_REGION ?? 'us-east-1';
+const provider = await register({
   serviceName: 'my-llm-app',
-  tracesEndpoint: 'https://your-traces-pipeline.us-east-1.osis.amazonaws.com/v1/traces',
-  logsEndpoint: 'https://your-logs-pipeline.us-east-1.osis.amazonaws.com/v1/logs',
-  sigv4: { service: 'osis', region: 'us-east-1' },
+  tracesEndpoint:
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ?? `https://your-traces-pipeline.${region}.osis.amazonaws.com/v1/traces`,
+  logsEndpoint: process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT ?? `https://your-logs-pipeline.${region}.osis.amazonaws.com/v1/logs`,
+  sigv4: { service: 'osis', region },
   autoInstrument: false,
 });
 
@@ -38,4 +41,6 @@ const chat = observe({ name: 'bedrock-chat', op: Op.CHAT }, function (prompt: st
 });
 
 console.log(chat('Tell me about OpenSearch'));
+// Send the spans before the process exits.
+await provider.shutdown();
 console.log('Trace sent to AWS OSIS pipeline with SigV4 auth!');

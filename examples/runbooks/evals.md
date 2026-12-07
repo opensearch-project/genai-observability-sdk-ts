@@ -87,16 +87,16 @@ const retriever = new OpenSearchTraceRetriever({
   verifyCerts: false, // local self-signed certificate only
 });
 
-const since = new Date(Date.now() - 60 * 60 * 1000);
-// The filters run after maxResults: keep the page large so offline runs don't push real traffic out
-const roots = (await retriever.listRootSpans({ services: ["travel-assistant-evals-native-ts"], since, maxResults: 500 }))
-  .filter(
-    (r) =>
-      r.agentName === "travel_assistant" && // not a traced judge's own chat traces
-      !("test.suite.run.id" in ((r.raw.attributes ?? {}) as Record<string, unknown>)) && // not offline runs
-      r.inputMessages.length > 0 &&
-      r.outputMessages.length > 0,
-  );
+// This agent's traces of the last hour. The filters run on the server; offline evaluate()
+// runs (test.suite.run.id) are left out by default.
+const roots = (
+  await retriever.listRootSpans({
+    services: ["travel-assistant-evals-native-ts"],
+    agentName: "travel_assistant", // not a traced judge's own chat traces
+    fromTime: new Date(Date.now() - 60 * 60 * 1000),
+    maxResults: 100,
+  })
+).filter((r) => r.inputMessages.length > 0 && r.outputMessages.length > 0);
 const done = await retriever.findEvaluatedTraceIds(roots.map((r) => r.traceId), { evaluator: "travel_plan_judge" });
 
 for (const root of roots.filter((r) => !done.has(r.traceId))) {
@@ -140,7 +140,7 @@ score({
 });
 ```
 
-The eval-library integrations (DeepEval, RAGAS, MLflow, pytest) are Python libraries: see the [Python SDK examples](https://github.com/opensearch-project/genai-observability-sdk-py/tree/main/examples). Their results land in the same index as this SDK's and show up on the same pages. Pre-computed results without a library: [basics/07_benchmarks.ts](../basics/07_benchmarks.ts).
+The eval-library integrations (DeepEval, RAGAS, MLflow, pytest) are Python libraries: see the [Python SDK examples](https://github.com/opensearch-project/genai-observability-sdk-py/tree/main/examples). Their results land in the same index as this SDK's and show up on the same pages. Pre-computed results without a library: [basics/07_benchmarks.ts](../basics/07_benchmarks.ts) and [basics/08_upload_benchmark_results.ts](../basics/08_upload_benchmark_results.ts).
 
 ## 6. Verify the results
 

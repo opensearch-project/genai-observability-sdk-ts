@@ -8,7 +8,8 @@
  * traces and evaluation results land):
  *
  *   OPENSEARCH_URL          default https://localhost:9200
- *   OPENSEARCH_USERNAME     basic auth user (default admin when a password is set)
+ *   OPENSEARCH_USER         basic auth user (default admin when a password is set;
+ *                           OPENSEARCH_USERNAME is read too)
  *   OPENSEARCH_PASSWORD     basic auth password
  *   OPENSEARCH_VERIFY_CERTS default false for https://localhost, else true
  *   AWS_REGION              region for Bedrock (default us-west-2)
@@ -62,7 +63,7 @@ export function verifyCerts(): boolean {
 export function opensearchAuth(): { username: string; password: string } | undefined {
   const password = process.env.OPENSEARCH_PASSWORD;
   if (!password) return undefined;
-  return { username: process.env.OPENSEARCH_USERNAME ?? 'admin', password };
+  return { username: process.env.OPENSEARCH_USER ?? process.env.OPENSEARCH_USERNAME ?? 'admin', password };
 }
 
 let client: Client | undefined;

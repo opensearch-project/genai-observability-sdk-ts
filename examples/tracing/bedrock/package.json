@@ -9,16 +9,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.1169.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1186.0",
     "@opensearch-project/genai-observability-sdk-ts": "^0.2.0",
     "@opentelemetry/api": "~1.9.0",
     "@opentelemetry/instrumentation": "~0.223.0",
     "@opentelemetry/instrumentation-aws-sdk": "~0.78.0"
   },
   "devDependencies": {
-    "@types/node": "^20.17.0",
-    "tsx": "^4.19.0",
-    "typescript": "^5.7.0"
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
   },
   "overrides": {
     "@opentelemetry/api": "$@opentelemetry/api"

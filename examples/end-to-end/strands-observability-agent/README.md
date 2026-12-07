@@ -48,7 +48,7 @@ cd examples/end-to-end/strands-observability-agent
 npm install
 
 export OPENSEARCH_URL=https://localhost:9200
-export OPENSEARCH_USERNAME=admin
+export OPENSEARCH_USER=admin
 export OPENSEARCH_PASSWORD='<from observability-stack/.env>'   # single quotes: it has symbols
 export AWS_REGION=us-west-2                                    # plus your AWS credentials / AWS_PROFILE
 ```
@@ -60,7 +60,7 @@ To try an unreleased SDK from a clone of this repository, build and pack it (`pn
 | Env var | Default | Meaning |
 |---|---|---|
 | `OPENSEARCH_URL` | `https://localhost:9200` | The cluster the agent reads, and the online evaluator samples from |
-| `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth |
+| `OPENSEARCH_USER` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth (`OPENSEARCH_USERNAME` is read too) |
 | `OPENSEARCH_VERIFY_CERTS` | `false` for localhost, else `true` | TLS verification (the local stack is self-signed) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Where traces and evaluation events go (`register()` defaults) |
 | `MODEL_PROVIDER` | `bedrock` | `bedrock`, `openai` or `anthropic` (Strands model providers) |

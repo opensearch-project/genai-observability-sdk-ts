@@ -1,5 +1,7 @@
 # Examples
 
+> **SDK version.** The examples use the current API of this repository: the reads `getTrace()`, `getSession()`, `listSpans()`, `listTraces()`, `listSessions()` and the server-side `listRootSpans()` filters with `fromTime` / `toTime`, `Benchmark.case()`, and the `scored` case status with `passRate`. The published `0.2.0` does not have them yet: until the next release, install the SDK from this checkout (see [How to run](#how-to-run)).
+
 Examples for the OpenSearch GenAI observability SDK for TypeScript: tracing an agent with `register()`, and evaluating it offline (`evaluate()`, `Benchmark`) and online (`score()` on traces read back with `OpenSearchTraceRetriever`).
 
 New here? Follow the runbooks:
@@ -37,7 +39,7 @@ Eval-library integrations (DeepEval, RAGAS, MLflow, pytest) are Python libraries
 examples/
   README.md        this file
   runbooks/        step-by-step guides: tracing.md, evals.md
-  basics/          numbered SDK basics (01_ to 07_)
+  basics/          numbered SDK basics (01_ to 09_)
   shared/          travel_data.json and test_suite.jsonl for the travel assistant
   tracing/<name>/  one travel assistant per framework: README.md, agent.ts, package.json
   evals/native/    offline and online evals with this SDK only
@@ -65,5 +67,19 @@ The Strands folders ship an `.npmrc` with `legacy-peer-deps=true`: Strands decla
 To run against the SDK in this checkout instead of the npm release, build and pack it (`pnpm install && pnpm build && npm pack` in the repository root) and run `npm install --no-save <path to the .tgz>` in the example folder (it installs the other dependencies too).
 
 The basics import the SDK from `../../src`, so run them from a clone of this repository: `pnpm install`, then `npx tsx examples/basics/01_tracing_basics.ts`.
+
+Some dependency findings cannot be fixed in the examples yet (a framework caps the fixed version): see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
+
+## Smoke tests
+
+The `Examples` workflow (`.github/workflows/examples.yml`) installs each example folder on its own, with the SDK built from the checkout, and runs it against fake services on `127.0.0.1` ([`tests/examples_smoke.test.ts`](../tests/examples_smoke.test.ts)): an OTLP receiver, a scripted model that speaks the Bedrock Converse (and ConverseStream), OpenAI Chat Completions and Anthropic Messages APIs, and an OpenSearch stand-in that answers the retriever's PPL reads from the spans it received. No model is called and nothing leaves the machine; the examples only see standard endpoint variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `OPENAI_BASE_URL`, `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `OPENSEARCH_URL`). Each test checks that the example finishes and that the expected spans (`invoke_agent travel_assistant` with `chat` and `execute_tool` spans) or evaluation results arrived. To run one locally:
+
+```bash
+pnpm install && pnpm build && pnpm pack --pack-destination /tmp
+cd examples/tracing/strands && npm install && npm install --no-save /tmp/opensearch-project-genai-observability-sdk-ts-*.tgz && cd -
+EXAMPLE=tracing/strands pnpm vitest run tests/examples_smoke.test.ts
+```
+
+For `EXAMPLE=basics`, skip the folder install and have `tsx` on `PATH` (`npm install --global tsx`).
 
 Then open Agent Traces at `http://localhost:5601/app/agentTraces`, and evaluations at `http://localhost:5601/app/agentTraces/evaluations`. The runbooks show the OpenSearch queries that check the data arrived.

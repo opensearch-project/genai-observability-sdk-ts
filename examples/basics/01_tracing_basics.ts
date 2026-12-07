@@ -10,8 +10,8 @@
 
 import { observe, withObserve, Op, enrich, register } from '../../src/index.js';
 
-// Register the SDK (uses default endpoint)
-await register({
+// OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+const provider = await register({
   serviceName: 'tracing-basics-example',
   batch: false,
   autoInstrument: false,
@@ -67,4 +67,6 @@ const searchTool = observe(
 
 console.log(searchTool('TypeScript observability'));
 
+// Send the spans before the process exits.
+await provider.shutdown();
 console.log('Done! Traces have been created.');

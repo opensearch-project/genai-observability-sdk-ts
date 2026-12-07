@@ -7,13 +7,12 @@
  * Demonstrates using the OpenSearchTraceRetriever to fetch traces
  * from OpenSearch and the evaluate() function for benchmarking.
  *
- * Prerequisites:
- * - npm install @opensearch-project/opensearch
- * - A running OpenSearch cluster with trace data
+ * Prerequisites for part 2:
+ * - @opensearch-project/opensearch (an optional dependency of this package)
+ * - A running OpenSearch cluster with the trace data (OPENSEARCH_PASSWORD, OPENSEARCH_URL)
  */
 
-import { Op, evaluate, register, withObserve } from '../../src/index.js';
-// import { score } from '../../src/index.js'; // used in the commented retrieval section
+import { OpenSearchTraceRetriever, Op, evaluate, register, score, withObserve } from '../../src/index.js';
 import type { EvalScore } from '../../src/index.js';
 
 const provider = await register({
@@ -64,57 +63,60 @@ for (const [name, scoreSummary] of Object.entries(result.summary.scores)) {
   console.log(`  ${name}: avg=${scoreSummary.avg.toFixed(2)}, min=${scoreSummary.min.toFixed(2)}, max=${scoreSummary.max.toFixed(2)}`);
 }
 
-// 2. OpenSearchTraceRetriever usage (requires OpenSearch connection)
-// Uncomment the following if you have an OpenSearch cluster:
-//
-// import { OpenSearchTraceRetriever } from '../../src/index.js';
-//
-// const retriever = new OpenSearchTraceRetriever({
-//   host: 'https://localhost:9200',
-//   auth: { username: 'admin', password: 'admin' },
-//   verifyCerts: false,
-// });
-//
-// // Get every span of a conversation's traces (or of one trace, by trace ID)
-// const session = await retriever.getTraces('session-123');
-// console.log(`Found ${session.traces.length} traces`);
-// for (const trace of session.traces) {
-//   console.log(`  Trace ${trace.traceId}: ${trace.spans.length} spans`);
-// }
-//
-// // List the agent roots of recent traces, one per trace: the span marked
-// // derived.gen_ai.is_root (for example the agent span below an HTTP handler), or
-// // a parentless invoke_agent / create_agent span
-// const rootSpans = await retriever.listRootSpans({
-//   since: new Date(Date.now() - 60 * 60 * 1000), // last hour
-//   maxResults: 10,
-// });
-// console.log(`Found ${rootSpans.length} root spans`);
-//
-// // Skip traces that already have results. This throws on auth or connection
-// // errors (only a missing evaluation index means "none evaluated"), so a
-// // failed lookup never re-runs the judges and writes duplicate results.
-// // { evaluator } counts only this judge's results.
-// const evaluated = await retriever.findEvaluatedTraceIds(session.traces.map((t) => t.traceId), {
-//   evaluator: 'helpfulness_judge',
-// });
-//
-// // Write scores back: one gen_ai.evaluation.result event per evaluated span,
-// // parented to that span (exported over OTLP logs to otel-v1-genai-evaluation)
-// for (const trace of session.traces.filter((t) => !evaluated.has(t.traceId))) {
-//   for (const span of trace.spans.filter((s) => s.operationName === 'invoke_agent')) {
-//     score({
-//       name: 'helpfulness',
-//       value: 0.8,
-//       traceId: span.traceId,
-//       spanId: span.spanId,
-//       agentName: span.agentName,
-//       agentVersion: span.agentVersion || undefined,
-//       evaluator: 'helpfulness_judge',
-//       evaluatorType: 'llm_judge',
-//     });
-//   }
-// }
+// 2. Read traces back with OpenSearchTraceRetriever and score them (online evaluation).
+//    Needs an OpenSearch cluster with the trace data: set OPENSEARCH_PASSWORD (and
+//    OPENSEARCH_URL, OPENSEARCH_USER, OPENSEARCH_VERIFY_CERTS=true for a real certificate).
+// A production run to read back: the evaluate() cases above are offline runs (their root
+// spans carry test.suite.run.id), which listRootSpans() leaves out by default.
+withObserve('qa-agent', { op: Op.INVOKE_AGENT }, () => 'The answer to "production question" is 42.');
+await provider.forceFlush();
+
+const password = process.env.OPENSEARCH_PASSWORD;
+if (!password) {
+  console.log('\nSet OPENSEARCH_PASSWORD to read the traces back and score them.');
+} else {
+  const retriever = new OpenSearchTraceRetriever({
+    host: process.env.OPENSEARCH_URL ?? 'https://localhost:9200',
+    auth: { username: process.env.OPENSEARCH_USER ?? 'admin', password },
+    // Off for the local stack's self-signed certificate
+    verifyCerts: ['1', 'true', 'yes'].includes((process.env.OPENSEARCH_VERIFY_CERTS ?? '').toLowerCase()),
+    // Reads go through PPL by default; queryLanguage: 'dsl' for a cluster without the SQL plugin.
+  });
+
+  // The agent roots of the last hour, one per trace, newest first (span ingestion can take a
+  // few seconds: run the example again if this one is not there yet).
+  const roots = await retriever.listRootSpans({
+    services: ['eval-example'],
+    fromTime: new Date(Date.now() - 60 * 60 * 1000),
+    maxResults: 5,
+  });
+  console.log(`\nFound ${roots.length} recent agent traces`);
+
+  // Skip traces this evaluator already scored. This throws on auth or connection errors
+  // (only a missing evaluation index means "none evaluated"), so a failed lookup never
+  // re-runs the judges and writes duplicate results.
+  const evaluated = await retriever.findEvaluatedTraceIds(
+    roots.map((r) => r.traceId),
+    { evaluator: 'manual_review' },
+  );
+  for (const root of roots.filter((r) => !evaluated.has(r.traceId))) {
+    // The whole trace, earliest span first (getSession(id) reads a conversation's traces).
+    const trace = await retriever.getTrace(root.traceId);
+    console.log(`  trace ${root.traceId}: ${trace?.spans.length ?? 0} spans`);
+    // One gen_ai.evaluation.result event, parented to the agent's root span
+    score({
+      name: 'helpfulness',
+      value: 0.8,
+      label: 'pass',
+      traceId: root.traceId,
+      spanId: root.spanId,
+      agentName: root.agentName || undefined,
+      agentVersion: root.agentVersion || undefined,
+      evaluator: 'manual_review',
+      evaluatorType: 'human',
+    });
+  }
+}
 
 // Flush spans and evaluation events
 await provider.shutdown();

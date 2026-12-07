@@ -86,9 +86,14 @@ for (const [version, prompt] of Object.entries(PROMPTS)) {
     runName: `${version} prompt`,
     runDescription: `System prompt ${version}: ${prompt}`,
   });
-  console.log(`${result.summary.runName}: ${result.summary.passCount} pass, ${result.summary.failCount} fail`);
+  const { summary } = result;
+  // A case with a verdict passes or fails; scores without a threshold or label leave it "scored".
+  const rate = summary.passRate === undefined ? 'n/a' : `${(summary.passRate * 100).toFixed(0)}%`;
+  console.log(
+    `${summary.runName}: ${summary.passCount} pass, ${summary.failCount} fail, ${summary.scoredCount} scored, pass rate ${rate}`,
+  );
   for (const c of result.cases) {
-    console.log(`  ${c.caseId.padEnd(14)} ${c.resultStatus.padEnd(5)} ${JSON.stringify(c.scores)}  trace ${c.traceId}`);
+    console.log(`  ${c.caseId.padEnd(14)} ${c.resultStatus.padEnd(6)} ${JSON.stringify(c.scores)}  trace ${c.traceId}`);
   }
 }
 

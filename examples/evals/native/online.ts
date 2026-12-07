@@ -6,7 +6,8 @@
  *
  *   OPENSEARCH_PASSWORD=<password> npx tsx online.ts
  *
- * Lists the agent root spans of the last hour with OpenSearchTraceRetriever, skips
+ * Lists the agent root spans of the last hour with OpenSearchTraceRetriever (PPL, the
+ * default; queryLanguage: 'dsl' for a cluster without the SQL plugin), skips
  * traces the judge already scored, reads each trace's tool spans, then sends
  * score() results parented to the agent's root span. Online results have no
  * test.suite.run.id. Run `npx tsx traffic.ts` first to have traces to judge.
@@ -41,18 +42,15 @@ const retriever = new OpenSearchTraceRetriever({
   verifyCerts: ['1', 'true', 'yes'].includes((process.env.OPENSEARCH_VERIFY_CERTS ?? '').toLowerCase()),
 });
 
-// The filters run on the client, after maxResults: keep the page large, or offline runs
-// (agent cases and judge calls) can push real traffic out of it.
-const roots = (
-  await retriever.listRootSpans({
-    services: [SERVICE_NAME],
-    since: new Date(Date.now() - 60 * 60 * 1000),
-    maxResults: 500,
-  })
-).filter(
-  // This agent's online runs only: not the judge's own chat traces, not the offline cases
-  (r) => r.agentName === AGENT_NAME && !('test.suite.run.id' in ((r.raw.attributes ?? {}) as object)),
-);
+// This agent's online traffic of the last hour. The filters run on the server: offline
+// evaluate() runs (test.suite.run.id) are left out by default, and agentName leaves out the
+// judge's own chat spans.
+const roots = await retriever.listRootSpans({
+  services: [SERVICE_NAME],
+  agentName: AGENT_NAME,
+  fromTime: new Date(Date.now() - 60 * 60 * 1000),
+  maxResults: 100,
+});
 const done = await retriever.findEvaluatedTraceIds(
   roots.map((r) => r.traceId),
   { evaluator: JUDGE_NAME },
@@ -63,7 +61,7 @@ console.log(`${roots.length} recent traces, ${done.size} already judged, ${todo.
 for (const root of todo) {
   const question = root.inputMessages.at(-1)!.content;
   const answer = root.outputMessages.at(-1)!.content;
-  const spans = (await retriever.getTraces(root.traceId)).traces[0]?.spans ?? [];
+  const spans = (await retriever.getTrace(root.traceId))?.spans ?? [];
   const toolSpans = spans.filter((s) => s.operationName === 'execute_tool');
   const tools = [...new Set(toolSpans.map((s) => s.toolName))].sort();
   const toolResults = toolSpans.map((s) => `${s.toolName}: ${s.toolCallResult}`).join('; ');
