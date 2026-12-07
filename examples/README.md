@@ -82,4 +82,23 @@ EXAMPLE=tracing/strands pnpm vitest run tests/examples_smoke.test.ts
 
 For `EXAMPLE=basics`, skip the folder install and have `tsx` on `PATH` (`npm install --global tsx`).
 
+## Tests against the stack
+
+The same workflow runs every example folder against the integration stack too
+([`integration/examples.test.ts`](../integration/examples.test.ts)): real OTLP export to the OTel
+Collector and Data Prepper, real OpenSearch, and only the model scripted, as in the smoke tests.
+Each test reads what the example sent back through the SDK's retriever (`listRootSpans()`,
+`getTrace()`, `listSpans()`, `findEvaluatedTraceIds()`) and the evaluation index: the travel
+assistant's trace with `gen_ai.agent.name`, `gen_ai.request.model` on its `chat` spans and
+`gen_ai.tool.name` on its tool spans; for the eval examples, the results per case and scorer with
+`test.suite.*` / `test.case.*`, on agent root spans stamped with the same ids, and online results
+on traffic traces without them. To run one locally (Docker needed):
+
+```bash
+docker compose -p sdkts-it -f integration/docker-compose.yml up -d --wait
+pnpm install && pnpm build && pnpm pack --pack-destination /tmp
+cd examples/tracing/strands && npm install && npm install --no-save /tmp/opensearch-project-genai-observability-sdk-ts-*.tgz && cd -
+EXAMPLE=tracing/strands pnpm vitest run --config vitest.integration.config.ts integration/examples.test.ts
+```
+
 Then open Agent Traces at `http://localhost:5601/app/agentTraces`, and evaluations at `http://localhost:5601/app/agentTraces/evaluations`. The runbooks show the OpenSearch queries that check the data arrived.
