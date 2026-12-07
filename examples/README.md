@@ -62,13 +62,13 @@ npm install
 npx tsx agent.ts                     # the folder's README has the exact command
 ```
 
-The Strands folders ship an `.npmrc` with `legacy-peer-deps=true`: Strands declares optional OpenTelemetry JS 2.x peers and the SDK is on 1.x, so a plain `npm install` fails with `ERESOLVE` without it.
+The Strands folders ship an `.npmrc` with `legacy-peer-deps=true`: Strands declares optional OpenTelemetry JS 2.x peers, and the SDK release on npm (0.2.0) is on 1.x, so a plain `npm install` fails with `ERESOLVE` without it. The SDK in this checkout is on OpenTelemetry JS 2.x and resolves without the flag; it goes once that release is published.
 
 To run against the SDK in this checkout instead of the npm release, build and pack it (`pnpm install && pnpm build && npm pack` in the repository root) and run `npm install --no-save <path to the .tgz>` in the example folder (it installs the other dependencies too).
 
 The basics import the SDK from `../../src`, so run them from a clone of this repository: `pnpm install`, then `npx tsx examples/basics/01_tracing_basics.ts`.
 
-Some dependency findings cannot be fixed in the examples yet (a framework caps the fixed version): see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
+`tracing/openai-agents` overrides `tar` to 8 (`overrides` in its `package.json`): `@openai/agents-core` pins `tar` 7.5.22, which has advisories fixed in 8; the Agents SDK uses `tar` only in its Docker sandbox, which the example does not use.
 
 ## Smoke tests
 

@@ -23,6 +23,7 @@
     "typescript": "^5.9.3"
   },
   "overrides": {
-    "@opentelemetry/api": "$@opentelemetry/api"
+    "@opentelemetry/api": "$@opentelemetry/api",
+    "tar": "^8.1.5"
   }
 }
