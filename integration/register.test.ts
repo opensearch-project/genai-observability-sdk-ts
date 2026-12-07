@@ -13,6 +13,7 @@ import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import type { BasicTracerProvider } from '../src/provider.js';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Op, register, score, withObserve, type RegisterOptions } from '../src/index.js';
@@ -190,7 +191,7 @@ describe('register() from code', () => {
     const resource = memory.getFinishedLogRecords()[0].resource;
     expect(resource.getRawAttributes()).toEqual([['service.name', service], ['service.version', '2.0.0']]);
     expect(resource.merge(null)).toBe(resource);
-    expect(resource.merge({ attributes: { 'deployment.environment': 'it' } } as never).attributes).toEqual({
+    expect(resource.merge(resourceFromAttributes({ 'deployment.environment': 'it' })).attributes).toEqual({
       'service.name': service,
       'service.version': '2.0.0',
       'deployment.environment': 'it',

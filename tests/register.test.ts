@@ -1094,3 +1094,24 @@ describe('register - logs pipeline for evaluation events', () => {
     await provider.shutdown();
   });
 });
+
+describe('register() with batch: false (OTel JS 2.x SimpleSpanProcessor)', () => {
+  it('UT-REG-019 forceFlush() resolves after a failed span export, as with OTel JS 1.x; a failing exporter flush rejects', async () => {
+    let flushError: Error | undefined;
+    const failing = {
+      export: (_spans: unknown, done: (r: { code: number; error?: Error }) => void) => done({ code: 1, error: new Error('export refused') }),
+      shutdown: async () => {},
+      forceFlush: async () => {
+        if (flushError) throw flushError;
+      },
+    };
+    const provider = await register({ exporter: failing, batch: false, setGlobal: false, logs: false, autoInstrument: false });
+    provider.getTracer('t').startSpan('s').end();
+    await expect(provider.forceFlush()).resolves.toBeUndefined();
+    flushError = new Error('flush failed');
+    // TracerProvider.forceFlush() rejects with the processors' errors (OTel JS 1.x and 2.x).
+    await expect(provider.forceFlush()).rejects.toEqual([expect.objectContaining({ message: 'flush failed' })]);
+    flushError = undefined;
+    await provider.shutdown();
+  });
+});

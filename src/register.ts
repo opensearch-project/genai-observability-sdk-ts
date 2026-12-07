@@ -4,6 +4,20 @@
 import { diag, trace, type ProxyTracerProvider, type TracerProvider } from "@opentelemetry/api";
 import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
 import { SimpleSpanProcessor, BatchSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace";
+
+/**
+ * SimpleSpanProcessor whose forceFlush() does not reject for a span export that failed, as with
+ * OpenTelemetry JS 1.x: the failure is reported to the OTel error handler when it happens.
+ * OpenTelemetry JS 2.x rethrows it from forceFlush(); a failing exporter.forceFlush() still does.
+ */
+class SettledSimpleSpanProcessor extends SimpleSpanProcessor {
+  override async forceFlush(): Promise<void> {
+    // The 2.x processor's set of in-flight exports (tests/provider.test.ts pins it).
+    const pending = (this as unknown as { _pendingExports: Set<Promise<unknown>> })._pendingExports;
+    await Promise.allSettled(Array.from(pending));
+    await super.forceFlush();
+  }
+}
 import { logs } from "@opentelemetry/api-logs";
 import {
   LoggerProvider,
@@ -1085,7 +1099,7 @@ export async function register(
 
   const processor =
     options.batch === false
-      ? new SimpleSpanProcessor({ exporter })
+      ? new SettledSimpleSpanProcessor({ exporter })
       : new BatchSpanProcessor({ exporter });
   // Stamps test.* ids on agent root spans while evaluate() runs a test case.
   installTestCaseProcessor(provider);
