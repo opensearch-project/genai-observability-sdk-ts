@@ -9,7 +9,7 @@
 
 import { createServer, request as httpRequest } from 'node:http';
 import { Client } from '@opensearch-project/opensearch';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { context, trace } from '@opentelemetry/api';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { enrich, observe, Op, OpenSearchTraceRetriever, register } from '../src/index.js';

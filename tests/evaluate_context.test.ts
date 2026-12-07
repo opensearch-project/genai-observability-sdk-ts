@@ -5,7 +5,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { context, trace } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { evaluate } from '../src/benchmark.js';
 import { withObserve, Op } from '../src/observe.js';
 import { TestCaseSpanProcessor } from '../src/testcase.js';
@@ -17,7 +18,7 @@ function setup(): InMemorySpanExporter {
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider();
   provider.addSpanProcessor(new TestCaseSpanProcessor());
-  provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+  provider.addSpanProcessor(new SimpleSpanProcessor({ exporter: exporter }));
   provider.register();
   return exporter;
 }
@@ -47,7 +48,7 @@ describe('evaluate() context manager', () => {
     const spans = exporter.getFinishedSpans();
     const root = spans.find(s => s.name === 'invoke_agent agent')!;
     const chat = spans.find(s => s.name === 'chat model')!;
-    expect(chat.parentSpanId).toBe(root.spanContext().spanId);
+    expect(chat.parentSpanContext?.spanId).toBe(root.spanContext().spanId);
     expect(root.attributes['test.case.id']).toBe('c1');
     expect(chat.attributes['test.case.id']).toBeUndefined();
     expect(result.cases[0].traceId).toBe(root.spanContext().traceId);

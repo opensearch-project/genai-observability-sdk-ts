@@ -7,7 +7,7 @@
  */
 
 import { SpanKind } from '@opentelemetry/api';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { enrich, markAgentRoot, observe, Op, register, withObserve } from '../src/index.js';
 import { namedArguments, parseParams } from '../src/observe.js';

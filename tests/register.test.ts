@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
+import { decodeOtlp } from './helpers/otlp_proto.js';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { BasicTracerProvider, InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { logs } from '@opentelemetry/api-logs';
 import { trace } from '@opentelemetry/api';
 import {
@@ -34,26 +37,13 @@ import { score } from '../src/score.js';
 import { resolveAgent, setAgentDefaults } from '../src/internal.js';
 import { getSdkLoggerProvider, setSdkLoggerProvider } from '../src/logs.js';
 import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter } from '../src/exporters.js';
-import { createRequire } from 'module';
 
-// Independent OTLP decoder (as in exporters.test.ts): the protobufjs root of the otlp-transformer.
 // Each test's global register() is a first one: OpenTelemetry keeps the first global otherwise.
 afterEach(() => {
   trace.disable();
 });
 
-const otlpRoot = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/exporter-trace-otlp-proto'))(
-  '@opentelemetry/otlp-transformer/build/src/generated/root',
-) as {
-  opentelemetry: { proto: { collector: { logs: { v1: { ExportLogsServiceRequest: {
-    decode(buf: Uint8Array): unknown;
-    toObject(msg: unknown, opts: Record<string, unknown>): Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-  } } } } } };
-};
-const decodeLogs = (body: Uint8Array) => {
-  const type = otlpRoot.opentelemetry.proto.collector.logs.v1.ExportLogsServiceRequest;
-  return type.toObject(type.decode(body), { longs: Number, bytes: String, defaults: false });
-};
+const decodeLogs = (body: Uint8Array) => decodeOtlp('logs', body);
 
 describe('default endpoints', () => {
   it('UT-REG-022 are the OTel standard localhost:4318 (HTTP) and localhost:4317 (gRPC)', () => {
@@ -1004,7 +994,7 @@ describe('register - logs pipeline for evaluation events', () => {
     const resource = logExporter.getFinishedLogRecords()[0].resource;
     expect(resource.getRawAttributes()).toContainEqual(['service.name', 'eval-svc']);
     expect(resource.merge(null)).toBe(resource);
-    const merged = resource.merge({ attributes: { 'service.name': 'other', 'deployment.environment': 'ci' } } as never);
+    const merged = resource.merge(resourceFromAttributes({ 'service.name': 'other', 'deployment.environment': 'ci' }));
     expect(merged.attributes).toMatchObject({ 'service.name': 'other', 'deployment.environment': 'ci' });
     expect(resource.attributes['service.name']).toBe('eval-svc');
     await provider.shutdown();

@@ -12,8 +12,9 @@ import { createRequire } from 'node:module';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import { OpenAIInstrumentation } from '@opentelemetry/instrumentation-openai';
-import { Resource } from '@opentelemetry/resources';
-import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import { BasicTracerProvider } from '../src/provider.js';
+import { SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { observe, Op, register } from '../src/index.js';
 import { autoInstrument } from '../src/register.js';
@@ -49,8 +50,8 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   mockUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
-  appProvider = new BasicTracerProvider({ resource: new Resource({ 'service.name': APP_SERVICE }) });
-  appProvider.addSpanProcessor(new SimpleSpanProcessor(new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` })));
+  appProvider = new BasicTracerProvider({ resource: resourceFromAttributes({ 'service.name': APP_SERVICE }) });
+  appProvider.addSpanProcessor(new SimpleSpanProcessor({ exporter: new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` }) }));
   registerInstrumentations({ instrumentations: [new OpenAIInstrumentation()], tracerProvider: appProvider });
 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -8,7 +8,7 @@
 
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { register } from '../src/index.js';
 

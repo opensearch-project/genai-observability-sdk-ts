@@ -4,7 +4,8 @@
 // No tests/setup.ts. Own file: instrumentations are process-wide, so each test loads a fresh
 // register module (vi.resetModules) to start with no instrumentation loaded or failed.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import type { AutoInstrumentationSpec } from '../src/register.js';
 
 const EDGE = new URL('./fixtures/edge-instrumentations.mjs', import.meta.url).href;

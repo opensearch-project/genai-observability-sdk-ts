@@ -2,7 +2,8 @@
 // Copyright OpenSearch Contributors
 
 import { context, propagation, trace } from '@opentelemetry/api';
-import { BasicTracerProvider, InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { propagateAttributes, resetPropagation, PROPAGATED_KEYS, SESSION_ID_KEY, USER_ID_KEY } from '../src/propagate.js';
 import { register } from '../src/register.js';
@@ -254,7 +255,7 @@ describe('propagateAttributes', () => {
     });
     const inside = exporter.getFinishedSpans().find((s) => s.name === 'inside')!;
     const consumer = exporter.getFinishedSpans().find((s) => s.name === 'consumer')!;
-    expect(inside.parentSpanId).toBe(consumer.spanContext().spanId);
+    expect(inside.parentSpanContext?.spanId).toBe(consumer.spanContext().spanId);
     expect(inside.attributes['gen_ai.conversation.id']).toBe('real');
     expect(Array.from(gen)).toEqual([]);
     expect(await asyncGen.next()).toEqual({ value: 1, done: false });
@@ -297,8 +298,8 @@ describe('propagateAttributes', () => {
     });
     const byName = (name: string) => exporter.getFinishedSpans().find((x) => x.name === name)!;
     const starting = byName('starting-consumer').spanContext().spanId;
-    expect(byName('first-step').parentSpanId).toBe(starting);
-    expect(byName('second-step').parentSpanId).toBe(starting);
+    expect(byName('first-step').parentSpanContext?.spanId).toBe(starting);
+    expect(byName('second-step').parentSpanContext?.spanId).toBe(starting);
     expect(byName('second-step').attributes['gen_ai.conversation.id']).toBe('carried');
     expect(headers.map((h) => h['baggage'])).toEqual(['gen_ai.conversation.id=carried', 'gen_ai.conversation.id=carried']);
   });

@@ -236,7 +236,7 @@ None of them throws: `register()` still resolves. A package that failed is not t
 
 ### Versions
 
-This SDK is on OpenTelemetry JS 1.x (`@opentelemetry/api` 1.9). `@opentelemetry/instrumentation-openai` 0.22+ and `@opentelemetry/instrumentation-aws-sdk` 0.79+ are built on `@opentelemetry/instrumentation` 0.300, which needs `@opentelemetry/api` 1.10, so pin `~0.21.0` / `~0.78.0`. Both packages are optional peer dependencies with these ranges. An installed package that fails to load logs an error naming the supported versions; one that is not installed is skipped with a debug message.
+This SDK is on OpenTelemetry JS 2.x (`@opentelemetry/sdk-trace` 2.x, `@opentelemetry/sdk-logs` 0.2xx, `@opentelemetry/api` 1.9). `@opentelemetry/instrumentation-openai` 0.22+ and `@opentelemetry/instrumentation-aws-sdk` 0.79+ are built on `@opentelemetry/instrumentation` 0.300, the OpenTelemetry JS 3.x line, which needs `@opentelemetry/api` 1.10 and Node.js 22.15, so pin `~0.21.0` / `~0.78.0`. Both packages are optional peer dependencies with these ranges. An installed package that fails to load logs an error naming the supported versions; one that is not installed is skipped with a debug message.
 
 ### Load order
 

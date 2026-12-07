@@ -11,8 +11,8 @@
 
 import { createServer, request as httpRequest } from 'node:http';
 import { trace } from '@opentelemetry/api';
-import { Resource } from '@opentelemetry/resources';
-import { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import { BasicTracerProvider } from '../src/provider.js';
 import { gunzipSync } from 'node:zlib';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -66,7 +66,7 @@ async function osisStub(fail?: NonNullable<Parameters<typeof startSigV4Stub>[1]>
 
 /** Export one span named `name` of `service` through `exporter`; resolves with the export result. */
 async function exportSpan(exporter: AWSSigV4OTLPExporter, service: string, name: string): Promise<{ code: number; error?: Error }> {
-  const provider = new BasicTracerProvider({ resource: new Resource({ 'service.name': service }) });
+  const provider = new BasicTracerProvider({ resource: resourceFromAttributes({ 'service.name': service }) });
   const span = provider.getTracer('it-exporters').startSpan(name);
   span.setAttribute('gen_ai.operation.name', 'chat');
   span.end();

@@ -319,7 +319,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     expect(roots).toHaveLength(2);
     expect(spans).toHaveLength(4);
     expect(roots[0].spanContext().traceId).not.toBe(roots[1].spanContext().traceId);
-    for (const r of roots) expect(r.parentSpanId).toBeUndefined();
+    for (const r of roots) expect(r.parentSpanContext).toBeUndefined();
     spy.mockRestore();
   });
 
@@ -350,7 +350,7 @@ describe('evaluate (default: events, no harness spans)', () => {
       caller.end();
     });
     const root = getFinishedSpans().find(s => s.name === 'invoke_agent mock')!;
-    expect(root.parentSpanId).toBeUndefined();
+    expect(root.parentSpanContext).toBeUndefined();
     spy.mockRestore();
   });
 
@@ -829,18 +829,30 @@ describe('evaluation result scope', () => {
 describe('TestCaseSpanProcessor installation', () => {
   it('UT-EVL-013 register() installs it once on its provider', async () => {
     const { register } = await import('../src/register.js');
-    const { InMemorySpanExporter } = await import('@opentelemetry/sdk-trace-base');
+    const { InMemorySpanExporter } = await import('@opentelemetry/sdk-trace');
     const provider = await register({
       exporter: new InMemorySpanExporter(),
       setGlobal: false,
       logs: false,
       autoInstrument: false,
     });
-    const processors = (provider as unknown as { _registeredSpanProcessors: unknown[] })._registeredSpanProcessors;
+    const processors = (provider.getActiveSpanProcessor() as unknown as { processors: unknown[] }).processors;
     expect(processors.filter(p => p instanceof TestCaseSpanProcessor)).toHaveLength(1);
     expect(installTestCaseProcessor(provider)).toBe(true);
     expect(processors.filter(p => p instanceof TestCaseSpanProcessor)).toHaveLength(1);
     await provider.shutdown();
+  });
+
+  it('UT-EVL-013 finds a TestCaseSpanProcessor a provider was built with (OTel JS 1.x or 2.x)', async () => {
+    const { TracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = await import('@opentelemetry/sdk-trace');
+    const built = new TracerProvider({
+      spanProcessors: [new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), new TestCaseSpanProcessor()],
+    });
+    expect(installTestCaseProcessor(built)).toBe(true);
+    expect(installTestCaseProcessor(new TracerProvider())).toBe(false);
+    const legacy = { _registeredSpanProcessors: [new TestCaseSpanProcessor()], addSpanProcessor: vi.fn() };
+    expect(installTestCaseProcessor(legacy)).toBe(true);
+    expect(legacy.addSpanProcessor).not.toHaveBeenCalled();
   });
 
   it('UT-EVL-013 does not stamp spans when no case is running', () => {

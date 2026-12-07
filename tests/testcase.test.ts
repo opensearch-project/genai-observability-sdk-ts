@@ -3,7 +3,8 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { ROOT_CONTEXT, trace, TraceFlags, type SpanContext } from '@opentelemetry/api';
-import { BasicTracerProvider, type Span } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { type Span } from '@opentelemetry/sdk-trace';
 import {
   TEST_CASE_KEY,
   TestCaseSpanProcessor,

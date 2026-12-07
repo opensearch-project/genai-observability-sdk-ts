@@ -6,7 +6,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { Readable } from 'node:stream';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { register } from '../src/register.js';
 
 const require = createRequire(import.meta.url);

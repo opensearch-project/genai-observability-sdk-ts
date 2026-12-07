@@ -14,7 +14,8 @@ import { createRequire } from 'module';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
 import { OTLPLogExporter as GrpcLogExporter } from '@opentelemetry/exporter-logs-otlp-grpc';
 import { OTLPLogExporter as JsonLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
-import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import aws4 from 'aws4';
 import { createHash } from 'crypto';
 import { gunzipSync } from 'zlib';
@@ -27,28 +28,19 @@ import {
   RETRY_BACKOFF,
   NO_REGION_MESSAGE,
 } from '../src/exporters.js';
+import { decodeOtlp } from './helpers/otlp_proto.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// Independent decoder for the tests: the protobufjs root generated in the
-// otlp-transformer that @opentelemetry/exporter-trace-otlp-proto uses.
+// The otlp-transformer the SDK's trace serializer comes from.
 const transformerRequire = createRequire(
   createRequire(import.meta.url).resolve('@opentelemetry/exporter-trace-otlp-proto'),
 );
-const otlpRoot = transformerRequire('@opentelemetry/otlp-transformer/build/src/generated/root') as {
-  opentelemetry: { proto: { collector: Record<'trace' | 'logs', { v1: Record<string, ProtoType> }> } };
-};
-interface ProtoType {
-  decode(buf: Uint8Array): unknown;
-  toObject(msg: unknown, opts: Record<string, unknown>): Record<string, unknown>;
-}
+// Independent decoder for the tests (tests/helpers/otlp_proto.ts).
 type AnyRecord = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 function decode(kind: 'trace' | 'logs', body: Uint8Array): AnyRecord {
-  const type = otlpRoot.opentelemetry.proto.collector[kind].v1[
-    kind === 'trace' ? 'ExportTraceServiceRequest' : 'ExportLogsServiceRequest'
-  ];
-  return type.toObject(type.decode(body), { longs: Number, bytes: String, defaults: false });
+  return decodeOtlp(kind, body);
 }
 /** protobufjs toObject renders bytes as base64; ids are compared as hex. */
 const hex = (b64: string) => Buffer.from(b64, 'base64').toString('hex');
@@ -269,7 +261,7 @@ describe('AWSSigV4OTLPExporter over protobuf', () => {
       region: 'us-east-1',
     });
     const provider = new BasicTracerProvider();
-    provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+    provider.addSpanProcessor(new SimpleSpanProcessor({ exporter: exporter }));
     const parent = trace.setSpanContext(ROOT_CONTEXT, {
       traceId: TRACE_ID,
       spanId: 'aaaaaaaaaaaaaaaa',

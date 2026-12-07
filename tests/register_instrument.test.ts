@@ -6,7 +6,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { Readable } from 'node:stream';
 import { diag, DiagLogLevel, trace } from '@opentelemetry/api';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { register, autoInstrument } from '../src/register.js';
 
 // CommonJS require: the instrumentations patch through require-in-the-middle, which

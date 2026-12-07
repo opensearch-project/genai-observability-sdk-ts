@@ -8,6 +8,12 @@ Release-notes list for the next release, relative to the previous one. Only one 
 
 ## Behavior changes
 
+### OpenTelemetry JS 2.x
+
+- **OpenTelemetry JS 2.x.** The SDK is on the OpenTelemetry JS 2.x line: `@opentelemetry/sdk-trace` 2.x (in place of `@opentelemetry/sdk-trace-base` 1.x), `@opentelemetry/resources`, `@opentelemetry/core` and `@opentelemetry/context-async-hooks` 2.x, and the OTLP trace exporters 0.2xx (the logs packages were already 0.2xx). Apps and frameworks on OpenTelemetry JS 2.x install next to it without a peer conflict. Raised minimums: `@opentelemetry/sdk-trace` 2.12.0, `@opentelemetry/resources` 2.12.0, `@opentelemetry/context-async-hooks` 2.12.0, `@opentelemetry/exporter-trace-otlp-proto` / `-grpc` 0.223.0; `@opentelemetry/core` 2.12.0 is a new direct dependency. Node.js stays `^18.19.0 || >=20.6.0`, `@opentelemetry/api` stays 1.9.
+- **The provider `register()` returns.** It is an OpenTelemetry JS 2.x `TracerProvider` that keeps the 1.x members `addSpanProcessor()`, `getActiveSpanProcessor()`, `register()` and `resource`, so existing code keeps working. Spans are OpenTelemetry JS 2.x `ReadableSpan`s (`parentSpanContext`, `instrumentationScope`). A custom `exporter` passed to `register()` still finds the 1.x names `parentSpanId` and `instrumentationLibrary` on them (not enumerable), and `AWSSigV4OTLPExporter` reads either form, so it also exports the spans of an app's OpenTelemetry JS 1.x provider. Mixing 1.x and 2.x is a type-level concern only: an exporter or processor typed against the 1.x `@opentelemetry/sdk-trace-base` types may need a cast to type-check against the 2.x ones; at run time it works. The SDK declares no peer dependency on the OpenTelemetry SDK packages (only the optional instrumentation peers, unchanged), so an app on OpenTelemetry JS 1.x installs it as before.
+- **A test-case processor in an OpenTelemetry JS 2.x provider is found.** `evaluate()` and `Benchmark.case()` on a global OpenTelemetry JS 2.x `TracerProvider` built with a `TestCaseSpanProcessor` use it, and no longer warn that the provider has no `addSpanProcessor`.
+
 ### Trace retrieval (`OpenSearchTraceRetriever`)
 
 - **PPL by default.** Reads go through PPL (`POST /_plugins/_ppl`). Pass `queryLanguage: "dsl"` to read through `_search` as before. A cluster without the SQL/PPL plugin fails the first read with `OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, or pass queryLanguage: 'dsl'`.

@@ -2,21 +2,17 @@
 // Copyright OpenSearch Contributors
 
 import { diag, trace, type ProxyTracerProvider, type TracerProvider } from "@opentelemetry/api";
-import { Resource } from "@opentelemetry/resources";
-import {
-  BasicTracerProvider,
-  SimpleSpanProcessor,
-  BatchSpanProcessor,
-  type SpanExporter,
-} from "@opentelemetry/sdk-trace-base";
+import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
+import { SimpleSpanProcessor, BatchSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace";
 import { logs } from "@opentelemetry/api-logs";
 import {
   LoggerProvider,
   BatchLogRecordProcessor,
   SimpleLogRecordProcessor,
   type LogRecordExporter,
-  type LoggerProviderConfig,
 } from "@opentelemetry/sdk-logs";
+import { BasicTracerProvider } from "./provider.js";
+import { LegacySpanFieldsProcessor } from "./span_compat.js";
 import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter, sendScoresAsDouble } from "./exporters.js";
 import {
   resolveCompression,
@@ -240,7 +236,8 @@ export interface AutoInstrumentationSpec {
 }
 
 // The supported ranges are the releases built on `@opentelemetry/instrumentation` 0.2xx:
-// later ones need `@opentelemetry/api` 1.10, and this SDK is on OTel JS 1.x (`@opentelemetry/api` 1.9).
+// later ones are on the OTel JS 3.x line (`@opentelemetry/instrumentation` 0.300, `@opentelemetry/api`
+// 1.10, Node 22.15), and this SDK is on OTel JS 2.x (`@opentelemetry/api` 1.9).
 
 /** Chat Completions, Responses and Embeddings of the `openai` package (>=4.19 <7). */
 export const OPENAI_INSTRUMENTATION: AutoInstrumentationSpec = {
@@ -711,23 +708,6 @@ export async function createLogExporter(options: RegisterOptions): Promise<LogRe
   return exporter;
 }
 
-type LogsResource = NonNullable<LoggerProviderConfig["resource"]>;
-
-/**
- * Minimal Resource for the logs SDK. The logs SDK is on the OTel JS 2.x line
- * while traces use @opentelemetry/resources 1.x, so a 1.x Resource cannot be
- * passed directly. Same attributes as the trace resource.
- */
-function logsResource(attributes: Record<string, string>): LogsResource {
-  const resource: LogsResource = {
-    attributes,
-    getRawAttributes: () => Object.entries(attributes),
-    merge: (other) =>
-      other ? logsResource({ ...attributes, ...(other.attributes as Record<string, string>) }) : resource,
-  };
-  return resource;
-}
-
 async function newLoggerProvider(
   options: RegisterOptions,
   resourceAttrs: Record<string, string>,
@@ -738,7 +718,7 @@ async function newLoggerProvider(
       ? new SimpleLogRecordProcessor({ exporter })
       : new BatchLogRecordProcessor({ exporter });
   return new LoggerProvider({
-    resource: logsResource(resourceAttrs),
+    resource: resourceFromAttributes(resourceAttrs),
     // TraceOnlyContextProcessor first: trace-level events carry their trace id.
     processors: [new TraceOnlyContextProcessor(), processor],
   });
@@ -1097,19 +1077,22 @@ export async function register(
     resourceAttrs["service.version"] = serviceVersion;
   }
 
-  const resource = new Resource(resourceAttrs);
+  // The OTel default resource (telemetry.sdk.*) under ours, as before (OTel JS 1.x merged it).
+  const resource = defaultResource().merge(resourceFromAttributes(resourceAttrs));
   const provider = new BasicTracerProvider({ resource });
 
   const exporter = await createSpanExporter(options);
 
   const processor =
     options.batch === false
-      ? new SimpleSpanProcessor(exporter)
-      : new BatchSpanProcessor(exporter);
+      ? new SimpleSpanProcessor({ exporter })
+      : new BatchSpanProcessor({ exporter });
   // Stamps test.* ids on agent root spans while evaluate() runs a test case.
   installTestCaseProcessor(provider);
   // Copies propagateAttributes() attributes (and, opted in, accepted baggage entries) onto spans.
   provider.addSpanProcessor(new PropagatedAttributesProcessor(options.baggageKeyPredicate));
+  // A user's exporter may be written for OTel JS 1.x spans: its spans also get the 1.x field names.
+  if (options.exporter) provider.addSpanProcessor(new LegacySpanFieldsProcessor());
   provider.addSpanProcessor(processor);
 
   const setGlobal = options.setGlobal ?? true;

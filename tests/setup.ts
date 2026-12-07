@@ -3,12 +3,9 @@
 
 import { context } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
-import { Resource } from '@opentelemetry/resources';
-import {
-  BasicTracerProvider,
-  SimpleSpanProcessor,
-  InMemorySpanExporter,
-} from '@opentelemetry/sdk-trace-base';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import { BasicTracerProvider } from '../src/provider.js';
+import { SimpleSpanProcessor, InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { logs } from '@opentelemetry/api-logs';
 import { TraceOnlyContextProcessor } from '../src/logs.js';
 import {
@@ -23,9 +20,9 @@ const contextManager = new AsyncLocalStorageContextManager();
 context.setGlobalContextManager(contextManager);
 
 const provider = new BasicTracerProvider({
-  resource: new Resource({ "service.name": "test-service" }),
+  resource: resourceFromAttributes({ "service.name": "test-service" }),
 });
-provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+provider.addSpanProcessor(new SimpleSpanProcessor({ exporter: exporter }));
 provider.register();
 
 export const logExporter = new InMemoryLogRecordExporter();
