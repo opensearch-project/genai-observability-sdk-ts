@@ -159,6 +159,12 @@ export interface ScoreOptions {
   /** `opensearch.gen_ai.evaluation.judge.trace_id`: the judge's own trace. */
   judgeTraceId?: string;
   /**
+   * When the result was produced, for results imported from another tool: the event's
+   * timestamp (the OTel log record `timestamp`). The observed timestamp stays the time the
+   * SDK records it. Default: now. A value that is not a valid `Date` throws a TypeError.
+   */
+  timestamp?: Date;
+  /**
    * Extra attributes (string, number, boolean), for example `test.*` grouping
    * keys. Keys the SDK sets itself (`gen_ai.evaluation.*`,
    * `opensearch.gen_ai.evaluation.*`, `error.type`, `gen_ai.response.id`,
@@ -369,11 +375,28 @@ export function judgeAttributes(ctx: JudgeContext): Attributes {
   return attrs;
 }
 
+/**
+ * @internal Throw a TypeError unless `timestamp` is undefined or a valid Date (the result
+ * timestamp of score() and Benchmark.log()).
+ */
+export function checkTimestamp(timestamp: unknown, caller: string): void {
+  if (timestamp === undefined) return;
+  if (!(timestamp instanceof Date) || Number.isNaN(timestamp.getTime())) {
+    const got = timestamp instanceof Date ? 'an invalid Date' : describeTimestamp(timestamp);
+    throw new TypeError(`${caller}: timestamp must be a valid Date; got ${got}`);
+  }
+}
+
+function describeTimestamp(value: unknown): string {
+  if (value === null) return 'null';
+  return typeof value === 'string' ? `the string ${JSON.stringify(value)}` : `a ${typeof value}`;
+}
+
 function emitEvent(options: ScoreOptions, target: Target, attributes: Attributes): void {
   // The scope is the SDK (the instrumentation library); the evaluator is an attribute.
   getEventLogger().emit({
     eventName: EVALUATION_RESULT_EVENT,
-    timestamp: Date.now(),
+    timestamp: options.timestamp ?? Date.now(),
     severityNumber: SeverityNumber.INFO,
     attributes,
     context: target.context,
@@ -405,6 +428,7 @@ let warnedTraceOnly = false;
  * with a threshold verdict moves to `opensearch.gen_ai.evaluation.judge_label`.
  */
 export function score(options: ScoreOptions): void {
+  checkTimestamp(options.timestamp, 'score()');
   emitScore(options);
 }
 
