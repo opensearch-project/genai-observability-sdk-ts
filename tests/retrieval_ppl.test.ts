@@ -750,6 +750,23 @@ describe('list reads, filters and time ranges (PPL)', () => {
     }
   });
 
+  it('UT-RET-129 a float filter value is a plain decimal PPL literal with a point; an integer stays an integer', async () => {
+    const { retriever, data } = pplStub(() => result(SPAN_SCHEMA, []), [...MAPPED, 'attributes.x']);
+    const cases: Array<[number, string]> = [
+      [1.5, '1.5'],
+      [1e-7, '0.0000001'],
+      [-2.5e-10, '-0.00000000025'],
+      [1e16, '10000000000000000'],
+      [1e21, '1000000000000000000000.0'],
+      [-1.25e22, '-12500000000000000000000.0'],
+      [7, '7'],
+    ];
+    for (const [value, literal] of cases) {
+      await retriever.listSpans({ fromTime: T0, attributes: { x: value } });
+      expect(data().at(-1), String(value)).toContain(`\`attributes.x\` in (${literal})`);
+    }
+  });
+
   it('UT-RET-126 PPL reads name each index or pattern of the index list in backticks', async () => {
     const { request, queries } = pplStub(() => result(SPAN_SCHEMA, []), MAPPED);
     const retriever = new OpenSearchTraceRetriever({ client: { transport: { request } }, queryLanguage: 'ppl', index: ' spans-a*, spans`b ,, ' });

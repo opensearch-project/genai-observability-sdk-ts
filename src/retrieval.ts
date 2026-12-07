@@ -1381,8 +1381,24 @@ function sortOf(sort: unknown, order: 'asc' | 'desc'): ListSort {
   return { field: s.field as TimeField, order: s.order as 'asc' | 'desc' };
 }
 
+/**
+ * A PPL number literal: `String(v)`, or plain decimal for the exponent form (`1e-7`, `1e+21`),
+ * which PPL does not parse, with a point so a large value is a decimal literal, not an integer
+ * over a long.
+ */
+function pplNumber(v: number): string {
+  const text = String(v);
+  const m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!m) return text;
+  const [, sign, lead, fraction = '', exponent] = m;
+  const digits = lead + fraction;
+  const e = Number(exponent);
+  // String() uses the exponent form from 1e21 up, where every digit is before the point.
+  return e >= 0 ? `${sign}${digits.padEnd(e + 1, '0')}.0` : `${sign}0.${'0'.repeat(-e - 1)}${digits}`;
+}
+
 /** A PPL literal of a filter value. */
-const pplValue = (v: string | number | boolean) => (typeof v === 'string' ? pplQuote(v) : String(v));
+const pplValue = (v: string | number | boolean) => (typeof v === 'string' ? pplQuote(v) : typeof v === 'number' ? pplNumber(v) : String(v));
 
 /** Warnings logged once per process. */
 const warnedOnce = new Set<string>();
