@@ -5,6 +5,7 @@ How `register()` finds its endpoints, the environment variables it reads, AWS Si
 - [Environment variables](#environment-variables)
 - [Endpoints: traces and evaluation logs](#endpoints-traces-and-evaluation-logs)
 - [AWS SigV4](#aws-sigv4)
+- [Authentication](#authentication)
 - [Ingestion pipelines](#ingestion-pipelines)
 - [Optional dependencies](#optional-dependencies)
 - [Auto-instrumentation](#auto-instrumentation)
@@ -20,11 +21,13 @@ How `register()` finds its endpoints, the environment variables it reads, AWS Si
 | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Protocol for traces | none |
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for evaluation logs | none |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` / `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` | `none` or `gzip`. `compression` wins over them | `none` |
+| `OTEL_NODE_ENABLED_INSTRUMENTATIONS` / `OTEL_NODE_DISABLED_INSTRUMENTATIONS` | Instrumentations `register()` turns on: an allowlist / a denylist of names such as `openai`, `aws-sdk` (see [Auto-instrumentation](#auto-instrumentation)). An explicit `autoInstrument` option wins | unset |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` / `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` | Timeout of each export request, in milliseconds. `timeoutMillis` wins over them | `10000` |
 | `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` | Extra headers (`key=value,key2=value2`). `headers` wins per key; the SigV4 exporters sign them | none |
 | `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | Spans per export batch. Lower it when large GenAI spans exceed a pipeline's request limit | `512` |
 | `AWS_DEFAULT_REGION` | AWS region for SigV4 signing | none |
 | `AWS_REGION` | AWS region for SigV4 signing (fallback) | none |
+| `AWS_CONFIG_FILE` / `AWS_PROFILE` | Without a region option or the two variables above, SigV4 signing takes the `region` of the profile (`AWS_PROFILE`, else `default`) in the AWS shared config file (`AWS_CONFIG_FILE`, else `~/.aws/config`), as the AWS SDKs and botocore do | `~/.aws/config`, `default` |
 
 ## Endpoints: traces and evaluation logs
 
@@ -118,7 +121,7 @@ OSIS `otel_*` sources cap each request at 1 MB to 4 MB (1 MB by default with the
 
 ### Headers
 
-`headers` apply to every export `register()` builds (traces and logs), merged over `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (`headers` wins per key). Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys). The SigV4 exporters sign them.
+`headers` apply to every export `register()` builds (traces and logs), merged over `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (`headers` wins per key). Header names are case-insensitive: `X-Tenant` in the env var and `x-tenant` in `headers` are one header, sent (and signed) once with the later value and spelling. Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys). The SigV4 exporters sign them.
 
 ### Custom exporters
 
@@ -134,6 +137,46 @@ Before 0.2.0 (`@opensearch-project/genai-observability-sdk-ts@<0.2.0`), `endpoin
 
 `register({ sigv4 })` creates the signing exporters for you. To build them yourself and pass them as `exporter` / `logExporter`, see [`AWSSigV4OTLPExporter`](api-reference.md#awssigv4otlpexporter). For the receiving side, see [Ingestion pipelines](#ingestion-pipelines).
 
+## Authentication
+
+**Reading** (`OpenSearchTraceRetriever`, see the [API reference](api-reference.md#opensearchtraceretriever)):
+
+| Method | Options |
+|---|---|
+| None | `host` only (a local or open cluster) |
+| HTTP basic (internal users, fine-grained access control) | `auth: { username, password }` |
+| AWS SigV4 (Amazon OpenSearch Service and Serverless) | `auth: "awsSigV4"` or `auth: { type: "awsSigV4", region, service, credentials }` |
+| Bearer token: JWT, OIDC access token, API key, a proxy's auth header | `headers: { Authorization: "Bearer <token>" }`, or `headers: async () => ({ Authorization: ... })`, called per request so a short-lived token refreshes |
+| TLS client certificate (mTLS) | `clientCert` and `clientKey` (PEM paths), with `caCerts` for a private CA |
+| Private CA, no client certificate | `caCerts` (PEM path), with any method above |
+
+`headers` with an `Authorization` header cannot be combined with `auth`. `verifyCerts: false` turns off certificate checks (local stacks only) and cannot be combined with `caCerts`.
+
+The option names map to the clients: `headers`, `caCerts`, `clientCert`, `clientKey` and `verifyCerts` are the Python SDK's `headers`, `ca_certs`, `client_cert`, `client_key` and `verify_certs` (opensearch-py's own names); in TypeScript they become `@opensearch-project/opensearch`'s `headers` and `ssl.ca` / `ssl.cert` / `ssl.key` / `ssl.rejectUnauthorized`.
+
+**Writing** (OTLP export from `register()`):
+
+- Headers: `register({ headers })` or `OTEL_EXPORTER_OTLP_HEADERS` (and per signal `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `_LOGS_HEADERS`), for a collector or gateway that takes a bearer token or an API key.
+- AWS SigV4 (OSIS): `register({ sigv4 })`, see [AWS SigV4](#aws-sigv4).
+- Certificates over gRPC: `OTEL_EXPORTER_OTLP_CERTIFICATE` (CA), `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` (mTLS), and their `_TRACES_` / `_LOGS_` forms, read by the OpenTelemetry gRPC exporters.
+- Certificates over HTTP: a private CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (all exporters, SigV4 included). The OTLP/HTTP log exporter also reads the `OTEL_EXPORTER_OTLP_*CERTIFICATE` / `CLIENT_KEY` variables; the trace exporter's version does not, so for mTLS over HTTP pass your own `exporter`.
+
+## Sessions, users and baggage
+
+`propagateAttributes({ sessionId, userId, version, metadata }, fn)` stamps `gen_ai.conversation.id`, `user.id`, `gen_ai.agent.version` and the metadata keys on every span started inside `fn` (see the [API reference](api-reference.md#propagateattributes)). In-process they ride on the OpenTelemetry context; `register()` adds the span processor that copies them onto spans. Incoming baggage is not copied by default, because any caller can set it (it would let a client forge `user.id` or `gen_ai.conversation.id`). To carry the attributes across services, pass `asBaggage: true` to `propagateAttributes()` on the calling side and `register({ baggageKeyPredicate })` with the keys you trust on the receiving side. The global propagator is OpenTelemetry's default (`OTEL_PROPAGATORS`, `tracecontext,baggage`); removing `baggage` from it stops `asBaggage` attributes from reaching downstream services.
+
+## Timeouts and retries
+
+| Side | Option | Unit | Default (from) | Validation |
+|---|---|---|---|---|
+| Reading | `requestTimeout` | ms | 30000 (opensearch-js; the SDK passes nothing when unset) | greater than 0, finite |
+| Reading | `maxRetries` | retries per request | 3 (opensearch-js) | integer, 0 or more |
+| Reading | `retryOnTimeout` | boolean | `true` (this SDK) | boolean; `false` fails at the first timeout, connection errors are still retried |
+| Writing | `register({ timeoutMillis })`, `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, `OTEL_EXPORTER_OTLP_TIMEOUT` | ms, per export request | 10000 (OpenTelemetry) | option: positive number, else throws; env: invalid values ignored with a warning |
+| Writing, SigV4 | retry policy | attempts | 3 attempts in all; 408, 429, 5xx, network errors and timeouts; backoff from 1 s to 5 s with jitter, honoring `Retry-After` | none |
+
+For an OpenSearch Serverless collection that is slow to answer while it scales up, read with `new OpenSearchTraceRetriever({ ..., requestTimeout: 60000, maxRetries: 5 })`. Details: [API reference](api-reference.md#timeouts-and-retries).
+
 ## Ingestion pipelines
 
 **Self-hosted Data Prepper.** For OTLP/HTTP straight from the SDK, set `unframed_requests: true` and the source paths (`traces_path` / `logs_path` on `otlp`, `path` on `otel_trace_source` / `otel_logs_source`). Use `ssl: false` for plain `http://`, or a certificate your process trusts: for `https://`, add your CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`. The source settings per setup are in [Three setups](#three-setups).
@@ -148,15 +191,20 @@ Retrieval (`@opensearch-project/opensearch`) and SigV4 signing (`@aws-sdk/creden
 # OpenSearch trace retrieval
 npm install @opensearch-project/opensearch
 
-# AWS SigV4 authentication
+# AWS SigV4 for register({ sigv4 }) exports
 npm install @aws-sdk/credential-providers aws4
+
+# AWS SigV4 for OpenSearchTraceRetriever({ auth: "awsSigV4" })
+npm install @opensearch-project/opensearch @aws-sdk/credential-providers aws4
 ```
+
+Without `@opensearch-project/opensearch`, `new OpenSearchTraceRetriever()` throws at construction (unless you pass `client`): `Package '@opensearch-project/opensearch' is required for OpenSearchTraceRetriever. Install it with: npm install @opensearch-project/opensearch`. **Changed:** it threw at the first read. The retriever's SigV4 signer (`@opensearch-project/opensearch/aws`) uses `aws4`; `@aws-sdk/credential-providers` is not needed when you pass `auth.credentials`.
 
 The auto-instrumentation packages are optional peer dependencies: install the ones you want (see [Auto-instrumentation](#auto-instrumentation)).
 
 ## Auto-instrumentation
 
-`register()` turns on each of these packages that is installed and selected, with its own provider (also with `setGlobal: false`). It needs nothing else from you: no `registerInstrumentations()` call. The instrumentations are process-wide, so they send to one provider: the newest `register()` with `setGlobal` (the default). A `setGlobal: false` `register()` (for example a side pipeline with a debug exporter) takes them only when no other live `register()` provider has them, so it does not take the model spans from your main pipeline. A `setGlobal: false` `register()` also leaves the global evaluation pipeline alone: it does not replace or shut down the LoggerProvider of an earlier global `register()` (so `score()` and `evaluate()` results keep flowing there) and does not change the `register()` agent defaults (see [Agent identity](api-reference.md#agent-identity)).
+`register()` turns on each of these packages that is installed and selected, with its own provider (also with `setGlobal: false`). It needs nothing else from you: no `registerInstrumentations()` call. The instrumentations are process-wide, and the first wins, as in OpenTelemetry Python (an instrumentor is a singleton): they send to the provider of the `register()` that turned them on first, a `setGlobal: false` one included. A later `register()` leaves an instrumentation that is already on with its provider, logs `Already instrumented: <package>` at debug (OTel `diag`), and turns on only the ones not on yet (such as `{ awsSdk: true }` added later). Once that provider is shut down, the next `register()` takes them; to replace the global setup, call `shutdown()` on its provider and `trace.disable()`, then `register()` again. Call the main `register()` first, or pass `autoInstrument: false` to a side pipeline that starts earlier. **Changed:** a later global `register()` took the instrumentations over, and a `setGlobal: false` one took them only when no other live `register()` provider had them. A `setGlobal: false` `register()` also leaves the global evaluation pipeline alone: it does not replace or shut down the LoggerProvider of an earlier global `register()` (so `score()` and `evaluate()` results keep flowing there) and does not change the `register()` agent defaults (see [Agent identity](api-reference.md#agent-identity)).
 
 ### Supported libraries
 
@@ -165,13 +213,30 @@ The auto-instrumentation packages are optional peer dependencies: install the on
 | `@opentelemetry/instrumentation-openai` | `openai` >= 4.19 < 7: Chat Completions, Responses, Embeddings become `chat <model>` / `embeddings <model>` spans | by default (`autoInstrument: true`); off with `{ openai: false }` | >= 0.14 < 0.22 (0.21) |
 | `@opentelemetry/instrumentation-aws-sdk` | AWS SDK for JavaScript v3; Bedrock Runtime `Converse` / `InvokeModel` become `chat <model>` spans | only with `autoInstrument: { awsSdk: true }` | >= 0.50 < 0.79 (0.78) |
 
+**Environment variables.** `register()` honors the OpenTelemetry JS variables of `@opentelemetry/auto-instrumentations-node`, read the same way: comma-separated names without the `@opentelemetry/instrumentation-` prefix (`openai`, `aws-sdk`), each trimmed, case-sensitive; an empty value counts as unset. Per instrumentation, the first rule that applies decides:
+
+1. an explicit `autoInstrument` option: `{ openai: true / false }`, `{ awsSdk: true / false }`, or `false` for all (it turns every instrumentation off, whatever the variables say);
+2. `OTEL_NODE_DISABLED_INSTRUMENTATIONS` lists it: off (disabled wins over enabled);
+3. `OTEL_NODE_ENABLED_INSTRUMENTATIONS` is set: on only when listed (an allowlist; listing `aws-sdk` turns the AWS SDK instrumentation on);
+4. the default: OpenAI on, the AWS SDK off.
+
+For example `OTEL_NODE_DISABLED_INSTRUMENTATIONS=openai` turns OpenAI off for `register()` and for a `NodeSDK` with `getNodeAutoInstrumentations()` alike, while `register({ autoInstrument: { awsSdk: true } })` keeps the AWS SDK on. Names of other instrumentations (such as `http`) are ignored by `register()`; `getNodeAutoInstrumentations()` reads them.
+
 **The AWS SDK instrumentation is opt-in.** It traces every AWS SDK v3 client call in the process (S3, DynamoDB, SQS, STS, ...), not only Bedrock, so `register()` turns it on only when you ask: `await register({ autoInstrument: { awsSdk: true } })`. To trace only some clients, or to set `preRequestHook` / `responseHook`, register `AwsInstrumentation` yourself (see [Your own setup](#your-own-setup)).
 
-**Failures.** An installed package that fails to load or to enable (for example a patch error on an incompatible library that is already loaded) logs one warning naming the package and is skipped; `register()` still resolves.
+**Logging.** The levels follow OpenTelemetry's auto-instrumentation (`opentelemetry-instrumentation` in Python):
+
+| Case | Level | Message |
+|---|---|---|
+| The instrumentation package, or a module it imports, is not found (`MODULE_NOT_FOUND` / `ERR_MODULE_NOT_FOUND`, as OTel Python treats `ModuleNotFoundError`) | debug, through OTel `diag` (shown with `diag.setLogger(..., DiagLogLevel.DEBUG)`) | `Skipped instrumentor <package>: library not importable (<error>)` |
+| Installed, but it fails to load otherwise (an unsupported release, an error at import, no such export) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to load: <error>. This SDK supports <package> <range> ...` |
+| Loaded, but instrumenting fails (for example a patch error on an incompatible library that is already loaded) | `console.error`, once per process, with the error and its stack | `register(): Skipped instrumentor <package>: failed to instrument: <error>. ...` |
+
+None of them throws: `register()` still resolves. A package that failed is not tried again in the process.
 
 ### Versions
 
-This SDK is on OpenTelemetry JS 1.x (`@opentelemetry/api` 1.9). `@opentelemetry/instrumentation-openai` 0.22+ and `@opentelemetry/instrumentation-aws-sdk` 0.79+ are built on `@opentelemetry/instrumentation` 0.300, which needs `@opentelemetry/api` 1.10, so pin `~0.21.0` / `~0.78.0`. Both packages are optional peer dependencies with these ranges. An installed package that fails to load logs a warning naming the supported versions; one that is not installed is skipped silently.
+This SDK is on OpenTelemetry JS 1.x (`@opentelemetry/api` 1.9). `@opentelemetry/instrumentation-openai` 0.22+ and `@opentelemetry/instrumentation-aws-sdk` 0.79+ are built on `@opentelemetry/instrumentation` 0.300, which needs `@opentelemetry/api` 1.10, so pin `~0.21.0` / `~0.78.0`. Both packages are optional peer dependencies with these ranges. An installed package that fails to load logs an error naming the supported versions; one that is not installed is skipped with a debug message.
 
 ### Load order
 

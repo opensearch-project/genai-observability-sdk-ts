@@ -25,7 +25,11 @@ import {
   sendScoresAsDouble,
   OTLP_PROTOBUF_CONTENT_TYPE,
   RETRY_BACKOFF,
+  NO_REGION_MESSAGE,
 } from '../src/exporters.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Independent decoder for the tests: the protobufjs root generated in the
 // otlp-transformer that @opentelemetry/exporter-trace-otlp-proto uses.
@@ -65,13 +69,15 @@ describe('AWSSigV4OTLPExporter', () => {
     process.env = { ...originalEnv };
     delete process.env.AWS_DEFAULT_REGION;
     delete process.env.AWS_REGION;
+    delete process.env.AWS_PROFILE;
+    delete process.env.AWS_DEFAULT_PROFILE;
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  it('creates exporter with explicit region', () => {
+  it('UT-EXP-003 creates exporter with explicit region', () => {
     const exporter = new AWSSigV4OTLPExporter({
       endpoint: 'https://pipeline.us-east-1.osis.amazonaws.com/v1/traces',
       region: 'us-east-1',
@@ -79,7 +85,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(exporter).toBeDefined();
   });
 
-  it('creates exporter with AWS_REGION env var', () => {
+  it('UT-EXP-003 creates exporter with AWS_REGION env var', () => {
     process.env.AWS_REGION = 'eu-west-1';
     const exporter = new AWSSigV4OTLPExporter({
       endpoint: 'https://pipeline.eu-west-1.osis.amazonaws.com/v1/traces',
@@ -87,7 +93,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(exporter).toBeDefined();
   });
 
-  it('creates exporter with AWS_DEFAULT_REGION env var', () => {
+  it('UT-EXP-003 creates exporter with AWS_DEFAULT_REGION env var', () => {
     process.env.AWS_DEFAULT_REGION = 'ap-southeast-1';
     const exporter = new AWSSigV4OTLPExporter({
       endpoint: 'https://pipeline.ap-southeast-1.osis.amazonaws.com/v1/traces',
@@ -95,7 +101,63 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(exporter).toBeDefined();
   });
 
-  it('throws when no region is available', () => {
+  it('UT-EXP-017 falls back to the region of the profile in the AWS shared config file, after the env vars', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk-aws-config-'));
+    const file = join(dir, 'config');
+    writeFileSync(file, '[default]\nregion = us-west-2\n\n[profile other] ; comment\nregion=eu-central-1\n[profile none]\noutput = json\n');
+    process.env.AWS_CONFIG_FILE = file;
+    const make = () => new AWSSigV4OTLPExporter({ endpoint: 'https://pipeline.osis.amazonaws.com/v1/traces' });
+    expect(make().region).toBe('us-west-2');
+    process.env.AWS_PROFILE = 'other';
+    expect(make().region).toBe('eu-central-1');
+    process.env.AWS_REGION = 'ap-south-1';
+    expect(make().region).toBe('ap-south-1');
+    delete process.env.AWS_REGION;
+    process.env.AWS_PROFILE = 'none';
+    expect(make).toThrow(NO_REGION_MESSAGE);
+    process.env.AWS_PROFILE = 'default';
+    writeFileSync(file, '[profile default]\nregion = sa-east-1\n');
+    expect(make().region).toBe('sa-east-1');
+    // Without AWS_CONFIG_FILE: ~/.aws/config of the home directory.
+    mkdirSync(join(dir, 'home', '.aws'), { recursive: true });
+    writeFileSync(join(dir, 'home', '.aws', 'config'), '[default]\nregion = me-south-1\n');
+    delete process.env.AWS_CONFIG_FILE;
+    process.env.HOME = join(dir, 'home');
+    expect(make().region).toBe('me-south-1');
+    delete process.env.HOME;
+    process.env.USERPROFILE = join(dir, 'home');
+    expect(make().region).toBe('me-south-1');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('UT-EXP-017 shared config: AWS_DEFAULT_PROFILE before AWS_PROFILE, a leading ~/ in AWS_CONFIG_FILE, comments only at line start or after whitespace', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk-aws-config-'));
+    mkdirSync(join(dir, '.aws'), { recursive: true });
+    writeFileSync(
+      join(dir, 'cfg'),
+      '# a comment line\n[profile first]\nregion = us-east-2 # trailing comment\n[profile second]\nregion=ca-central-1;x\n[profile third]\n; region = ignored\nregion = il-central-1\t;comment\n',
+    );
+    process.env.HOME = dir;
+    process.env.AWS_CONFIG_FILE = '~/cfg';
+    const make = () => new AWSSigV4OTLPExporter({ endpoint: 'https://pipeline.osis.amazonaws.com/v1/traces' });
+    process.env.AWS_PROFILE = 'second';
+    process.env.AWS_DEFAULT_PROFILE = 'first';
+    expect(make().region).toBe('us-east-2');
+    delete process.env.AWS_DEFAULT_PROFILE;
+    // ; not after whitespace is part of the value.
+    expect(make().region).toBe('ca-central-1;x');
+    process.env.AWS_PROFILE = 'third';
+    expect(make().region).toBe('il-central-1');
+    // A value that starts with # or ; is a comment: no region from that line.
+    writeFileSync(join(dir, 'cfg'), '[profile fourth]\nregion=#us-east-1\n[profile fifth]\nregion =;eu-west-3\nregion = eu-south-2\n');
+    process.env.AWS_PROFILE = 'fourth';
+    expect(make).toThrow(NO_REGION_MESSAGE);
+    process.env.AWS_PROFILE = 'fifth';
+    expect(make().region).toBe('eu-south-2');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('UT-EXP-003 throws when no region is available', () => {
     expect(
       () =>
         new AWSSigV4OTLPExporter({
@@ -104,7 +166,7 @@ describe('AWSSigV4OTLPExporter', () => {
     ).toThrow(/region/i);
   });
 
-  it('uses default service "osis"', () => {
+  it('UT-EXP-004 uses default service "osis"', () => {
     const exporter = new AWSSigV4OTLPExporter({
       endpoint: 'https://pipeline.osis.amazonaws.com/v1/traces',
       region: 'us-east-1',
@@ -112,7 +174,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(exporter).toBeDefined();
   });
 
-  it('accepts custom service', () => {
+  it('UT-EXP-004 accepts custom service', () => {
     const exporter = new AWSSigV4OTLPExporter({
       endpoint: 'https://custom.example.com/v1/traces',
       region: 'us-east-1',
@@ -121,7 +183,7 @@ describe('AWSSigV4OTLPExporter', () => {
     expect(exporter).toBeDefined();
   });
 
-  it('has shutdown and forceFlush methods', async () => {
+  it('UT-EXP-005 has shutdown and forceFlush methods', async () => {
     const exporter = new AWSSigV4OTLPExporter({
       endpoint: 'https://pipeline.osis.amazonaws.com/v1/traces',
       region: 'us-east-1',
@@ -137,7 +199,7 @@ describe('AWSSigV4OTLPLogExporter', () => {
     vi.unstubAllGlobals();
   });
 
-  it('requires a region', () => {
+  it('UT-EXP-003 requires a region', () => {
     const saved = { d: process.env.AWS_DEFAULT_REGION, r: process.env.AWS_REGION };
     delete process.env.AWS_DEFAULT_REGION;
     delete process.env.AWS_REGION;
@@ -146,7 +208,7 @@ describe('AWSSigV4OTLPLogExporter', () => {
     if (saved.r !== undefined) process.env.AWS_REGION = saved.r;
   });
 
-  it('signs and posts protobuf logs with the eventName and the hex ids intact', async () => {
+  it('UT-EXP-006 signs and posts protobuf logs with the eventName and the hex ids intact', async () => {
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     credentialsMock();
@@ -198,7 +260,7 @@ describe('AWSSigV4OTLPExporter over protobuf', () => {
     vi.unstubAllGlobals();
   });
 
-  it('posts protobuf with the hex ids intact and signs exactly the bytes sent', async () => {
+  it('UT-EXP-002 posts protobuf with the hex ids intact and signs exactly the bytes sent', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     credentialsMock();
@@ -272,7 +334,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     return decode('logs', body).resourceLogs[0].scopeLogs[0].logRecords[0];
   }
 
-  it('the plain protobuf serializer sends whole numbers as intValue', async () => {
+  it('UT-EXP-007 the plain protobuf serializer sends whole numbers as intValue', async () => {
     const memory = new InMemoryLogRecordExporter();
     const provider = emitTo(memory, 1);
     const plain = serializedOf(new OTLPLogExporter({ url: 'http://localhost:1/v1/logs' }));
@@ -281,7 +343,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await provider.shutdown();
   });
 
-  it('forceDoubleAttributes re-encodes whole-number score fields only and keeps the rest', async () => {
+  it('UT-EXP-007 forceDoubleAttributes re-encodes whole-number score fields only and keeps the rest', async () => {
     const memory = new InMemoryLogRecordExporter();
     const provider = emitTo(memory, -2);
     const plain = serializedOf(new OTLPLogExporter({ url: 'http://localhost:1/v1/logs' }));
@@ -299,7 +361,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await provider.shutdown();
   });
 
-  it('a non-integer score stays a double', async () => {
+  it('UT-EXP-007 a non-integer score stays a double', async () => {
     const memory = new InMemoryLogRecordExporter();
     const provider = emitTo(memory, 0.5);
     const plain = serializedOf(new OTLPLogExporter({ url: 'http://localhost:1/v1/logs' }));
@@ -308,7 +370,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await provider.shutdown();
   });
 
-  it('OTLPLogExporter (protobuf) sends a score of 1 as doubleValue after sendScoresAsDouble', async () => {
+  it('UT-EXP-007 OTLPLogExporter (protobuf) sends a score of 1 as doubleValue after sendScoresAsDouble', async () => {
     const exporter = new OTLPLogExporter({ url: 'http://localhost:1/v1/logs' });
     expect(sendScoresAsDouble(exporter)).toBe(true);
     const memory = new InMemoryLogRecordExporter();
@@ -322,7 +384,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await exporter.shutdown();
   });
 
-  it('the gRPC OTLPLogExporter sends a score of 1 as doubleValue after sendScoresAsDouble', async () => {
+  it('UT-EXP-007 the gRPC OTLPLogExporter sends a score of 1 as doubleValue after sendScoresAsDouble', async () => {
     const exporter = new GrpcLogExporter({ url: 'http://localhost:1' });
     const memory = new InMemoryLogRecordExporter();
     const provider = emitTo(memory, 1);
@@ -339,7 +401,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await exporter.shutdown();
   });
 
-  it('sendScoresAsDouble wraps once, and leaves exporters without a protobuf serializer alone', async () => {
+  it('UT-EXP-007 sendScoresAsDouble wraps once, and leaves exporters without a protobuf serializer alone', async () => {
     const exporter = new OTLPLogExporter({ url: 'http://localhost:1/v1/logs' });
     expect(sendScoresAsDouble(exporter)).toBe(true);
     const wrapped = serializedOf(exporter);
@@ -351,7 +413,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await exporter.shutdown();
   });
 
-  it('leaves the OTLP/HTTP JSON exporter untouched, and its output stays JSON', async () => {
+  it('UT-EXP-007 leaves the OTLP/HTTP JSON exporter untouched, and its output stays JSON', async () => {
     const exporter = new JsonLogExporter({ url: 'http://localhost:1/v1/logs' });
     const before = serializedOf(exporter);
     expect(sendScoresAsDouble(exporter)).toBe(false);
@@ -366,7 +428,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     await exporter.shutdown();
   });
 
-  it('fails open: a batch the rewrite cannot parse is sent as serialized', async () => {
+  it('UT-EXP-008 fails open: a batch the rewrite cannot parse is sent as serialized', async () => {
     // Wire type 3 (a group) is not handled by the rewrite; it must not drop the batch.
     const odd = new Uint8Array([0x0b, 0x01]);
     const exporter = { _delegate: { _serializer: { serializeRequest: (logs: unknown[]) => (logs.length ? odd : new Uint8Array(0)) } } };
@@ -375,7 +437,7 @@ describe('double-typed attributes over OTLP protobuf', () => {
     expect(exporter._delegate._serializer.serializeRequest([{}])).toEqual(odd);
   });
 
-  it('AWSSigV4OTLPLogExporter sends a score of 1 as doubleValue', async () => {
+  it('UT-EXP-007 AWSSigV4OTLPLogExporter sends a score of 1 as doubleValue', async () => {
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     credentialsMock();
@@ -426,7 +488,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
 
   const ENDPOINT = 'https://pipe.us-east-1.osis.amazonaws.com/p/v1/traces';
 
-  it('gzip: compresses the protobuf body, sets Content-Encoding and signs the gzip bytes', async () => {
+  it('UT-EXP-009 gzip: compresses the protobuf body, sets Content-Encoding and signs the gzip bytes', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const exporter = new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1', compression: 'gzip' });
@@ -458,7 +520,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(signer.canonicalString().split('\n').pop()).toBe(createHash('sha256').update(sent).digest('hex'));
   });
 
-  it('compression comes from OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION when not passed; code wins', () => {
+  it('UT-REG-007 compression comes from OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION when not passed; code wins', () => {
     process.env.OTEL_EXPORTER_OTLP_LOGS_COMPRESSION = 'gzip';
     expect(new AWSSigV4OTLPLogExporter({ endpoint: 'https://x/v1/logs', region: 'us-east-1' }).compression).toBe('gzip');
     expect(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }).compression).toBe('none');
@@ -467,7 +529,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     ).toBe('none');
   });
 
-  it('sends and signs options.headers merged over OTEL_EXPORTER_OTLP_HEADERS; reserved ones are ignored', async () => {
+  it('UT-EXP-010 sends and signs options.headers merged over OTEL_EXPORTER_OTLP_HEADERS; reserved ones are ignored', async () => {
     process.env.OTEL_EXPORTER_OTLP_HEADERS = 'x-tenant=env,x-env-only=1';
     const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -484,7 +546,24 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(headers.Authorization).toMatch(/^AWS4-HMAC-SHA256 .*SignedHeaders=[^,]*x-env-only;x-tenant/);
   });
 
-  it('aborts an attempt after timeoutMillis and retries, then fails after 3 attempts', async () => {
+  it('UT-EXP-016 headers that differ only in case are one header: the later source wins, sent and signed once', async () => {
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = 'X-Tenant=env,x-scope=all';
+    process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS = 'X-SCOPE=traces';
+    const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const exporter = new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1', headers: { 'x-tenant': 'code' } });
+    await exportSpan(exporter);
+    const headers = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+    const named = (name: string) => Object.entries(headers).filter(([k]) => k.toLowerCase() === name);
+    expect(named('x-tenant')).toEqual([['x-tenant', 'code']]);
+    expect(named('x-scope')).toEqual([['X-SCOPE', 'traces']]);
+    // Each name once in the signed header list.
+    const signed = /SignedHeaders=([^,]+)/.exec(headers.Authorization)![1].split(';');
+    expect(signed.filter((h) => h === 'x-tenant')).toHaveLength(1);
+    expect(signed.filter((h) => h === 'x-scope')).toHaveLength(1);
+  });
+
+  it('UT-EXP-011 aborts an attempt after timeoutMillis and retries, then fails after 3 attempts', async () => {
     const fetchMock = vi.fn(
       (_url: string, init: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
@@ -498,7 +577,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('timeout defaults to OTEL_EXPORTER_OTLP_TIMEOUT', async () => {
+  it('UT-EXP-011 timeout defaults to OTEL_EXPORTER_OTLP_TIMEOUT', async () => {
     process.env.OTEL_EXPORTER_OTLP_TIMEOUT = '15';
     const fetchMock = vi.fn(
       (_url: string, init: RequestInit) =>
@@ -512,7 +591,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
-  it.each([408, 429, 500, 502, 503, 507])('retries %i with backoff and succeeds', async (status) => {
+  it.each([408, 429, 500, 502, 503, 507])('UT-EXP-012 retries %i with backoff and succeeds', async (status) => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response('', { status }))
@@ -526,7 +605,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(auth.every(h => h.Authorization.startsWith('AWS4-HMAC-SHA256'))).toBe(true);
   });
 
-  it('gives up after 3 attempts on a retryable status', async () => {
+  it('UT-EXP-012 gives up after 3 attempts on a retryable status', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 503, statusText: 'Service Unavailable' }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
@@ -535,7 +614,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it.each([400, 401, 403, 413, 415])('does not retry %i', async (status) => {
+  it.each([400, 401, 403, 413, 415])('UT-EXP-012 does not retry %i', async (status) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const fetchMock = vi.fn(async () => new Response('', { status }));
     vi.stubGlobal('fetch', fetchMock);
@@ -549,7 +628,7 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     }
   });
 
-  it('retries a network error', async () => {
+  it('UT-EXP-012 retries a network error', async () => {
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new TypeError('fetch failed'))
@@ -557,5 +636,196 @@ describe('AWSSigV4 exporters: compression, headers, timeout and retries', () => 
     vi.stubGlobal('fetch', fetchMock);
     expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('AWSSigV4 exporters: edge cases', () => {
+  const ENDPOINT = 'https://pipe.us-east-1.osis.amazonaws.com/p/v1/traces';
+  const savedBackoff = { ...RETRY_BACKOFF };
+
+  beforeEach(() => {
+    RETRY_BACKOFF.initialMillis = 1;
+    RETRY_BACKOFF.maxMillis = 50;
+    credentialsMock();
+  });
+
+  afterEach(() => {
+    Object.assign(RETRY_BACKOFF, savedBackoff);
+    vi.doUnmock('aws4');
+    vi.doUnmock('@aws-sdk/credential-providers');
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function exportSpan(exporter: AWSSigV4OTLPExporter): Promise<{ code: number; error?: Error }> {
+    const tracer = new BasicTracerProvider().getTracer('t');
+    const parent = trace.setSpanContext(ROOT_CONTEXT, { traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: TraceFlags.SAMPLED });
+    const span = tracer.startSpan('s', {}, parent);
+    span.end();
+    return new Promise(resolve => exporter.export([span as never], resolve));
+  }
+
+  it('UT-EXP-004 exposes the resolved endpoint, service and region', () => {
+    const exporter = new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'eu-central-1', service: 'es' });
+    expect([exporter.endpoint, exporter.service, exporter.region]).toEqual([ENDPOINT, 'es', 'eu-central-1']);
+    expect(new AWSSigV4OTLPLogExporter({ endpoint: 'https://x/v1/logs', region: 'us-east-1' }).endpoint).toBe('https://x/v1/logs');
+  });
+
+  it('UT-EXP-013 waits Retry-After seconds when the server sends a valid one, capped at the max backoff', async () => {
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(fn, 0);
+    }) as typeof setTimeout);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '0.01' } }))
+      .mockResolvedValueOnce(new Response('', { status: 503, headers: { 'retry-after': '3600' } }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+    expect(delays).toEqual([10, 50]);
+  });
+
+  it('UT-EXP-013 ignores a Retry-After that is not a number of seconds', async () => {
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(fn, 0);
+    }) as typeof setTimeout);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 503, headers: { 'retry-after': 'Wed, 21 Oct 2015 07:28:00 GMT' } }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+    // Jittered exponential backoff: initialMillis (1) +/-20%.
+    expect(delays).toHaveLength(1);
+    expect(delays[0]).toBeGreaterThanOrEqual(0.8);
+    expect(delays[0]).toBeLessThanOrEqual(1.2);
+  });
+
+  it('UT-EXP-014 reports a non-Error network failure as an Error after the last attempt', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw 'socket hang up';
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
+    expect(result.code).toBe(1);
+    expect(result.error).toBeInstanceOf(Error);
+    expect(result.error?.message).toBe('socket hang up');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('UT-EXP-014 reports a non-Error credentials failure as a failed export', async () => {
+    vi.doMock('@aws-sdk/credential-providers', () => ({
+      fromNodeProviderChain: () => () => Promise.reject('no credentials'),
+    }));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
+    expect(result.code).toBe(1);
+    expect(result.error).toBeInstanceOf(Error);
+    expect(result.error?.message).toBe('no credentials');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('UT-EXP-001 signs with the session token of temporary credentials, and sends none without one', async () => {
+    const sent = async () => {
+      const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+      return (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+    };
+    vi.doMock('@aws-sdk/credential-providers', () => ({
+      fromNodeProviderChain: () => async () => ({ accessKeyId: 'ASIATEMP', secretAccessKey: 'secret', sessionToken: 'FakeSessionToken' }),
+    }));
+    const temporary = await sent();
+    expect(temporary['X-Amz-Security-Token']).toBe('FakeSessionToken');
+    expect(temporary.Authorization).toMatch(/SignedHeaders=[^,]*x-amz-security-token/);
+
+    vi.doMock('@aws-sdk/credential-providers', () => ({
+      fromNodeProviderChain: () => async () => ({ accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret' }),
+    }));
+    expect(await sent()).not.toHaveProperty('X-Amz-Security-Token');
+  });
+
+  it('UT-EXP-015 signs with an aws4 module that has no default export', async () => {
+    const sign = vi.fn(aws4.sign);
+    vi.doMock('aws4', () => ({ default: undefined, sign }));
+    const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }))).code).toBe(0);
+    expect(sign).toHaveBeenCalledTimes(1);
+    const headers = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers.Authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+  });
+
+  it('UT-EXP-014 fails the export, without sending, when the trace serializer returns nothing', async () => {
+    const serializer = transformerRequire('@opentelemetry/otlp-transformer').ProtobufTraceSerializer as {
+      serializeRequest(): Uint8Array | undefined;
+    };
+    vi.spyOn(serializer, 'serializeRequest').mockReturnValue(undefined);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await exportSpan(new AWSSigV4OTLPExporter({ endpoint: ENDPOINT, region: 'us-east-1' }));
+    expect(result.code).toBe(1);
+    expect(result.error?.message).toBe('Failed to serialize spans');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('UT-EXP-014 fails the export, without sending, when the logs serializer returns nothing', async () => {
+    const logsRequire = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/exporter-logs-otlp-proto'));
+    const serializer = logsRequire('@opentelemetry/otlp-transformer').ProtobufLogsSerializer as {
+      serializeRequest(): Uint8Array | undefined;
+    };
+    vi.spyOn(serializer, 'serializeRequest').mockReturnValue(undefined);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const exporter = new AWSSigV4OTLPLogExporter({ endpoint: 'https://x/v1/logs', region: 'us-east-1' });
+    const result = await new Promise<{ code: number; error?: Error }>(resolve => exporter.export([], resolve));
+    expect(result.code).toBe(1);
+    expect(result.error?.message).toBe('Failed to serialize log records');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('forceDoubleAttributes and sendScoresAsDouble: malformed input', () => {
+  /** A length-delimited protobuf field (payloads under 128 bytes). */
+  const len = (field: number, payload: number[]): number[] => [(field << 3) | 2, payload.length, ...payload];
+
+  it('UT-EXP-008 throws on a truncated varint or a field running past the end', () => {
+    expect(() => forceDoubleAttributes(new Uint8Array([0x80]))).toThrow('truncated protobuf varint');
+    expect(() => forceDoubleAttributes(new Uint8Array([0x0a, 0x05, 0x01]))).toThrow('truncated protobuf message');
+  });
+
+  it('UT-EXP-008 leaves an attribute without a key as is', () => {
+    // resource_logs { scope_logs { log_records { attributes { value { int_value: 1 } } } } }
+    const kv = len(2, [0x18, 0x01]);
+    const body = new Uint8Array(len(1, len(2, len(2, len(6, kv)))));
+    expect(forceDoubleAttributes(body)).toBe(body);
+  });
+
+  it('UT-EXP-008 passes through a batch the wrapped serializer could not serialize', () => {
+    const exporter = {
+      _delegate: {
+        _serializer: {
+          serializeRequest: (logs: unknown[]): Uint8Array | undefined => (logs.length ? undefined : new Uint8Array(0)),
+        },
+      },
+    };
+    expect(sendScoresAsDouble(exporter)).toBe(true);
+    expect(exporter._delegate._serializer.serializeRequest([{}])).toBeUndefined();
+  });
+
+  it('UT-EXP-008 leaves alone a serializer that throws on an empty batch', () => {
+    const serializeRequest = (): Uint8Array => {
+      throw new Error('cannot serialize');
+    };
+    const exporter = { _delegate: { _serializer: { serializeRequest } } };
+    expect(sendScoresAsDouble(exporter)).toBe(false);
+    expect(exporter._delegate._serializer.serializeRequest).toBe(serializeRequest);
   });
 });

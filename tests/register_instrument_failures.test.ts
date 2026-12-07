@@ -18,8 +18,8 @@ afterEach(async () => {
 });
 
 describe('register() instrumentation failures', () => {
-  it('resolves when an instrumentation fails to enable, warning once with the package name', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('UT-AUTO-009 resolves when an instrumentation fails to instrument, logging one error with the error and the package name', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(OpenAIInstrumentation.prototype, 'enable').mockImplementation(() => {
       throw new Error('patch failed');
     });
@@ -31,15 +31,16 @@ describe('register() instrumentation failures', () => {
     const warnings = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('instrumentation-openai'));
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('patch failed');
+    const call = warn.mock.calls.find((c) => String(c[0]).includes('instrumentation-openai'))!;
+    expect((call[1] as Error).stack).toContain('patch failed');
 
-    // A second register() does not warn again.
-    await provider.shutdown();
-    provider = await register({ exporter, batch: false, logs: false });
+    // Trying again does not log it again.
+    expect(await autoInstrument(provider)).toEqual([]);
     expect(warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('instrumentation-openai'))).toHaveLength(1);
   });
 
-  it('autoInstrument() skips one whose setTracerProvider throws and enables the rest', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('UT-AUTO-006 autoInstrument() skips one whose setTracerProvider throws and enables the rest', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     provider = await register({ exporter: new InMemorySpanExporter(), logs: false, setGlobal: false, autoInstrument: false });
     const enabled = await autoInstrument(provider, [
       { packageName: new URL('./fixtures/throwing-instrumentation.mjs', import.meta.url).href, exportName: 'Throwing', supported: '*' },

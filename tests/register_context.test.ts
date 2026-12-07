@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe('register() context manager', () => {
-  it('installs one on Node, so enrich() works across await', async () => {
+  it('UT-REG-037 installs one on Node, so enrich() works across await', async () => {
     const key = createContextKey('probe');
     const probe = ROOT_CONTEXT.setValue(key, 1);
     // Nothing installed yet: the no-op context manager.
@@ -38,7 +38,7 @@ describe('register() context manager', () => {
     }
   });
 
-  it('keeps a context manager that is already set', async () => {
+  it('UT-REG-037 keeps a context manager that is already set', async () => {
     const mine = new AsyncLocalStorageContextManager().enable();
     expect(context.setGlobalContextManager(mine)).toBe(true);
     const provider = await register({ exporter: new InMemorySpanExporter(), logs: false, autoInstrument: false });

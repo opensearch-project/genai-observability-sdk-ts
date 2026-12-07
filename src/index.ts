@@ -20,6 +20,8 @@ export type {
 export { observe, withObserve, Op } from './observe.js';
 export type { ObserveOptions } from './observe.js';
 export { enrich, markAgentRoot, AGENT_ROOT_ATTRIBUTE } from './enrich.js';
+export { propagateAttributes, SESSION_ID_KEY, USER_ID_KEY } from './propagate.js';
+export type { PropagateAttributesOptions } from './propagate.js';
 export type { EnrichOptions } from './enrich.js';
 export {
   score,
@@ -43,7 +45,7 @@ export type {
   EvaluatorType,
   ScoreDirection,
 } from './score.js';
-export { Benchmark, evaluate, defineScorer } from './benchmark.js';
+export { Benchmark, BenchmarkCase, evaluate, defineScorer } from './benchmark.js';
 export { TestCaseSpanProcessor } from './testcase.js';
 export { TraceOnlyContextProcessor } from './logs.js';
 export {
@@ -63,6 +65,7 @@ export type {
   EvaluateOptionsOf,
   EvaluateResult,
   BenchmarkOptions,
+  BenchmarkLogOptions,
   TestCaseStatus,
   BenchmarkResult,
   BenchmarkSummary,
@@ -75,6 +78,26 @@ export type {
   SpanRecord,
   TraceRecord,
   SessionRecord,
+  OpenSearchTraceRetrieverOptions,
+  RetrieverSigV4Auth,
+  AwsCredentials,
+  QueryLanguage,
+  RetrieverHeaders,
+  TimeRange,
+  ListRootSpansOptions,
+  ListSpansOptions,
+  ListTracesOptions,
+  PageTracesOptions,
+  TracePage,
+  PageSessionsOptions,
+  SessionPage,
+  ListSessionsOptions,
+  SpanFilters,
+  ListSort,
+  OneOrMany,
+  TimeField,
+  GetTraceOptions,
+  GetSessionOptions,
 } from './retrieval.js';
 export { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter, sendScoresAsDouble } from './exporters.js';
 export type { SigV4ExporterOptions } from './exporters.js';

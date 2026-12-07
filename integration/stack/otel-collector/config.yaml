@@ -1,0 +1,66 @@
+# OpenTelemetry Collector for the SDK integration tests (compose project sdkts-it).
+#
+# Trimmed from opensearch-project/observability-stack (main, b9a7499)
+# docker-compose/otel-collector/config.yaml: OTLP/HTTP in, OTLP/gRPC out to Data Prepper,
+# with the same GenAI normalizer and log transform. Dropped: metrics (no Cortex here), the Prometheus scrapes, the debug exporter, and the OTel demo span
+# rewrites. The batch timeout is 1s instead of 10s so spans are searchable sooner.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+  resource_detection:
+    detectors: [env, system]
+
+  # Normalizes non-OTel GenAI span attributes (OpenInference, OpenLLMetry) into OTel GenAI
+  # semantic conventions. Traces only.
+  gen_ai_normalizer:
+    sources:
+      - name: openinference
+        remove_originals: true
+      - name: openllmetry
+        remove_originals: true
+
+  transform:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          # Structured (map) log bodies cause parse errors in OpenSearch: flatten them and
+          # convert them to a key=value string.
+          - flatten(body) where IsMap(body)
+          - set(body, ToKeyValueString(body)) where IsMap(body)
+
+exporters:
+  otlp_grpc/opensearch:
+    endpoint: "data-prepper:21890"
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resource_detection, memory_limiter, gen_ai_normalizer, batch]
+      exporters: [otlp_grpc/opensearch]
+    logs:
+      receivers: [otlp]
+      processors: [resource_detection, memory_limiter, transform, batch]
+      exporters: [otlp_grpc/opensearch]
+  telemetry:
+    logs:
+      level: info

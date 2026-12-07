@@ -38,12 +38,40 @@ pnpm install
 ### Development Commands
 
 ```bash
-pnpm build       # Build ESM + CJS + type declarations
-pnpm test        # Run tests
-pnpm test:watch  # Run tests in watch mode
-pnpm typecheck   # Type-check with tsc
-pnpm lint        # Lint source, test and example files
+pnpm build             # Build ESM + CJS + type declarations
+pnpm test              # Run the unit tests
+pnpm test:coverage     # Unit tests with coverage; fails below 100% of src/
+pnpm test:watch        # Run tests in watch mode
+pnpm typecheck         # Type-check with tsc
+pnpm lint              # Lint source, test, integration and example files
 ```
+
+### Integration tests
+
+`integration/` holds end-to-end tests against a real backend: `register()` exports over
+OTLP to an OTel Collector, Data Prepper writes `otel-v1-apm-span-*`, `otel-v1-genai-evaluation*`
+and `logs-otel-v1*` to OpenSearch, and the tests read everything back with
+`OpenSearchTraceRetriever` (DSL and PPL). SigV4 is checked with fake credentials against a local
+proxy that verifies every signature. The stack is `integration/docker-compose.yml` (compose
+project `sdkts-it`, host ports 39200 for OpenSearch, 39318 and 39317 for OTLP/HTTP and gRPC, and
+39201 for a security-enabled OpenSearch over TLS with TEST ONLY users, a JWT key and certificates
+generated at startup into `integration/stack/secure/certs/` (gitignored), all on 127.0.0.1):
+
+```bash
+docker compose -p sdkts-it -f integration/docker-compose.yml up -d --wait
+pnpm test:integration --coverage   # fails below 95% of src/ covered by these tests alone
+docker compose -p sdkts-it -f integration/docker-compose.yml down -v
+```
+
+Set `SDKTS_IT_OPENSEARCH_PORT`, `SDKTS_IT_OTLP_HTTP_PORT` or `SDKTS_IT_OTLP_GRPC_PORT` when a port is
+taken (and `SDKTS_IT_OPENSEARCH_URL`, `SDKTS_IT_OTLP_HTTP_URL`, `SDKTS_IT_OTLP_GRPC_URL` for the tests).
+
+### Test scenarios
+
+`tests/SCENARIOS.md` (unit) and `integration/SCENARIOS.md` list the behaviors both SDKs (this one
+and the Python SDK) test, each with a stable id such as `IT-RET-001`. Put the id at the start of
+the test name. `pnpm check:scenarios` (run in CI) fails when a listed id has no test or a test
+names an id that is not listed. Add a scenario to both SDKs, with the same id and wording.
 
 ### Project Structure
 
@@ -51,8 +79,8 @@ pnpm lint        # Lint source, test and example files
 src/
 ├── index.ts        # Barrel export
 ├── observe.ts      # observe() / withObserve() / Op
-├── enrich.ts       # enrich() — span attribute helpers
-├── register.ts     # register() — OTel pipeline setup
+├── enrich.ts       # enrich(): span attribute helpers
+├── register.ts     # register(): OTel pipeline setup
 ├── score.ts        # score(): gen_ai.evaluation.result log events
 ├── logs.ts         # LoggerProvider used by score()
 ├── version.ts      # SDK scope name and version
@@ -86,7 +114,7 @@ examples/           # Usage examples (see examples/README.md)
 2. Create a feature branch: `git checkout -b my-feature`
 3. Make your changes
 4. Add or update tests for your changes
-5. Ensure all checks pass: `pnpm test && pnpm typecheck && pnpm lint`
+5. Ensure all checks pass: `pnpm test:coverage && pnpm typecheck && pnpm lint`, and the integration tests when you change what is sent or read
 6. Commit with DCO sign-off: `git commit -s -m "Add feature X"`
 7. Push and create a pull request
 

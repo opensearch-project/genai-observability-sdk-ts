@@ -7,6 +7,7 @@ import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-ho
 import { Benchmark, evaluate, defineScorer, type EvalScore } from '../src/benchmark.js';
 import { score } from '../src/score.js';
 import { TestCaseSpanProcessor, installTestCaseProcessor } from '../src/testcase.js';
+import { resetWarnedKeys } from '../src/internal.js';
 import { getFinishedSpans, getFinishedLogRecords, clearSpans } from './setup.js';
 
 const scoreRecords = () =>
@@ -16,7 +17,7 @@ beforeEach(() => clearSpans());
 afterEach(() => clearSpans());
 
 describe('Benchmark class', () => {
-  it('creates no spans of its own', () => {
+  it('UT-BEN-033 creates no spans of its own', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('test-suite');
     bm.log({ input: 'q1', output: 'a1', scores: { accuracy: 1 } });
@@ -25,7 +26,7 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('has name and runId getters', () => {
+  it('UT-BEN-034 has name and runId getters', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('my-bench');
     expect(bm.name).toBe('my-bench');
@@ -35,7 +36,7 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('log emits one score event per score with the suite and case identity', () => {
+  it('UT-BEN-035 log emits one score event per score with the suite and case identity', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
     bm.log({
@@ -60,7 +61,7 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('log with traceId only scores at trace level', () => {
+  it('UT-BEN-025 log with traceId only scores at trace level', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
     bm.log({ input: 'q', scores: { accuracy: 1 }, traceId: 'abcdef1234567890abcdef1234567890' });
@@ -73,7 +74,7 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('close returns summary with score statistics', () => {
+  it('UT-BEN-037 close returns summary with score statistics', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
     bm.log({ input: 'q1', output: 'a1', scores: { accuracy: 0.8 } });
@@ -90,7 +91,7 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('throws when logging after close', () => {
+  it('UT-BEN-014 throws when logging after close', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
     bm.close();
@@ -98,15 +99,19 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('throws when closing twice', () => {
+  it('UT-BEN-015 UT-BEN-038 close is idempotent: a second close returns the same summary, printed once', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
-    bm.close();
-    expect(() => bm.close()).toThrow('already closed');
+    bm.log({ caseId: 'c', scores: { a: 1 } });
+    const first = bm.close();
+    expect(bm.close()).toBe(first);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(() => bm.log({ scores: { a: 1 } })).toThrow('already closed');
     logSpy.mockRestore();
   });
 
-  it('filters reserved keys from metadata', () => {
+  it('UT-BEN-018 filters reserved keys from metadata', () => {
+    resetWarnedKeys();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite', {
@@ -118,11 +123,13 @@ describe('Benchmark class', () => {
     const [r] = scoreRecords();
     expect(r.attributes['custom.key']).toBe('val');
     expect(r.attributes['test.suite.name']).toBe('suite');
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Key "test.suite.name" is reserved'));
+    expect(warnSpy.mock.calls.some(c => String(c[0]).includes('custom.key'))).toBe(false);
     warnSpy.mockRestore();
     logSpy.mockRestore();
   });
 
-  it('auto-generates caseId from input hash', () => {
+  it('UT-BEN-039 auto-generates caseId from input hash', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
     bm.log({ input: { query: 'test' }, scores: { accuracy: 1 } });
@@ -133,7 +140,7 @@ describe('Benchmark class', () => {
     logSpy.mockRestore();
   });
 
-  it('uses custom caseId when provided', () => {
+  it('UT-BEN-039 uses custom caseId when provided', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const bm = new Benchmark('suite');
     bm.log({ input: 'q', caseId: 'my-case-id', scores: { accuracy: 1 } });
@@ -145,7 +152,7 @@ describe('Benchmark class', () => {
 });
 
 describe('evaluate', () => {
-  it('runs task and scorers, returns result', () => {
+  it('UT-EVL-001 runs task and scorers, returns result', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = evaluate({
       name: 'eval-test',
@@ -169,7 +176,7 @@ describe('evaluate', () => {
     logSpy.mockRestore();
   });
 
-  it('awaits async task functions (see evaluate_async.test.ts)', async () => {
+  it('UT-EVL-018 awaits async task functions (see evaluate_async.test.ts)', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = await evaluate({
       name: 'async-task-test',
@@ -178,13 +185,15 @@ describe('evaluate', () => {
       scores: [],
     });
 
-    expect(result.cases[0].status).toBe('pass');
+    // No scores: no verdict, so the case is scored (neither passed nor failed).
+    expect(result.cases[0].resultStatus).toBe('scored');
+    expect(result.cases[0].status).toBe('fail');
     expect(result.cases[0].output).toBe('answer: q1');
     expect(result.summary.errorCount).toBe(0);
     logSpy.mockRestore();
   });
 
-  it('handles task errors', () => {
+  it('UT-EVL-002 handles task errors', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = evaluate({
       name: 'error-test',
@@ -199,7 +208,7 @@ describe('evaluate', () => {
     logSpy.mockRestore();
   });
 
-  it('handles scorer returning number', () => {
+  it('UT-EVL-021 handles scorer returning number', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = evaluate({
       name: 'num-scorer',
@@ -214,7 +223,7 @@ describe('evaluate', () => {
     logSpy.mockRestore();
   });
 
-  it('handles scorer returning array of EvalScore', () => {
+  it('UT-EVL-021 handles scorer returning array of EvalScore', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = evaluate({
       name: 'array-scorer',
@@ -235,7 +244,7 @@ describe('evaluate', () => {
     logSpy.mockRestore();
   });
 
-  it('records scorer errors', () => {
+  it('UT-EVL-022 records scorer errors', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = evaluate({
       name: 'scorer-error',
@@ -250,7 +259,7 @@ describe('evaluate', () => {
     logSpy.mockRestore();
   });
 
-  it('emits score log events with label, explanation and suite identity', () => {
+  it('UT-EVL-016 emits score log events with label, explanation and suite identity', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const result = evaluate({
       name: 'events-test',
@@ -297,7 +306,7 @@ function exact(_i: unknown, output: unknown, expected: unknown) {
 }
 
 describe('evaluate (default: events, no harness spans)', () => {
-  it('creates no spans of its own and one trace per case', () => {
+  it('UT-EVL-015 creates no spans of its own and one trace per case', () => {
     const spy = quiet();
     evaluate({
       name: 'shape',
@@ -314,7 +323,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('stamps test.* ids on the agent root span only', () => {
+  it('UT-EVL-003 stamps test.* ids on the agent root span only', () => {
     const spy = quiet();
     const result = evaluate({
       name: 'stamp',
@@ -334,7 +343,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('does not adopt the caller active span as parent', () => {
+  it('UT-EVL-005 does not adopt the caller active span as parent', () => {
     const spy = quiet();
     agentTracer().startActiveSpan('caller', caller => {
       evaluate({ name: 'iso', task: tracedTask, data: [{ input: 'a' }], scores: [] });
@@ -345,7 +354,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('parents score events to the agent root span with test.* copied', () => {
+  it('UT-EVL-004 parents score events to the agent root span with test.* copied', () => {
     const spy = quiet();
     const result = evaluate({
       name: 'scores',
@@ -365,7 +374,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('stamps run metadata on every evaluation result, with the SDK scope', () => {
+  it('UT-EVL-017 stamps run metadata on every evaluation result, with the SDK scope', () => {
     const spy = quiet();
     const result = evaluate({
       name: 'cases',
@@ -391,7 +400,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('a crashing case gets one error result per scorer and the run continues', () => {
+  it('UT-EVL-023 a crashing case gets one error result per scorer and the run continues', () => {
     const spy = quiet();
     const quality = defineScorer(
       { name: 'answer_quality', threshold: 4, scoreMin: 1, scoreMax: 5, evaluator: 'judge', evaluatorType: 'llm_judge' },
@@ -446,7 +455,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('a crashing task without a span emits error results without trace context', () => {
+  it('UT-EVL-024 a crashing task without a span emits error results without trace context', () => {
     const spy = quiet();
     evaluate({
       name: 'crash-untraced',
@@ -463,7 +472,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('a raising scorer marks the case as error', () => {
+  it('UT-EVL-022 a raising scorer marks the case as error', () => {
     const spy = quiet();
     const result = evaluate({
       name: 'scorer-raise',
@@ -479,7 +488,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('a task that creates no span emits events without trace context', () => {
+  it('UT-EVL-024 a task that creates no span emits events without trace context', () => {
     const spy = quiet();
     const result = evaluate({
       name: 'untraced',
@@ -487,14 +496,14 @@ describe('evaluate (default: events, no harness spans)', () => {
       data: [{ input: 'a', expected: 'answer:a' }],
       scores: [exact],
     });
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
     const [s] = eventsNamed('gen_ai.evaluation.result');
     expect(s.spanContext).toBeUndefined();
     expect(result.cases[0].traceId).toBeUndefined();
     spy.mockRestore();
   });
 
-  it('emits only gen_ai.evaluation.result events', () => {
+  it('UT-BEN-040 emits only gen_ai.evaluation.result events', () => {
     const spy = quiet();
     evaluate({
       name: 'only-results',
@@ -511,7 +520,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('computes the local case status: error, else fail, else pass', () => {
+  it('UT-BEN-001 computes the local case status: error, else fail, else pass', () => {
     const spy = quiet();
     const quality = defineScorer({ name: 'quality', threshold: 4 }, (input) => {
       if (input === 'judge-error') throw new Error('judge down');
@@ -534,7 +543,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('uses the given runId', () => {
+  it('UT-BEN-034 uses the given runId', () => {
     const spy = quiet();
     const result = evaluate({ name: 'rid', runId: 'ci-run-42', task: tracedTask, data: [{ input: 'a' }], scores: [exact] });
     expect(result.summary.runId).toBe('ci-run-42');
@@ -544,7 +553,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('rejects an empty or whitespace-only runId', () => {
+  it('UT-BEN-012 rejects an empty or whitespace-only runId', () => {
     for (const runId of ['', '   ']) {
       expect(() => evaluate({ name: 'rid', runId, task: x => x, data: [{ input: 'a' }], scores: [] })).toThrow(
         'runId must be a non-empty string',
@@ -553,7 +562,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     expect(getFinishedLogRecords()).toHaveLength(0);
   });
 
-  it('stamps and parents correctly without a global context manager', () => {
+  it('UT-EVL-011 stamps and parents correctly without a global context manager', () => {
     const spy = quiet();
     context.disable();
     try {
@@ -580,7 +589,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('online score() and spans outside evaluate() are unaffected', () => {
+  it('UT-EVL-025 online score() and spans outside evaluate() are unaffected', () => {
     const spy = quiet();
     evaluate({ name: 'before', task: tracedTask, data: [{ input: 'a' }], scores: [] });
     clearSpans();
@@ -600,7 +609,7 @@ describe('evaluate (default: events, no harness spans)', () => {
 });
 
 describe('Benchmark (default: events, no harness spans)', () => {
-  it('log emits score events parented to the evaluated span with run and case metadata', () => {
+  it('UT-BEN-017 UT-BEN-041 log emits score events parented to the evaluated span with run and case metadata', () => {
     const spy = quiet();
     const bm = new Benchmark('upload', { metadata: { 'model.version': 'v1', shared: 'run' } });
     bm.log({
@@ -633,7 +642,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('SDK attributes win over user metadata', () => {
+  it('UT-BEN-018 SDK attributes win over user metadata', () => {
     const spy = quiet();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const bm = new Benchmark('upload', { metadata: { 'gen_ai.evaluation.name': 'run-meta' } });
@@ -646,7 +655,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('log without trace ids emits events without trace context', () => {
+  it('UT-BEN-032 log without trace ids emits events without trace context', () => {
     const spy = quiet();
     const bm = new Benchmark('upload');
     bm.log({ input: 'q', scores: { accuracy: 1 } });
@@ -655,7 +664,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('computes the local case status and sends nothing for cases without scores', () => {
+  it('UT-BEN-042 computes the local case status and sends nothing for cases without scores', () => {
     const spy = quiet();
     const bm = new Benchmark('upload');
     bm.log({ input: 'q1', caseId: 'bad', error: 'timeout', errorType: 'TimeoutError' });
@@ -666,12 +675,15 @@ describe('Benchmark (default: events, no harness spans)', () => {
     expect(getFinishedLogRecords()).toHaveLength(0);
     expect(summary.totalCases).toBe(4);
     expect(summary.errorCount).toBe(2);
-    expect(summary.passCount).toBe(1);
+    // The case without scores has no verdict: scored, not passed.
+    expect(summary.passCount).toBe(0);
+    expect(summary.scoredCount).toBe(1);
     expect(summary.failCount).toBe(1);
+    expect(summary.passRate).toBe(0);
     spy.mockRestore();
   });
 
-  it('marks a case logged with errorType alone as failed and errored, like evaluate()', () => {
+  it('UT-BEN-043 marks a case logged with errorType alone as failed and errored, like evaluate()', () => {
     const spy = quiet();
     const bm = new Benchmark('upload');
     bm.log({ input: 'q1', caseId: 'typed', scores: [{ name: 'accuracy' }], errorType: 'TimeoutError' });
@@ -689,7 +701,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('emits only gen_ai.evaluation.result events', () => {
+  it('UT-BEN-040 emits only gen_ai.evaluation.result events', () => {
     const spy = quiet();
     const bm = new Benchmark('upload');
     bm.log({ input: 'q1', scores: { accuracy: 1 } });
@@ -702,7 +714,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('log with errorType emits every score as an evaluator error result', () => {
+  it('UT-BEN-016 log with errorType emits every score as an evaluator error result', () => {
     const spy = quiet();
     const bm = new Benchmark('upload', { agentName: 'agent-x' });
     bm.log({
@@ -734,7 +746,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('uses the given runId', () => {
+  it('UT-BEN-034 uses the given runId', () => {
     const spy = quiet();
     const bm = new Benchmark('upload', { runId: 'ci-run-42' });
     expect(bm.runId).toBe('ci-run-42');
@@ -744,12 +756,52 @@ describe('Benchmark (default: events, no harness spans)', () => {
     spy.mockRestore();
   });
 
-  it('rejects an empty or whitespace-only runId', () => {
+  it('UT-BEN-012 rejects an empty or whitespace-only runId', () => {
     expect(() => new Benchmark('upload', { runId: '' })).toThrow('runId must be a non-empty string');
     expect(() => new Benchmark('upload', { runId: ' \t ' })).toThrow('runId must be a non-empty string');
   });
 
-  it('rejects an unknown status', () => {
+  it('UT-BEN-022 leaves out a blank run name or description', () => {
+    const spy = quiet();
+    const bm = new Benchmark('upload', { runName: '  ', runDescription: '\t\n' });
+    bm.log({ input: 'q', scores: { accuracy: 1 } });
+    bm.close();
+    evaluate({ name: 'blank', runName: '', runDescription: ' ', task: x => x, data: [{ input: 'q' }], scores: [() => 1] });
+    const records = eventsNamed('gen_ai.evaluation.result');
+    expect(records).toHaveLength(2);
+    for (const r of records) {
+      expect(r.attributes['opensearch.test.suite.run.name']).toBeUndefined();
+      expect(r.attributes['opensearch.test.suite.run.description']).toBeUndefined();
+    }
+    spy.mockRestore();
+  });
+
+  it('UT-EVL-044 invalid options throw at the call, before any task runs, for a sync and an async task alike', () => {
+    const task = vi.fn((x: unknown) => x);
+    const asyncTask = vi.fn(async (x: unknown) => x);
+    for (const t of [task, asyncTask]) {
+      const base = { name: 'bad', task: t, data: [{ input: 'q' }], scores: [] };
+      // Thrown, not a rejected Promise: the call itself throws.
+      expect(() => evaluate({ ...base, runName: 1 as never })).toThrow('runName must be a string');
+      expect(() => evaluate({ ...base, runDescription: {} as never })).toThrow('runDescription must be a string');
+      expect(() => evaluate({ ...base, runId: '  ' })).toThrow('runId must be a non-empty string');
+      expect(() => evaluate({ ...base, data: 5 as never })).toThrow(TypeError);
+      expect(() => evaluate({ ...base, scores: 5 as never })).toThrow(TypeError);
+    }
+    expect(task).not.toHaveBeenCalled();
+    expect(asyncTask).not.toHaveBeenCalled();
+  });
+
+  it('UT-BEN-023 rejects a run name or description that is not a string', () => {
+    expect(() => new Benchmark('upload', { runDescription: 5 as unknown as string })).toThrow(
+      'runDescription must be a string',
+    );
+    expect(() =>
+      evaluate({ name: 'bad', runName: 1 as unknown as string, task: x => x, data: [{ input: 'q' }], scores: [] }),
+    ).toThrow('runName must be a string');
+  });
+
+  it('UT-BEN-003 rejects an unknown status', () => {
     const spy = quiet();
     const bm = new Benchmark('upload');
     expect(() => bm.log({ input: 'q', status: 'bogus' as never })).toThrow('status must be one of');
@@ -759,7 +811,7 @@ describe('Benchmark (default: events, no harness spans)', () => {
 });
 
 describe('evaluation result scope', () => {
-  it('uses the SDK scope with no scope attributes', () => {
+  it('UT-BEN-036 uses the SDK scope with no scope attributes', () => {
     const spy = quiet();
     const bm = new Benchmark('scope');
     bm.log({ input: 'q', scores: { accuracy: 1 } });
@@ -775,7 +827,7 @@ describe('evaluation result scope', () => {
 });
 
 describe('TestCaseSpanProcessor installation', () => {
-  it('register() installs it once on its provider', async () => {
+  it('UT-EVL-013 register() installs it once on its provider', async () => {
     const { register } = await import('../src/register.js');
     const { InMemorySpanExporter } = await import('@opentelemetry/sdk-trace-base');
     const provider = await register({
@@ -791,7 +843,7 @@ describe('TestCaseSpanProcessor installation', () => {
     await provider.shutdown();
   });
 
-  it('does not stamp spans when no case is running', () => {
+  it('UT-EVL-013 does not stamp spans when no case is running', () => {
     const processor = new TestCaseSpanProcessor();
     const setAttributes = vi.fn();
     processor.onStart(
@@ -818,20 +870,20 @@ describe('declared scorer rules and verdicts', () => {
   const grades = () =>
     Object.fromEntries(scoreRecords().map(r => [r.attributes['gen_ai.evaluation.name'], r]));
 
-  it('defineScorer keeps the function and attaches the spec', () => {
+  it('UT-EVL-026 defineScorer keeps the function and attaches the spec', () => {
     const exactScorer = defineScorer({ threshold: 4 }, function exactMatch() { return 4; });
     expect(exactScorer.name).toBe('exactMatch');
     expect(exactScorer('q', 'a', undefined)).toBe(4);
     expect(exactScorer.scorerSpec.direction).toBe('maximize');
   });
 
-  it('defineScorer validates its spec', () => {
+  it('UT-EVL-026 defineScorer validates its spec', () => {
     expect(() => defineScorer({ direction: 'up' as 'maximize' }, () => 1)).toThrow(/direction/);
     expect(() => defineScorer({ evaluatorType: 'robot' as 'code' }, () => 1)).toThrow(/evaluatorType/);
     expect(() => defineScorer({ threshold: Number.NaN }, () => 1)).toThrow(/threshold/);
   });
 
-  it('names number results after the declaration and applies its rule', () => {
+  it('UT-EVL-006 names number results after the declaration and applies its rule', () => {
     const quality = defineScorer(
       { name: 'answer_quality', threshold: 4, scoreMin: 1, scoreMax: 5, evaluator: 'quality_judge', evaluatorType: 'llm_judge' },
       function quality() { return 3; },
@@ -851,7 +903,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(result.cases[0].verdicts).toEqual({ answer_quality: 'fail' });
   });
 
-  it('lets EvalScore fields override the declaration', () => {
+  it('UT-EVL-038 lets EvalScore fields override the declaration', () => {
     const latency = defineScorer(
       { name: 'latency_budget', direction: 'minimize', threshold: 12 },
       () => ({ name: 'latency_budget', value: 13, threshold: 15 }),
@@ -863,7 +915,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(a[LABEL]).toBe('pass');
   });
 
-  it('propagates passed / label from returned scores', () => {
+  it('UT-EVL-027 propagates passed / label from returned scores', () => {
     const checks = (): EvalScore[] => [
       { name: 'a', value: 0.5, passed: true },
       { name: 'b', value: 0.5, label: 'fail' },
@@ -880,7 +932,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(result.cases[0].scores).toEqual({ a: 0.5, b: 0.5, d: 0.5 });
   });
 
-  it('treats a boolean result as a verdict', () => {
+  it('UT-EVL-007 treats a boolean result as a verdict', () => {
     const tools = defineScorer({ name: 'tool_selection' }, () => false);
     evaluate({ name: 'bool', task: x => x, data: [{ input: 'q' }], scores: [tools] });
     const a = grades()['tool_selection'].attributes;
@@ -888,15 +940,18 @@ describe('declared scorer rules and verdicts', () => {
     expect(a[LABEL]).toBe('fail');
   });
 
-  it('keeps case status pass when nothing is declared', () => {
+  it('UT-BEN-002 marks a case scored, not passed, when nothing is declared', () => {
     const result = evaluate({ name: 'no-rules', task: x => x, data: [{ input: 'q' }], scores: [() => 0] });
-    expect(result.cases[0].status).toBe('pass');
+    expect(result.cases[0].status).toBe('fail');
     expect(result.cases[0].verdicts).toBeUndefined();
-    expect(result.cases[0].resultStatus).toBe('pass');
+    expect(result.cases[0].resultStatus).toBe('scored');
+    expect(result.summary.scoredCount).toBe(1);
+    expect(result.summary.passCount).toBe(0);
+    expect(result.summary.passRate).toBeUndefined();
     expect(scoreRecords()[0].attributes[LABEL]).toBeUndefined();
   });
 
-  it('fails a case on a fail verdict', () => {
+  it('UT-BEN-001 fails a case on a fail verdict', () => {
     const quality = defineScorer({ name: 'answer_quality', threshold: 4 }, (input) => (input === 'good' ? 5 : 2));
     const result = evaluate({
       name: 'verdicts',
@@ -911,7 +966,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(result.summary.errorCount).toBe(0);
   });
 
-  it('error beats a fail verdict', () => {
+  it('UT-BEN-001 error beats a fail verdict', () => {
     const bad = () => { throw new Error('judge down'); };
     const result = evaluate({
       name: 'err-first',
@@ -922,7 +977,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(result.cases[0].resultStatus).toBe('error');
   });
 
-  it('names the error grade after the declared evaluation name', () => {
+  it('UT-EVL-028 names the error grade after the declared evaluation name', () => {
     const quality = defineScorer(
       { name: 'answer_quality', threshold: 4, scoreMin: 1, scoreMax: 5 },
       function quality(): number { throw new TypeError('judge down'); },
@@ -937,7 +992,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(a['gen_ai.evaluation.score.value']).toBeUndefined();
   });
 
-  it('falls back to the function name for an undeclared scorer that throws', () => {
+  it('UT-EVL-028 falls back to the function name for an undeclared scorer that throws', () => {
     function quality(): number { throw new Error('judge down'); }
     evaluate({ name: 'err-fn', task: x => x, data: [{ input: 'q' }], scores: [quality] });
     const g = grades();
@@ -945,7 +1000,7 @@ describe('declared scorer rules and verdicts', () => {
     expect(g['quality'].attributes['error.type']).toBe('Error');
   });
 
-  it('Benchmark.log accepts EvalScore[] with verdicts', () => {
+  it('UT-BEN-044 Benchmark.log accepts EvalScore[] with verdicts', () => {
     const bm = new Benchmark('bench-verdicts');
     bm.log({
       input: 'q',
@@ -963,12 +1018,14 @@ describe('declared scorer rules and verdicts', () => {
     expect(summary.failCount).toBe(1);
   });
 
-  it('Benchmark.log keeps dict scores neutral and explicit status wins', () => {
+  it('UT-BEN-045 Benchmark.log keeps dict scores neutral and explicit status wins', () => {
     const bm = new Benchmark('bench-dict');
     bm.log({ input: 'q', caseId: 'a', scores: { accuracy: 0 } });
     bm.log({ input: 'q', caseId: 'b', scores: [{ name: 'x', value: 0, passed: false }], status: 'pass' });
     const summary = bm.close();
-    expect(summary.passCount).toBe(2);
+    // A dict score has no verdict (scored); the explicit status wins.
+    expect(summary.scoredCount).toBe(1);
+    expect(summary.passCount).toBe(1);
     expect(scoreRecords()[0].attributes[LABEL]).toBeUndefined();
   });
 });
@@ -989,7 +1046,7 @@ describe('stored label agrees with the local case status', () => {
   const grades = () =>
     Object.fromEntries(scoreRecords().map(r => [r.attributes['gen_ai.evaluation.name'], r.attributes]));
 
-  it('a judge label with passed: false stores fail and keeps the label as judge_label', () => {
+  it('UT-SCO-011 a judge label with passed: false stores fail and keeps the label as judge_label', () => {
     const bm = new Benchmark('labels-passed');
     bm.log({ input: 'q', caseId: 'c', scores: [{ name: 'relevance_passed', value: 0.4, label: 'relevant', passed: false }] });
     const summary = bm.close();
@@ -1000,7 +1057,7 @@ describe('stored label agrees with the local case status', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/"relevance_passed" has label "relevant"/));
   });
 
-  it('a judge label with a failing threshold stores fail', () => {
+  it('UT-SCO-011 a judge label with a failing threshold stores fail', () => {
     const judge = defineScorer({ name: 'relevance_threshold', threshold: 0.5 }, () => ({
       name: 'relevance_threshold',
       value: 0.2,
@@ -1013,7 +1070,7 @@ describe('stored label agrees with the local case status', () => {
     expect(a[JUDGE]).toBe('partially_relevant');
   });
 
-  it('a verdict label in any case is stored lowercase', () => {
+  it('UT-EVL-029 a verdict label in any case is stored lowercase', () => {
     const result = evaluate({
       name: 'labels-case',
       task: x => x,
@@ -1025,7 +1082,7 @@ describe('stored label agrees with the local case status', () => {
     expect(result.cases[0].verdicts).toEqual({ upper: 'pass', lower_fail: 'fail' });
   });
 
-  it('a judge label without a verdict stays the label', () => {
+  it('UT-EVL-030 a judge label without a verdict stays the label', () => {
     evaluate({ name: 'labels-neutral', task: x => x, data: [{ input: 'q' }], scores: [() => ({ name: 'tone', value: 3, label: 'friendly' })] });
     expect(grades()['tone'][LABEL]).toBe('friendly');
     expect(grades()['tone'][JUDGE]).toBeUndefined();
@@ -1058,7 +1115,7 @@ describe('scorer return values', () => {
   ];
 
   for (const [label, value] of bad) {
-    it(`${label}: warns and emits an error result`, () => {
+    it(`UT-EVL-008 ${label}: warns and emits an error result`, () => {
       const scorer = defineScorer({ name: 'judge' }, (() => value) as never);
       const result = evaluate({ name: `bad-${label}`, task: x => x, data: [{ input: 'q' }], scores: [scorer] });
       const records = scoreRecords();
@@ -1074,7 +1131,7 @@ describe('scorer return values', () => {
     });
   }
 
-  it('a rejected async scorer emits an error result with its error type, without a warning', async () => {
+  it('UT-EVL-022 a rejected async scorer emits an error result with its error type, without a warning', async () => {
     const asyncScorer = defineScorer({ name: 'async_judge' }, async () => { throw new Error('later'); });
     const result = await evaluate({ name: 'bad-promise', task: x => x, data: [{ input: 'q' }], scores: [asyncScorer] });
     expect(scoreRecords()[0].attributes['error.type']).toBe('Error');
@@ -1083,7 +1140,7 @@ describe('scorer return values', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('accepts finite numbers, booleans, EvalScore and EvalScore[]', () => {
+  it('UT-EVL-021 accepts finite numbers, booleans, EvalScore and EvalScore[]', () => {
     const result = evaluate({
       name: 'good-results',
       task: x => x,
@@ -1100,7 +1157,7 @@ describe('scorer return values', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('never sends the scorer exception message as the explanation', () => {
+  it('UT-EVL-031 never sends the scorer exception message as the explanation', () => {
     const leaky = defineScorer({ name: 'leaky' }, () => {
       throw new Error('POST https://judge.example.com?key=secret failed');
     });
@@ -1119,7 +1176,7 @@ describe('expected output on evaluation results', () => {
   const silence = () => vi.spyOn(console, 'log').mockImplementation(() => {});
   const two = [function a() { return 1; }, function b() { return 0; }];
 
-  it('evaluate() puts a string expected on every result of the case', () => {
+  it('UT-BEN-046 evaluate() puts a string expected on every result of the case', () => {
     const spy = silence();
     evaluate({
       name: 'exp',
@@ -1136,7 +1193,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('JSON.stringifies a non-string expected', () => {
+  it('UT-BEN-046 JSON.stringifies a non-string expected', () => {
     const spy = silence();
     const bm = new Benchmark('exp');
     bm.log({ input: 'q', expected: { city: 'Paris', n: [1, 2] }, scores: { accuracy: 1 } });
@@ -1148,7 +1205,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('truncates to 8192 characters and flags it', () => {
+  it('UT-BEN-019 truncates to 8192 characters and flags it', () => {
     const spy = silence();
     const bm = new Benchmark('exp');
     bm.log({ input: 'q', expected: 'x'.repeat(40000), scores: { accuracy: 1 } });
@@ -1166,7 +1223,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('is absent when the case has no expected output', () => {
+  it('UT-BEN-046 is absent when the case has no expected output', () => {
     const spy = silence();
     evaluate({ name: 'exp', task: (i) => i, data: [{ input: 'q' }], scores: two });
     const bm = new Benchmark('exp');
@@ -1181,7 +1238,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('is on the error results of a case whose task throws', () => {
+  it('UT-BEN-046 is on the error results of a case whose task throws', () => {
     const spy = silence();
     evaluate({
       name: 'exp',
@@ -1198,7 +1255,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('is not on the agent spans', () => {
+  it('UT-BEN-047 is not on the agent spans', () => {
     const spy = silence();
     evaluate({
       name: 'exp',
@@ -1216,7 +1273,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('metadata cannot set it', () => {
+  it('UT-BEN-018 metadata cannot set it', () => {
     const spy = silence();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const bm = new Benchmark('exp', { metadata: { [EXPECTED]: 'meta', [TRUNCATED]: true } });
@@ -1229,7 +1286,7 @@ describe('expected output on evaluation results', () => {
     warn.mockRestore();
   });
 
-  it('is recorded by default, with recordExpected: true the same', () => {
+  it('UT-BEN-020 is recorded by default, with recordExpected: true the same', () => {
     const spy = silence();
     evaluate({ name: 'exp', task: (i) => i, data: [{ input: 'q', expected: 'gold' }], scores: two, recordExpected: true });
     const bm = new Benchmark('exp', { recordExpected: true });
@@ -1241,7 +1298,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('recordExpected: false writes neither attribute, on scores and error results', () => {
+  it('UT-BEN-020 recordExpected: false writes neither attribute, on scores and error results', () => {
     const spy = silence();
     const long = 'x'.repeat(40000);
     const result = evaluate({
@@ -1273,7 +1330,7 @@ describe('expected output on evaluation results', () => {
     spy.mockRestore();
   });
 
-  it('online score() sets it only when passed in attributes', () => {
+  it('UT-SCO-014 online score() sets it only when passed in attributes', () => {
     score({ name: 'relevance', value: 1 });
     score({ name: 'relevance', value: 1, attributes: { [EXPECTED]: 'gold' } });
     const [plain, explicit] = scoreRecords();
@@ -1285,7 +1342,7 @@ describe('expected output on evaluation results', () => {
 describe('judge trace id from offline scorers', () => {
   const JUDGE = 'opensearch.gen_ai.evaluation.judge.trace_id';
 
-  it('evaluate() and Benchmark.log send EvalScore.judgeTraceId', () => {
+  it('UT-EVL-032 evaluate() and Benchmark.log send EvalScore.judgeTraceId', () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
     evaluate({
       name: 'judge',
@@ -1302,5 +1359,46 @@ describe('judge trace id from offline scorers', () => {
     expect(fromLog.attributes[JUDGE]).toBe('cd'.repeat(16));
     expect(none.attributes[JUDGE]).toBeUndefined();
     spy.mockRestore();
+  });
+});
+
+describe('scored: a case with scores but no verdict (ts#116)', () => {
+  it('UT-BEN-002 evaluate() counts it neither passed nor failed, like OpenSearch Dashboards', () => {
+    const log = quiet();
+    const relevance = () => 0.42; // no threshold, label or passed: no verdict
+    const result = evaluate({ name: 'no-verdict', task: () => 'answer', data: [{ input: 'q' }], scores: [relevance] });
+    expect(result.cases[0].resultStatus).toBe('scored');
+    expect(result.cases[0].status).toBe('fail');
+    expect(result.summary).toMatchObject({ passCount: 0, failCount: 0, scoredCount: 1, errorCount: 0 });
+    expect(result.summary.passRate).toBeUndefined();
+    // Averages still include the scored case.
+    expect(result.summary.scores['relevance'].avg).toBe(0.42);
+    const printed = log.mock.calls.map(c => String(c[0])).join('\n');
+    expect(printed).toContain('Status:    0 pass, 0 fail, 1 scored (no verdict)');
+    expect(printed).not.toContain('Pass rate');
+    log.mockRestore();
+  });
+
+  it('UT-BEN-001 error > fail > pass > scored, and pass rate is pass / (pass + fail)', () => {
+    const log = quiet();
+    const bm = new Benchmark('mixed');
+    bm.log({ caseId: 'p', scores: [{ name: 'q', value: 1, threshold: 0.5 }, { name: 'r', value: 0.3 }] });
+    bm.log({ caseId: 'f', scores: [{ name: 'q', value: 0, threshold: 0.5 }, { name: 'ok', passed: true }] });
+    bm.log({ caseId: 's', scores: { r: 0.9 } });
+    bm.log({ caseId: 'e', error: 'boom', scores: [{ name: 'q', value: 0, threshold: 0.5 }] });
+    bm.log({ caseId: 'explicit', scores: [{ name: 'q', value: 1, threshold: 0.5 }], status: 'scored' });
+    const cases = bm['_cases'];
+    const summary = bm.close();
+    expect(cases.map(c => c.resultStatus)).toEqual(['pass', 'fail', 'scored', 'error', 'scored']);
+    expect(summary).toMatchObject({ passCount: 1, failCount: 1, scoredCount: 2, errorCount: 1, totalCases: 5 });
+    expect(summary.passRate).toBe(0.5);
+    expect(summary.scores['r'].avg).toBeCloseTo(0.6);
+    expect(log.mock.calls.map(c => String(c[0])).join('\n')).toContain('Pass rate: 50.0%');
+    log.mockRestore();
+  });
+
+  it('UT-BEN-003 rejects an unknown explicit status and names scored among the valid ones', () => {
+    const bm = new Benchmark('bad-status');
+    expect(() => bm.log({ caseId: 'x', status: 'passed' as never })).toThrow(/pass, fail, error, scored/);
   });
 });

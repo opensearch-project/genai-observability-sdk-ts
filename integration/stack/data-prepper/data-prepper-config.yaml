@@ -1,0 +1,11 @@
+# Data Prepper server configuration, as in observability-stack
+# docker-compose/data-prepper/data-prepper-config.yaml (the prometheus sink is not used here).
+
+# Plain HTTP for the core API on port 4900 (the healthcheck calls /health).
+ssl: false
+
+# The APM service map processor is experimental.
+experimental:
+  enabled_plugins:
+    processor:
+      - otel_apm_service_map

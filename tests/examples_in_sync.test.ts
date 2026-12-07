@@ -24,7 +24,7 @@ function functionSource(file: string, name: string): string {
 }
 
 describe.skipIf(!COPIES.every((f) => existsSync(examples + f)))('example copies', () => {
-  it('firstJsonObject is the same judge-reply parser in every example', () => {
+  it('UT-PKG-003 firstJsonObject is the same judge-reply parser in every example', () => {
     const [first, ...rest] = COPIES.map((f) => functionSource(f, 'firstJsonObject'));
     for (const other of rest) expect(other).toBe(first);
   });

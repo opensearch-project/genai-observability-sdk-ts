@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe('register() and an OpenAIInstrumentation the app registers itself', () => {
-  it('registered before register(): register() keeps the app\'s patch, with one warning', async () => {
+  it('UT-AUTO-010 registered before register(): register() keeps the app\'s patch, with one warning', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const appExporter = new InMemorySpanExporter();
     const appProvider = new BasicTracerProvider();

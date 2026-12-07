@@ -114,13 +114,6 @@ export function expectedAttributes(expected: unknown): Record<string, string | b
   return { [TEST_CASE_EXPECTED_KEY]: cut.text, [TEST_CASE_EXPECTED_TRUNCATED_KEY]: true };
 }
 
-export function parseHex(value: string): number | null {
-  if (value === "") return 0;
-  const stripped = value.replace(/^0[xX]/, "");
-  const parsed = parseInt(stripped, 16);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
 export function validateMetadataKeys(
   metadata: Record<string, unknown>,
   context?: string,
@@ -176,11 +169,6 @@ let agentDefaultVersion: string | undefined;
 export function setAgentDefaults(name?: string, version?: string): void {
   agentDefaultName = name || undefined;
   agentDefaultVersion = version || undefined;
-}
-
-/** @internal The process-wide `[agent name, agent version]`. */
-export function agentDefaults(): [string | undefined, string | undefined] {
-  return [agentDefaultName, agentDefaultVersion];
 }
 
 /**

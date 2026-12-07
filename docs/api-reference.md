@@ -8,6 +8,7 @@ Every public API of `@opensearch-project/genai-observability-sdk-ts`. For endpoi
 - [`Op`](#op)
 - [`enrich()`](#enrich)
 - [`markAgentRoot()`](#markagentroot)
+- [`propagateAttributes()`](#propagateattributes)
 - [`score()`](#score)
 - [`evaluate()`](#evaluate)
 - [`Benchmark`](#benchmark)
@@ -17,6 +18,8 @@ Every public API of `@opensearch-project/genai-observability-sdk-ts`. For endpoi
 ## `register()`
 
 Configures the OTel tracing pipeline and the logs pipeline that carries evaluation events from `score()`. Call once at startup.
+
+**Calling it again.** `register()` follows OpenTelemetry's "first wins" for globals. While the provider of the first global `register()` is still the global tracer provider, another `register()` with `setGlobal: true` (the default) replaces nothing: it builds no exporters, sets no agent defaults, turns on no instrumentations, logs `register() was already called; the first setup stays active. Call shutdown() on the returned provider and trace.disable() first to replace it, or use setGlobal: false for a separate pipeline.` once per process, and returns the first provider. `register({ setGlobal: false })` always builds a separate pipeline. To replace the first setup, call `shutdown()` on the provider it returned: shutdown also removes it as the global tracer provider, so the next `register()` counts as first and the auto-instrumentations move to its provider (`trace.disable()` as well is harmless). Invalid options throw on a second call too, before the first setup is returned. **Changed:** a second global `register()` replaced the logs pipeline and the agent defaults (the tracer provider stayed the first, as OpenTelemetry keeps a global it already has).
 
 ```typescript
 await register({
@@ -37,7 +40,7 @@ Per field, the SDK uses the first of:
 
 1. the explicit option (`score({ agentName, agentVersion })`, `evaluate({...})`, `new Benchmark(name, {...})`);
 2. the evaluated span's own attribute: the active span for inline `score()`, the agent root span for `evaluate()`;
-3. the default of the last `register()` with `setGlobal` (the default): it is replaced on each such call and cleared when that call omits `agentName` / `agentVersion`. A `register({ setGlobal: false })` side pipeline leaves it unchanged.
+3. the default of the first `register()` with `setGlobal` (the default): a later global call returns the first setup and does not change it (see [Calling it again](#register)). A `register({ setGlobal: false })` side pipeline leaves it unchanged.
 
 An unknown agent is left out, never invented. `evaluate()` also stamps the agent on the agent root spans where the span names none itself, so traces can be filtered by agent version.
 
@@ -48,21 +51,22 @@ An unknown agent is left out, never invented. `evaluate()` also stamps the agent
 | `endpoint` | `string` | `http://localhost:4318` (see [Endpoints](configuration.md#endpoints-traces-and-evaluation-logs)) | OTLP base URL for all signals, port included (same as `OTEL_EXPORTER_OTLP_ENDPOINT`). A path ending in `/v1/traces` or `/v1/logs` throws |
 | `tracesEndpoint` | `string` | none | Full traces URL, used as-is. Pass with `logsEndpoint` (or `logExporter`) |
 | `logsEndpoint` | `string` | none | Full logs URL for evaluation events, used as-is. Pass with `tracesEndpoint` (or `exporter`) |
-| `protocol` | `"http" \| "http/protobuf" \| "grpc"` | Auto-detected per signal | Export protocol for all signals. HTTP is always protobuf; `"http/json"` throws |
+| `protocol` | `"http" \| "http/protobuf" \| "grpc"` | Auto-detected per signal | Export protocol for all signals. HTTP is always protobuf; `"http/json"` throws. A protocol that contradicts the URL scheme (`"http"` with a `grpc://` / `grpcs://` URL) throws `Conflicting protocol: ...` |
 | `compression` | `"none" \| "gzip"` | `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION`, else `OTEL_EXPORTER_OTLP_COMPRESSION`, else `"none"` | Request compression for every exporter (OTLP/HTTP, SigV4, gRPC). Must match the pipeline's `compression` |
 | `timeoutMillis` | `number` | `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, else `OTEL_EXPORTER_OTLP_TIMEOUT`, else `10000` | Timeout of each export request |
-| `sigv4` | `{ service?, region? }` | none | Sign traces and logs with AWS SigV4 (OTLP/HTTP protobuf only) |
-| `serviceName` | `string` | `"unknown_service"` | `service.name` resource attribute |
-| `serviceVersion` | `string` | none | `service.version` resource attribute |
+| `sigv4` | `true \| { service?, region? }` | none | Sign traces and logs with AWS SigV4 (OTLP/HTTP protobuf only). `true` uses the defaults; another value, or other keys, throw at setup |
+| `serviceName` | `string` | `projectName`, else `OTEL_SERVICE_NAME`, else `OPENSEARCH_PROJECT`, else `"unknown_service"` | `service.name` resource attribute |
+| `serviceVersion` | `string` | `OTEL_SERVICE_VERSION`, else none | `service.version` resource attribute |
 | `batch` | `boolean` | `true` | Use BatchSpanProcessor when true |
-| `autoInstrument` | `boolean \| { openai?: boolean; awsSdk?: boolean }` | `true` (OpenAI on, AWS SDK off) | Turn on the installed instrumentations listed in [Auto-instrumentation](configuration.md#auto-instrumentation), with this provider. `{ awsSdk: true }` adds the AWS SDK instrumentation; `false` turns on none |
+| `autoInstrument` | `boolean \| { openai?: boolean; awsSdk?: boolean }` | `true` (OpenAI on, AWS SDK off) | Turn on the installed instrumentations listed in [Auto-instrumentation](configuration.md#auto-instrumentation), with this provider. `{ awsSdk: true }` adds the AWS SDK instrumentation; `false` turns on none. `OTEL_NODE_ENABLED_INSTRUMENTATIONS` / `OTEL_NODE_DISABLED_INSTRUMENTATIONS` apply where the option sets nothing explicitly (see [Auto-instrumentation](configuration.md#auto-instrumentation)) |
 | `exporter` | `SpanExporter` | none | Custom span exporter, used as given (traces only). Without a logs destination, no logs pipeline is set up (see [Endpoints](configuration.md#endpoints-traces-and-evaluation-logs)) |
 | `headers` | `Record<string, string>` | none | Headers for every export (traces and logs). Over gRPC they are sent as gRPC metadata with lowercased keys (gRPC rejects uppercase keys) |
 | `logs` | `boolean` | `true` | Set up a LoggerProvider for evaluation events |
 | `logExporter` | `LogRecordExporter` | none | Custom log exporter, used as given (logs only) |
-| `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. With `false`, `score()` still emits through this `register()`'s LoggerProvider, and an earlier global `register()`'s LoggerProvider and agent defaults are left in place |
+| `setGlobal` | `boolean` | `true` | Register the tracer provider and LoggerProvider as the OTel globals and, on Node, install `AsyncLocalStorageContextManager` when no context manager is set. A second global call returns the first setup (see Calling it again above). With `false` and no earlier `register()` logs pipeline, `score()` emits through this `register()`'s LoggerProvider. With `false` next to an earlier `register()`, its LoggerProvider and agent defaults are left in place, `score()` and `evaluate()` results go there, and this call builds no logs pipeline: a `logExporter` or `logsEndpoint` passed to it is not used (warned once). For results to a separate destination, export them from your own LoggerProvider |
 | `agentName` | `string` | none | Default `gen_ai.agent.name` of evaluation results (see [Agent identity](#agent-identity)) |
 | `agentVersion` | `string` | none | Default `gen_ai.agent.version` of evaluation results |
+| `baggageKeyPredicate` | `(key: string) => boolean` | none: no baggage is copied | Copy incoming W3C baggage entries onto every span for the keys this accepts (OTel's `BaggageSpanProcessor` key predicate). Off by default because any caller can set baggage; accept only keys you trust from your own services (see [`propagateAttributes()`](#propagateattributes)). A key the span already has keeps its value |
 
 **Logs pipeline.** `register()` also creates a `LoggerProvider` with a batch processor (simple when `batch: false`) and a log exporter for evaluation events, over the same protocol rules as traces. `provider.forceFlush()` and `provider.shutdown()` flush and shut down both pipelines. If a global `LoggerProvider` is already registered (for example by `NodeSDK`), `register()` (with `setGlobal`, the default) leaves it in place, creates none, and `score()` emits through it.
 
@@ -90,6 +94,8 @@ const withTracing = observe({ op: Op.INVOKE_AGENT });
 const tracedAgent = withTracing(myAgentFunction);
 ```
 
+**Span name.** The entity name is `name`, else the function's name, else `"anonymous"` (an inline arrow function such as `observe(() => ...)` has an empty name). An empty `name` counts as unset. With `op`, the span is named `<op> <entity name>`.
+
 **Parameters:**
 
 | Parameter | Type | Default | Description |
@@ -114,7 +120,7 @@ const tracedAgent = withTracing(myAgentFunction);
 
 **Changed in 0.2.0.** Without `op`, `observe()` / `withObserve()` set no GenAI attributes (no `gen_ai.operation.name`, no `gen_ai.agent.name`), as in the Python SDK, and only `invoke_agent` / `create_agent` name an agent. So a root span from `observe(fn)` no longer names the agent that `evaluate()` and inline `score()` group results under, and `listRootSpans()` does not list it. Trace the agent's entry point with `op: Op.INVOKE_AGENT`, call `markAgentRoot()` in it, or pass `agentName` to `evaluate()` / `score()` / `register()`.
 
-Inputs are recorded as an object keyed by the function's parameter names (read from its source, so arrows compiled by tsx/esbuild such as `city=>...` work too); destructured or extra arguments are keyed `arg0`, `arg1`, ... (`_arg1` if a parameter is itself named `arg1`). The return value becomes `gen_ai.output.messages` (or `gen_ai.tool.call.result`) only when the function did not set it itself: messages set with `enrich({ outputMessages })` inside the function are kept.
+Inputs are recorded as an object keyed by the function's parameter names (read from its source, so arrows compiled by tsx/esbuild such as `city=>...` work too); destructured or extra arguments are keyed `arg0`, `arg1`, ... (`_arg1` if a parameter is itself named `arg1`). The return value becomes `gen_ai.output.messages` (or `gen_ai.tool.call.result`) only when the function did not set it itself: messages set with `enrich({ outputMessages })` inside the function are kept. Values are JSON (a `bigint` as its digits); an input or output JSON cannot represent (a circular value, a function) is skipped, never recorded as `[object Object]`, and the call is never affected.
 
 **Dynamic naming with `nameFrom`:**
 
@@ -215,6 +221,32 @@ const plan = observe({ name: "planner", op: Op.INVOKE_AGENT }, async (query: str
 
 Without the SDK, set the span attribute `derived.gen_ai.is_root` to `true` on the agent's span.
 
+## `propagateAttributes()`
+
+Runs a function with attributes that every span started inside it gets: the agent span, its tool and LLM spans, spans of third-party instrumentations, nested and across `await`. Returns what the function returns.
+
+```typescript
+import { propagateAttributes } from "@opensearch-project/genai-observability-sdk-ts";
+
+const answer = await propagateAttributes(
+  { sessionId: conversationId, userId: "u-42", version: "v3", metadata: { "app.channel": "web" } },
+  () => agent(question),
+);
+```
+
+| Option | Span attribute | Notes |
+|---|---|---|
+| `sessionId` | `gen_ai.conversation.id` (`SESSION_ID_KEY`) | Groups the traces into a session: `retriever.getSession(sessionId)` reads them |
+| `userId` | `user.id` (`USER_ID_KEY`) | |
+| `version` | `gen_ai.agent.version` | The version of the independently versioned part of the application, such as an agent (Langfuse's `version`) |
+| `metadata` | the keys as given | Values are strings, numbers or booleans, stamped as strings. The three keys above cannot be set here: use the options |
+| `asBaggage` | none | `true` also writes the attributes to W3C baggage, for downstream services (default `false`: in-process only) |
+
+- **Validation.** A value must be 1 to 200 US-ASCII characters (a number or boolean is converted first), a metadata key a non-empty US-ASCII string. An invalid value or key is dropped with a warning once per key and reason, and the call goes on; only a `fn` that is not a function throws.
+- **Scope.** An inner call overrides the keys it sets and keeps the others. Spans started before the call, or after it returns, do not get the attributes. When `fn` is a generator function (sync or async), the call returns a generator of the same kind whose every step runs in the scope too (the body between `yield`s, and `return()` / `throw()`), in the body's own context, carried from step to step: the first step layers the scope on the context active then, so the consumer's active span at the first step is the starting parent of the spans the body starts, at every step; the consumer's code between items is outside the scope. Across `await` the scope follows through the context manager that `register()` installs (with `setGlobal: true`, the default); with `setGlobal: false` install one yourself.
+- **Mechanism.** In-process the attributes ride on an OpenTelemetry context value, never on the wire; `register()` adds a span processor that copies them onto each span when it starts. A key the span already has when it starts (in its `startSpan` attributes) keeps its own value.
+- **Across services: opt-in on both sides.** Incoming W3C baggage is not copied by default, because any caller can set it: a client could otherwise forge `user.id` or `gen_ai.conversation.id` on your spans. Langfuse (`propagate_attributes(as_baggage=False)` by default) and Strands Agents (an explicit baggage span processor) make the same choice. To carry the attributes to a service you call, pass `asBaggage: true` on the calling side; baggage then goes to every service the application calls with context propagation on, so do not put secrets in it. On the receiving side, pass `register({ baggageKeyPredicate })` with the keys you trust from your callers, for example `(key) => [SESSION_ID_KEY, USER_ID_KEY, "gen_ai.agent.version"].includes(key)`. Baggage set directly (`propagation.setBaggage`, as Strands Agents' `baggage_attributes` does) is stamped under the same predicate.
+
 ## `score()`
 
 Records one evaluation result as an OTel log event with event name `gen_ai.evaluation.result`, following the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-events/). The event carries the trace and span id of the **evaluated** span, so it joins to the trace without adding spans to it. It is exported over OTLP logs (`/v1/logs`). Data Prepper routes these events to the `otel-v1-genai-evaluation` index.
@@ -264,12 +296,12 @@ sendScoresAsDouble(exporter); // returns false, and changes nothing, for a JSON 
 |---|---|---|---|
 | `name` | `string` | `gen_ai.evaluation.name` | Metric name (required) |
 | `value` | `number` | `gen_ai.evaluation.score.value` | Numeric score |
-| `label` | `string` | `gen_ai.evaluation.score.label` | Low-cardinality label (`"relevant"`). `"pass"` / `"fail"` (any case, stored lowercase) is the verdict. A non-verdict label with a threshold verdict goes to `opensearch.gen_ai.evaluation.judge_label` |
+| `label` | `string` | `gen_ai.evaluation.score.label` | Low-cardinality label (`"relevant"`). `"pass"` / `"fail"` (any case, stored lowercase) is the verdict. A non-verdict label with a threshold verdict goes to `opensearch.gen_ai.evaluation.judge_label`. A `pass` / `fail` label wins over a threshold that disagrees, with a warning once per evaluation name |
 | `explanation` | `string` | `gen_ai.evaluation.explanation` | Evaluator rationale (truncated to 500 chars) |
 | `responseId` | `string` | `gen_ai.response.id` | Evaluated completion id, if known |
 | `traceId` | `string` | event trace id | Trace of the evaluated span |
-| `spanId` | `string` | event span id | Evaluated span (requires `traceId`) |
-| `level` | `"span" \| "trace" \| "session" \| "tool_call"` | `opensearch.gen_ai.evaluation.level` | Defaults to `"trace"` for trace-level scores |
+| `spanId` | `string` | event span id | Evaluated span. Needs `traceId`: without it both ids are ignored (no trace context) and `score()` warns once per process; it never throws |
+| `level` | `"span" \| "trace" \| "session" \| "tool_call"` | `opensearch.gen_ai.evaluation.level` | Defaults to `"span"` for a result on an evaluated span (given ids, or the active span), `"trace"` for a trace id alone, and `"session"` for a `conversationId` with neither |
 | `evaluator` | `string` | `opensearch.gen_ai.evaluation.evaluator.name` | Evaluator identity |
 | `evaluatorVersion` | `string` | `opensearch.gen_ai.evaluation.evaluator.version` | Evaluator version |
 | `evaluatorType` | `"llm_judge" \| "code" \| "human" \| "external"` | `opensearch.gen_ai.evaluation.evaluator.type` | Kind of evaluator |
@@ -325,7 +357,8 @@ const result = await evaluate({
   metadata: { "app.variant": "v2" },
 });
 
-console.log(result.summary); // { totalCases: 2, passCount: 2, errorCount: 0, scores: { accuracy: { avg: 1.0 } } }
+console.log(result.summary); // { totalCases: 2, passCount: 0, scoredCount: 2, errorCount: 0, scores: { accuracy: { avg: 1.0 } } }
+// accuracy declares no rule, so both cases are scored (no verdict). defineScorer({ threshold }) gives verdicts.
 ```
 
 **Async agents and judges.** `task` and the scorers may be async. Once a task or scorer call returns a Promise (an async function, an `observe()`-wrapped one, or any function returning a thenable), `evaluate()` awaits it and returns a `Promise<BenchmarkResult>`; when all calls return plain values it returns the result directly, as above. `await evaluate(...)` works either way. Cases still run one at a time, and the scorers of a case run in order after its task.
@@ -347,7 +380,7 @@ const result = await evaluate({
 });
 ```
 
-A task or judge that rejects is handled like one that throws (below). The return type follows the types of `task` and `scores`: `BenchmarkResult` when all are typed synchronous, else `BenchmarkResult | Promise<BenchmarkResult>` (also for an async task, since with no data or a task that throws before it awaits there is nothing to await); `await` it, or type synchronous scorers as `SyncScorerFn`. Invalid options (an empty `runId`) throw synchronously.
+A task or judge that rejects is handled like one that throws (below). The return type follows the types of `task` and `scores`: `BenchmarkResult` when all are typed synchronous, else `BenchmarkResult | Promise<BenchmarkResult>` (also for an async task, since with no data or a task that throws before it awaits there is nothing to await); `await` it, or type synchronous scorers as `SyncScorerFn`. Invalid options (an empty `runId`, a `runName` or `runDescription` that is not a string, `data` or `scores` that is not a list) throw at the call, before any task runs, also for an async task: the call throws, it does not return a rejected Promise. The Python SDK's `evaluate()` and `aevaluate()` raise at the call the same way.
 
 Produces:
 ```
@@ -376,6 +409,8 @@ const provider = new BasicTracerProvider({
 });
 ```
 
+Without it, the first `evaluate()` or `Benchmark.case()` on such a global provider warns once per process: `evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes`. With no SDK tracer provider at all (the OTel no-op one) there are no spans to stamp, and nothing is logged.
+
 **Parameters:**
 
 | Parameter | Type | Description |
@@ -392,7 +427,7 @@ const provider = new BasicTracerProvider({
 | `recordExpected` | `boolean` | Export each case's `expected` as `opensearch.test.case.expected` (default `true`). Pass `false` if test sets hold sensitive data. Also a `new Benchmark()` option |
 | `agentName` / `agentVersion` | `string` | The agent under test (`gen_ai.agent.name` / `.version`), on every result and on the agent root spans that name none. When omitted: the agent each case's root span names, else `register({ agentName, agentVersion })`. Also `new Benchmark()` options (without root spans: the `register()` default) |
 
-Each `TestCaseResult` has `status` (`pass`, or `fail` when the case errored or failed a verdict), `resultStatus` (`pass` | `fail` | `error`), `errorType`, `durationMs`, `scores` and `verdicts` (evaluation name to value and to verdict), and the `traceId` / `spanId` of the agent root span when the task created one. The keys are evaluation names; when results of different evaluators share a name, the other evaluators' results are keyed `"<name> (<evaluator>)"`, so no result hides another and a failing result always fails the case; the summary uses the same keys. Each scorer's own results always keep the plain name. The full key rules are in [Results](agent-evaluations.md#local-summary).
+Each `TestCaseResult` has `status` (`pass` when `resultStatus` is `pass`, else `fail`), `resultStatus` (`pass` | `fail` | `error` | `scored`), `errorType`, `durationMs`, `scores` and `verdicts` (evaluation name to value and to verdict), and the `traceId` / `spanId` of the agent root span when the task created one. The keys are evaluation names; when results of different evaluators share a name, the other evaluators' results are keyed `"<name> (<evaluator>)"`, so no result hides another and a failing result always fails the case; the summary uses the same keys. Each scorer's own results always keep the plain name. The full key rules are in [Results](agent-evaluations.md#local-summary).
 
 **Declaring rules.** Wrap a scorer with `defineScorer(spec, fn)` to declare its evaluation name and pass rule up front. A scorer may also return a `boolean` (a verdict) or an `EvalScore` with `label` (`"pass"` / `"fail"`), `passed`, `threshold`, `direction`, `scoreMin`, `scoreMax`, `judgeTraceId` (the LLM judge's own trace, sent as `opensearch.gen_ai.evaluation.judge.trace_id`); fields set on the `EvalScore` win over the declaration. The declaration (rule, `evaluatorType`, description and judge fields) fills only the scorer's own results: an `EvalScore` whose `evaluator` is unset (or `""`) or equals the scorer's evaluator (the declared `evaluator`, else the function name, used for ownership only and not sent). A result naming any other evaluator (for example `{ name: "faithfulness", evaluator: "deepeval.faithfulness" }`) gets none of it, whatever its `name` (see [Judge context](agent-evaluations.md#judge-context)). When a scorer declares a rule (`threshold`, `direction` or bounds), `evaluatorType`, a description or a judge field and returns results in a run but none of them, in any case, are its own, `evaluate()` warns at the end of the run, once per process per evaluation name and evaluator, listing the fields declared (a `direction` defaulted from `threshold` is not listed). A scorer with an own result in any case of the run does not warn. `defineScorer()` and `EvalScore` also take the judge context of `score()`: `evaluatorDescription`, `judgeModel`, `judgePromptName` and `judgePromptVersion`; `defineScorer()` throws on a non-string one. A scorer wrapping another `defineScorer()` scorer without declaring an `evaluator` takes the inner scorer's evaluator.
 
@@ -418,13 +453,26 @@ const tools = defineScorer({ name: "tool_selection" }, () => ({
 
 `ScorerSpec` fields: `name` (evaluation name of number/boolean results and of the error grade; default the function name), `threshold`, `direction` (default `maximize` with a threshold), `scoreMin` / `scoreMax`, `evaluator` (`opensearch.gen_ai.evaluation.evaluator.name`), `evaluatorType`. A scorer that throws or rejects, or returns (or resolves to) something other than a finite number, a boolean, an `EvalScore` or an `EvalScore[]` (for example `undefined`, `null`, `NaN` or an object without a `name`, with a warning and `error.type` = `TypeError`), emits a grade with `error.type` and no value, label or explanation under the declared `name` (else the function name): the same evaluation name as its successful results, with the scorer's own evaluator and declaration. For a wrapper whose results name another evaluator, declare that evaluator, for example `defineScorer({ name: 'faithfulness', evaluator: 'deepeval.faithfulness', threshold: 0.7 }, ...)`: its results are then the scorer's own and get the rule, and the error grade names the same evaluator. The exception message stays in the local `scorerErrors`. A `null` field of a returned `EvalScore` (for example `"explanation": null` in parsed judge JSON) counts as unset, and the fields are read by name, so a class instance with getters (a framework's score object) works too.
 
-**Case status** (local `resultStatus`, not sent): `error` if the task threw or rejected, or any result errored; else `fail` if any score of the case has a `fail` verdict (a `pass` / `fail` `label`, `passed`, or `threshold` + `direction`); else `pass`. Scores with no declared rule never fail a case. The summary keeps `passCount`, `failCount` and `errorCount`.
+**Case status** (local `resultStatus`, not sent), the same rule as OpenSearch Dashboards: `error` if the task threw or rejected, or any result errored; else `fail` if any score of the case has a `fail` verdict (a `pass` / `fail` `label`, `passed`, or `threshold` + `direction`); else `pass` if any score has a `pass` verdict; else `scored`: the case has scores but no verdict, so it is neither passed nor failed. Scores with no declared rule never pass or fail a case. The summary keeps `passCount`, `failCount`, `scoredCount` and `errorCount`, and `passRate` = `passCount / (passCount + failCount)` (unset when no case has a verdict); score averages include every case. **Changed:** before, a case without a verdict counted as `pass`; a CI gate on `passCount` now counts only judged cases.
 
 ## `Benchmark`
 
-Upload pre-computed evaluation results from any framework. Each `log()` emits one `gen_ai.evaluation.result` event per score, parented to the evaluated agent span when `traceId` and `spanId` are given. With only `traceId`, scores are trace-level; with neither, the events have no trace context. Each result carries the `test.*` ids, the agent, `cicd.pipeline.*` in CI, and the run `metadata` plus the case `metadata` passed to `log()` (reserved keys are dropped; the score's own `metadata` and the SDK attributes win). `scores` is `{ name: value }` or an `EvalScore[]` (to declare `label` / `threshold` / bounds / `judgeTraceId`, the `evaluator` / `evaluatorType`, and the judge context: `evaluatorDescription`, `judgeModel`, `judgePromptName`, `judgePromptVersion`). `log({ evaluator, evaluatorType })` sets the default evaluator (`opensearch.gen_ai.evaluation.evaluator.name` / `.type`) for the scores of the call whose `evaluator` is unset (or `""`) or equals it; an `EvalScore` that sets its own `evaluatorType` wins, and one that names a different evaluator keeps it and gets no default type. If `evaluatorType` is given and every score logged with that `evaluator` and `evaluatorType` during the `Benchmark` run names another evaluator, it applies to no score and `close()` warns once per evaluator and type per process. Evaluator names (`EvalScore.evaluator`, `defineScorer({ evaluator })`, `log({ evaluator })`) are trimmed, and a blank one is unset; `defineScorer()` throws on a non-string `evaluator`. Scores are checked like the scores a scorer returns in `evaluate()` (`null` fields count as unset): an invalid score, `evaluator` or `evaluatorType` throws a `TypeError` and nothing of the call is emitted or recorded in the local summary. With `errorType` (an errored case, for example a metric that timed out) the values are not sent, so `value`, `label` and `passed` are not checked: `log({ errorType: "TimeoutError", scores: { faithfulness: NaN } })` logs the error result. `Benchmark` stamps `test.*` and `cicd.pipeline.*` on the results only, not on agent spans. `expected` is sent on every result of the case as `opensearch.test.case.expected` (see [Expected output](agent-evaluations.md#expected-output)).
+Upload pre-computed evaluation results from any framework. Each `log()` emits one `gen_ai.evaluation.result` event per score, parented to the evaluated agent span when `traceId` and `spanId` are given, else to the agent root span that `case()` captured for the same `caseId`. With only `traceId`, scores are trace-level; with neither, the events have no trace context. Each result carries the `test.*` ids, the agent, `cicd.pipeline.*` in CI, and the run `metadata` plus the case `metadata` passed to `log()` (reserved keys are dropped; the score's own `metadata` and the SDK attributes win). `scores` is `{ name: value }` or an `EvalScore[]` (to declare `label` / `threshold` / bounds / `judgeTraceId`, the `evaluator` / `evaluatorType`, and the judge context: `evaluatorDescription`, `judgeModel`, `judgePromptName`, `judgePromptVersion`). `log({ evaluator, evaluatorType })` sets the default evaluator (`opensearch.gen_ai.evaluation.evaluator.name` / `.type`) for the scores of the call whose `evaluator` is unset (or `""`) or equals it; an `EvalScore` that sets its own `evaluatorType` wins, and one that names a different evaluator keeps it and gets no default type. If `evaluatorType` is given and every score logged with that `evaluator` and `evaluatorType` during the `Benchmark` run names another evaluator, it applies to no score and `close()` warns once per evaluator and type per process. Evaluator names (`EvalScore.evaluator`, `defineScorer({ evaluator })`, `log({ evaluator })`) are trimmed, and a blank one is unset; `defineScorer()` throws on a non-string `evaluator`. Scores are checked like the scores a scorer returns in `evaluate()` (`null` fields count as unset): an invalid score, `evaluator` or `evaluatorType` throws a `TypeError` and nothing of the call is emitted or recorded in the local summary. With `errorType` (an errored case, for example a metric that timed out) the values are not sent, so `value`, `label` and `passed` are not checked: `log({ errorType: "TimeoutError", scores: { faithfulness: NaN } })` logs the error result. `log()` stamps `test.*` and `cicd.pipeline.*` on the results; run the agent call in `case()` to stamp its root spans too (below). `expected` is sent on every result of the case as `opensearch.test.case.expected` (see [Expected output](agent-evaluations.md#expected-output)).
 
-`error`, `errorType` and `status` set the local result: `error` or `errorType` marks the case `error`; otherwise a `fail` verdict marks it `fail`; `status` sets `pass`, `fail` or `error` explicitly. With `errorType`, every score in `scores` is emitted as an evaluator error result: `error.type` = `errorType`, no score value and no label. `close()` returns the local summary and sends nothing. No spans are created.
+`error`, `errorType` and `status` set the local result: `error` or `errorType` marks the case `error`; otherwise the case status rule of `evaluate()` applies (`fail`, `pass`, else `scored`); `status` sets `pass`, `fail`, `error` or `scored` explicitly. With `errorType`, every score in `scores` is emitted as an evaluator error result: `error.type` = `errorType`, no score value and no label. `close()` returns the local summary and sends nothing; it is idempotent (a second call returns the same summary without printing it again), and `log()` after it throws. `traceId` / `spanId` that are not hex are ignored with a warning (once per process); the results are still sent, without trace context. No spans are created.
+
+**`case({ caseId, caseName }, (c) => ...)`** runs one case's agent call in the same case scope `evaluate()` runs its task in: the agent root span(s) `fn` starts get `test.suite.name`, `test.suite.run.id`, `test.case.id`, `test.case.name`, `cicd.pipeline.*` in CI and the declared agent (where the span names none), so `Benchmark` runs can be filtered by suite, run, case and CI run in Agent Traces, and `listRootSpans()` skips them by default. It returns what `fn` returns; for an async agent the case lasts until the Promise settles, so `await` it. Each call is its own trace. A throw or rejection is passed on after the case ends, and the root captured so far is kept. `fn` gets the case's `BenchmarkCase`: `c.caseId`, `c.caseName`, and `c.traceId` / `c.spanId`, the hex ids of the case's root span (undefined before one started). Log the case's result with `c.log({ ... })` (the `log()` options without `caseId` / `caseName`), with `bench.log()` inside `fn` (the case id and name default to the case's), or with `bench.log({ caseId })` after it; without `traceId` / `spanId` the results are parented to the captured root. When the same `caseId` runs twice, its latest run is used. The span rules are those of `evaluate()`: a span started outside `fn`'s context (an HTTP handler with a remote parent) is attached only while one case runs.
+
+```typescript
+const bench = new Benchmark("travel-agent-suite");
+for (const item of dataset) {
+  await bench.case({ caseId: item.id, caseName: item.title }, async (c) => {
+    const output = await agent(item.input);
+    c.log({ input: item.input, output, scores: { accuracy: await judge(item, output) } });
+  });
+}
+bench.close();
+```
 
 Pass `runId` to set `test.suite.run.id` (default: generated): use the same id from every CI shard so they report into one run, or an existing run's id to re-score it (send the new results with the same run id). An empty or whitespace-only `runId` throws.
 
@@ -474,7 +522,7 @@ const summary = bench.close();
 
 ## `OpenSearchTraceRetriever`
 
-Retrieves GenAI trace spans from OpenSearch. Requires `@opensearch-project/opensearch` package.
+Retrieves GenAI trace spans from OpenSearch. Requires `@opensearch-project/opensearch` package. Every way to authenticate is in [Authentication](configuration.md#authentication).
 
 ```typescript
 import { OpenSearchTraceRetriever } from "@opensearch-project/genai-observability-sdk-ts";
@@ -485,17 +533,30 @@ const retriever = new OpenSearchTraceRetriever({
   verifyCerts: false,
 });
 
-// Retrieve all spans of a conversation's traces (or of one trace, by trace ID)
-const session = await retriever.getTraces("my-conversation-id");
-for (const trace of session.traces) {
+// Amazon OpenSearch Service or Serverless: SigV4 with the AWS SDK's default credentials
+const aws = new OpenSearchTraceRetriever({
+  host: "https://search-my-domain.us-east-1.es.amazonaws.com",
+  auth: "awsSigV4",
+  requestTimeout: 60_000,
+  // Reads through PPL by default; pass queryLanguage: "dsl" for a cluster without the SQL/PPL plugin.
+});
+
+// One trace, one session (every span of its traces), or a flat list of spans
+const trace = await retriever.getTrace("6ebb9835f43af1552f2cebb9f5165e39");
+const session = await retriever.getSession("my-conversation-id");
+const toolCalls = await retriever.listSpans({ services: "my-agent", operationName: "execute_tool", fromTime: new Date(Date.now() - 3600_000) });
+const failing = await retriever.listTraces({ services: "my-agent", hasError: true }); // whole traces, last 15 minutes
+for (const trace of session?.traces ?? []) {
   for (const span of trace.spans) {
     console.log(`${span.operationName}: ${span.name} (${span.model})`);
   }
 }
 
 // List the agent roots of recent traces (for discovering traces to evaluate)
+// Filtered on the server: this agent's online traffic, offline evaluation runs left out.
 const roots = await retriever.listRootSpans({
   services: ["my-agent"],
+  agentName: "travel_planner",
   maxResults: 10,
 });
 for (const root of roots) console.log(root.traceId, root.agentName, root.agentVersion);
@@ -506,8 +567,20 @@ const evaluated = await retriever.findEvaluatedTraceIds(["trace-id-1", "trace-id
 const mine = await retriever.findEvaluatedTraceIds(["trace-id-1"], { evaluator: "answer_quality_judge" });
 ```
 
-- `getTraces(identifier, maxSpans = 1000, { maxTraces = 1000 })`: by conversation ID, every span of each trace in the conversation (the traces whose spans carry `gen_ai.conversation.id`, earliest first); otherwise by trace ID, every span of that trace. `truncated` is `true` when a limit was reached.
-- `listRootSpans({ services, since, maxResults })`: the agent roots of recent traces, newest first, one per trace (up to `maxResults` traces). A root is the span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span), or a trace root (no parent) whose `gen_ai.operation.name` is `invoke_agent` or `create_agent`; a judge's own parentless `chat` span is not listed. A trace with no parentless agent root is listed by its earliest marked span. When nothing matches, the rule is logged once (`console.info`). Indices where the marker is not mapped yet are fine.
+- `getTrace(traceId, { maxSpans = 10000, fromTime, toTime, timeField })`: one whole trace (every span, earliest first), or `undefined`.
+- `getSession(sessionId, { maxSpans = 10000, maxTraces = 1000, fromTime, toTime, timeField })`: the whole traces of a session (`gen_ai.conversation.id`, or the `conversation_id` / `gen_ai.conversation_id` attributes older SDK versions wrote), earliest first, or `undefined`. Its traces are counted and fit `maxSpans` by start time (earliest first, to the millisecond, ties by trace id): the first that does not fit gets what is left of the budget, `truncated: true`, and the traces after it are left out. When spans that arrived after the count cut the read, the traces are kept up to the first one (by start) left unread, and no more is read. `undefined` when none of the session's traces has spans. `truncated` is `true` when a limit was reached.
+- `listSpans({ ...filters, fromTime, toTime, timeField, maxResults = 1000, sort })`: the spans matching every filter, earliest first by default (`sort: { field: 'startTime' | 'endTime', order: 'asc' | 'desc' }`; ties by trace and span id). `excludeTestRuns` defaults to `false` here. No `sessionId` filter: a session id is on one span of a trace, so it filters traces (as Phoenix `get_spans` and LangSmith `list_runs` have none); use `listTraces({ sessionId })` or `getSession()`.
+- `pageTraces({ ...filters, sessionId, fromTime, toTime, timeField, sort, pageSize = 50, maxSpans = 10000, cursor })`: one page of whole traces, `{ traces, nextCursor }`. The candidates are the traces with at least one matching span: a span whose `timeField` is in the window and that passes every filter. A trace's sort key is the earliest start of its matching spans (`sort.field: 'startTime'`, the default, newest first) or their latest end (`'endTime'`), to the millisecond (what both engines aggregate times to), ties by trace id in the same direction. With filters, traces are selected and ordered by their matching spans in the window, and each is returned whole (every span, earliest first). `excludeTestRuns` (default `true`) leaves out traces of offline runs (a span with `test.suite.run.id`). The page's spans are counted per trace first, and the page holds the traces that fit `maxSpans` by their counts, in result order: the first that does not fit ends the page, and the next page reads it with a fresh budget. A first trace over the budget is returned with its first `maxSpans` spans (by start time) and `truncated: true`, and the next page moves past it; gone by then, it is skipped and the page goes on. The fitted traces are read in one read sorted by trace id (then start time and span id), at most `maxSpans + 1` spans: when spans arrived after the count overflow it, only the trace read last by id is cut (returned `truncated: true`), and the page ends before the first trace the overflow left unread (first on the page, it is read alone; gone, it is skipped). A trace gone since it was found is skipped. Trace ids are sent 1000 per request. A trace whose spans have no value of the sort field has no key and is left out. `nextCursor` is set when there may be more (a full page, or a cut one): pass it as `cursor`, with the same query options, for the next page; it is absent on the last page. Each page is one aggregation for the candidates (PPL: `stats min(startTime) by traceId` with a keyset condition; DSL: a `terms` aggregation with a `bucket_selector` keyset and a `bucket_sort`), one span count per trace, and one read of the page's spans. DSL aggregates every candidate trace of the window in one request, so a window with more than 10000 matching traces throws (`the time range holds more than 10000 matching traces: narrow the time range or add filters (or read with queryLanguage: 'ppl')`); PPL pages any number. An index pattern that matches nothing gives an empty page. Paging over a window that is still receiving spans can repeat or skip a trace whose spans arrive late; page over a window that ended a few minutes ago for stable results.
+- `listTraces({ ..., maxTraces = 50 })`: the first page of `pageTraces()` with `maxTraces` as its page size, the traces only.
+- `pageSessions({ ...filters, sessionId, fromTime, toTime, timeField, sort, pageSize = 50, maxTraces = 1000, maxSpans = 10000, cursor })`: one page of sessions, `{ sessions, nextCursor }`. A candidate trace (as `pageTraces()`) belongs to the session of its earliest span that carries one (`gen_ai.conversation.id`, else an older SDK's attribute; ties at the millisecond by the smaller value; an empty value is no session). A session's key is the earliest of its traces' keys (by start) or the latest (by end); sessions are ordered by it, ties by session id. Each session holds its candidate traces, ordered by start time (earliest first) whatever the sort, whole, at most `maxTraces`, within `maxSpans` spans for the page; `truncated` when a limit cut it. The page's sessions fit the same way, by their traces' span counts in result order, and are read in one read: the first session that does not fit ends the page (the next page reads it with a fresh budget); a first session over the budget fits its traces as `getSession()` does (by start time, the next one with what is left of the budget, marked `truncated`), and the session is `truncated`. A trace cut by spans that arrived after the count is `truncated`, with its session, and the page ends before the first session with a trace the overflow left unread; when that is the first session, it is read again as a first session over the budget. A session whose traces are all gone is skipped and the page goes on with the next. A page places at most 10000 candidate traces and throws past them in both languages (`the time range holds more than 10000 matching traces: narrow the time range or add filters`). Every candidate trace of the window is read (by aggregation) to place the sessions exactly.
+- `listSessions({ ..., maxSessions = 50 })`: the first page of `pageSessions()` with `maxSessions` as its page size.
+- **Cursors.** A cursor is opaque: base64url of the JSON `{"v":1,"kind":"traces"|"sessions","sort":[field,order],"time_field":...,"window":[from|null,to|null],"key":[iso,id],"q":hash}`. The next page holds the items strictly after `key` in the sort order; there is no server state (no point in time, no scroll, no PPL cursor). The default window is `[now - 15 minutes, now)` of the first page, kept in the cursor, so later pages read the same window. The query hash does not depend on the order of filter values or attribute names. A cursor used with other query options throws `cursor does not match this query; start without a cursor`; a malformed one throws `cursor is not a valid page cursor: pass the nextCursor of a previous page`.
+- `getTraces(identifier, maxSpans = 10000, { maxTraces = 1000 })`: **deprecated** (warns once per process); use `getSession()` or `getTrace()`. Same results as before.
+- **Filters** (one shared set, for `listSpans`, `listTraces`, `listSessions` and `listRootSpans`): `traceIds`, `spanIds`, `sessionId` (trace and session reads only), `parentSpanId`, `isRoot`, `name`, `operationName`, `hasError` (`status.code` 2), `minDurationMs` / `maxDurationMs` (`durationInNanos`; milliseconds, as the OpenSearch and OpenTelemetry JS clients take their timeouts), `services`, `agentName`, `agentVersion`, `model` (`gen_ai.request.model`), `environment` (resource `deployment.environment.name`), `userId` (`user.id`), `attributes` (equality on span attributes, by name; a blank name throws), `excludeTestRuns` and `pplFilter` (a PPL boolean expression ANDed with the rest; a leading `where` / `| where` is dropped, another `|` outside quotes, or parentheses that do not balance outside quotes, throw; PPL only, it throws with `queryLanguage: 'dsl'`). String filters take one value or a list (duplicates and blank values dropped). Each filter is a plain match on a span field and all must match the same span; trace and session reads return, whole, the traces with such a span. A filter on a field the index does not map matches nothing.
+- **Time ranges.** Every read takes `fromTime` (inclusive) and `toTime` (exclusive), with `fromTime` before `toTime`, and `timeField: 'startTime' | 'endTime'` (default `startTime`; the span document's field names, as OpenSearch Dashboards index patterns name a time field). Span reads (`listSpans`, `listRootSpans`) bound each span's own field. The reads by id (`getTrace`, `getSession`) bound the whole trace: its start (earliest span start) or end (latest span end) must be in the range, and its spans are never cut (as Phoenix `get_traces` bounds trace start times). The page and list reads of traces and sessions select a trace by a matching span in the window and return it whole. `findEvaluatedTraceIds()` bounds the result's `@timestamp`. The list reads read the last 15 minutes when no bound is given (**changed**: `listRootSpans()` read all time); the reads by id have no default window. On `listRootSpans()`, `since` is a deprecated alias of `fromTime` (warned once; both together throw).
+- **Paging.** Every read is paged, `pageSize` rows per request (default 1000), on the key (`startTime`, `traceId`, `spanId`): `search_after` over DSL, and a keyset condition over PPL, which has no cursor and silently returns at most the cluster's `plugins.query.size_limit` rows per query. A short page can be that cap, so only an empty page ends a read; the caller's limits (`maxSpans`, `maxTraces`, `maxResults`, the `traceIds` given) are never passed. PPL compares a timestamp with a literal to the millisecond only, so the PPL key is the start time cast to a string, which compares to the nanosecond. Each span is returned once. Trace and session pages have a cursor (see Cursors); one call returns at most 10000 traces, spans or roots; `listRootSpans()` reads at most 100000 matching spans to pick the roots.
+- `listRootSpans({ ...filters, fromTime, toTime, timeField, maxResults })`: the agent roots of recent traces, newest first (by the newest matching span of each trace, to the nanosecond, ties by trace id), one per trace (up to `maxResults` traces: default 50, capped at 10000, 0 or less returns nothing). A root is a trace root (no parent) whose `gen_ai.operation.name` is `invoke_agent`, `invoke_workflow` or `create_agent`, or a span marked `derived.gen_ai.is_root` (for example the agent span below an HTTP server span) that is one of those operations or has no operation. A judge's own `chat` span is not listed, also when Data Prepper marks it. A trace with no parentless agent root is listed by its earliest marked span. Every filter runs on the server, before `maxResults`: `services` (`serviceName`), `since` (`startTime`), `agentName` (one name or a list: `gen_ai.agent.name` of the root; for `agentName` and `services`, duplicates and blank names are dropped, and a list that is empty then is no filter) and `excludeTestRuns` (default `true`: roots that carry `test.suite.run.id`, the agent runs of `evaluate()` and `Benchmark.case()`, are left out; pass `false` to list them). Experiment traces are kept out of production listings by default in Langfuse (environment `sdk-experiment`), Phoenix (a separate project) and LangSmith too. When nothing matches, the rule is logged once (`console.info`). Indices where the marker is not mapped yet are fine.
+- **Query language.** The retriever reads through PPL (`POST /_plugins/_ppl`) by default, the query language of the Agent Traces and Evaluations pages, which also works on domains that serve trace data through PPL only (such as the optimized engine). `queryLanguage: "dsl"` reads through `_search` instead, for a cluster without the SQL/PPL plugin; when the PPL endpoint is missing, the first read throws `OpenSearch has no PPL endpoint (/_plugins/_ppl). Install the SQL plugin, or pass queryLanguage: 'dsl'` (the response error is its `cause`). Both return the same records: PPL rows are mapped back to the span document shape (flat attribute keys, ISO timestamps). PPL rejects a query that names an unmapped field, so in PPL mode the retriever first checks the optional fields it filters on (the root marker, `test.suite.run.id`, the agent name, the evaluator fields) with one-row queries, remembers the mapped ones and checks unmapped ones again after a minute. **Changed:** DSL was the only query language before; pass `queryLanguage: "dsl"` to keep it.
 - Each `SpanRecord` carries `agentName` and `agentVersion` (`gen_ai.agent.name`, `gen_ai.agent.version`). Pass both to `score()` when you post a result for a retrieved trace, or the result is grouped under "(no version)" on the agent page.
 
 `findEvaluatedTraceIds()` returns the trace ids that already have a `gen_ai.evaluation.result` event in the evaluation index. Without a filter, a result from any evaluator counts; `{ evaluator }` / `{ evaluationName }` count only that evaluator's (`opensearch.gen_ai.evaluation.evaluator.name`) or that evaluation's (`gen_ai.evaluation.name`) results. A missing evaluation index (nothing sent yet) returns an empty set; any other error (auth, connection, mapping) is thrown, so a failed lookup never looks like "nothing evaluated" and never makes you re-run judges and write duplicate results.
@@ -519,8 +592,41 @@ const mine = await retriever.findEvaluatedTraceIds(["trace-id-1"], { evaluator: 
 | `host` | `string` | `"https://localhost:9200"` | OpenSearch endpoint |
 | `index` | `string` | `"otel-v1-apm-span-*"` | Index pattern for span data |
 | `evaluationIndex` | `string` | `"otel-v1-genai-evaluation*"` | Index pattern for evaluation results, used by `findEvaluatedTraceIds()` |
-| `auth` | `{ username, password } \| "awsSigV4"` | none | Authentication method. `"awsSigV4"` is accepted but not applied yet: the client is created unsigned, so an Amazon OpenSearch Service domain answers 403. Use basic auth (fine-grained access control) until signing lands |
+| `auth` | `{ username, password } \| "awsSigV4" \| { type: "awsSigV4", region?, service?, credentials? }` | none | Basic auth, or AWS SigV4 signing of every request (with `AwsSigv4Signer` of `@opensearch-project/opensearch/aws`). SigV4 defaults: the region from `AWS_DEFAULT_REGION`, else `AWS_REGION`, else the profile's `region` in the AWS shared config file (none of them throws `No AWS region found. ...` at construction); the service `aoss` for a `*.aoss.amazonaws.com` or `*.aoss-fips.amazonaws.com` host, else `es`; the credentials from the AWS SDK's default chain (`fromNodeProviderChain()` of `@aws-sdk/credential-providers`, refreshed when they expire; when it finds none, the read throws `No AWS credentials found. ...` with the chain's error as `cause`; any other chain failure, such as an expired SSO session, AccessDenied on an assumed role or an IMDS timeout, throws `Loading AWS credentials failed: <the chain's message>` with the chain's error as `cause`). The object form overrides each: `credentials` is an `AwsCredentials` object or a function returning a Promise of one |
 | `verifyCerts` | `boolean` | `true` | Verify TLS certificates |
+| `requestTimeout` | `number` | client default (30000) | Milliseconds to wait for each request; greater than 0. Raise it for a slow backend, such as a Serverless collection that is scaling up |
+| `maxRetries` | `number` | client default (3) | Retries per request on a connection error or timeout; an integer, 0 or more |
+| `retryOnTimeout` | `boolean` | `true` | Retry a request that timed out, up to `maxRetries` times, as the client does. `false` fails at the first timeout, while connection errors are still retried |
+| `pageSize` | `number` | `1000` | Rows per request of a paged read (an integer from 1 to 10000); a PPL page is also bounded by the cluster's `plugins.query.size_limit` |
+| `headers` | `Record<string, string> \| () => Record<string, string> \| Promise<...>` | none | Headers on every request: a bearer token (JWT, OIDC), an API key, a proxy's auth header. A function is called for every request, so a short-lived token can refresh. An `Authorization` header with `auth` (basic or SigV4) throws; with SigV4 the other headers are signed too |
+| `caCerts` | `string` | none | Path of a PEM bundle of CA certificates that verify the server (a private CA). Read at construction (an unreadable file throws). Not with `verifyCerts: false` |
+| `clientCert` / `clientKey` | `string` | none | Paths of a PEM client certificate and its key, for TLS client authentication (mTLS). Given together; read at construction |
+| `clientOptions` | `Record<string, unknown>` | none | Other `@opensearch-project/opensearch` `Client` options, passed through (for example `{ compression: "gzip" }`). `node`, `nodes`, `ssl`, `auth`, `requestTimeout`, `maxRetries`, `Connection`, `Transport` and `headers` are set by the retriever and throw here |
+| `client` | `Client` | none | An `@opensearch-project/opensearch` client to use as is. Combining it with `host`, `auth`, `verifyCerts`, `requestTimeout`, `maxRetries`, `retryOnTimeout`, `clientOptions`, `headers`, `caCerts`, `clientCert` or `clientKey` throws: configure those on the client |
+| `queryLanguage` | `"ppl" \| "dsl"` | `"ppl"` | `"ppl"` reads through `POST /_plugins/_ppl`; `"dsl"` through `_search`, for a cluster without the SQL/PPL plugin (same results) |
+
+### Timeouts and retries
+
+The retriever sets no timeout or retry count of its own: unset, the `@opensearch-project/opensearch` client's defaults apply as they are. All times are in milliseconds.
+
+| Option | Unit | Default (from) | Validation | Meaning |
+|---|---|---|---|---|
+| `requestTimeout` | ms | 30000 (opensearch-js) | a number greater than 0, not `Infinity`; else the constructor throws `requestTimeout must be a number of milliseconds greater than 0; got ...` | How long each request (each page of a paged read) may take |
+| `maxRetries` | retries | 3 (opensearch-js) | an integer, 0 or more; else `maxRetries must be an integer, 0 or more; got ...` | Retries per request on a connection error or a timeout |
+| `retryOnTimeout` | boolean | `true` (this SDK, matching the client's behavior) | a boolean; else `retryOnTimeout must be a boolean; got ...` | `false` fails at the first timeout; connection errors are still retried up to `maxRetries` |
+
+With `client`, none of the three can be set: configure them on the client. For an OpenSearch Serverless collection that may take longer to answer while it scales up (a cold start), raise both:
+
+```typescript
+const retriever = new OpenSearchTraceRetriever({
+  host: "https://abc123.us-east-1.aoss.amazonaws.com",
+  auth: "awsSigV4",
+  requestTimeout: 60000,
+  maxRetries: 5,
+});
+```
+
+**Export side** (`register()`): each OTLP export request times out after `timeoutMillis` ms, else `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, else `OTEL_EXPORTER_OTLP_TIMEOUT` (both in ms), else 10000. The option must be a positive number (else it throws); an invalid env value is ignored with a warning. Retries of the OpenTelemetry OTLP exporters are their own; the SigV4 exporters retry as described under [`AWSSigV4OTLPExporter`](#awssigv4otlpexporter): 408, 429, 5xx, network errors and timeouts, up to 3 attempts in all, with exponential backoff from 1 s (at most 5 s, with jitter, honoring `Retry-After`), each attempt re-signed and bounded by `timeoutMillis`.
 
 ## `AWSSigV4OTLPExporter`
 
@@ -532,7 +638,7 @@ import { AWSSigV4OTLPExporter } from "@opensearch-project/genai-observability-sd
 const exporter = new AWSSigV4OTLPExporter({
   endpoint: "https://pipeline.us-east-1.osis.amazonaws.com/v1/traces",
   service: "osis",       // "osis" for OSIS pipelines, "es" for OpenSearch Service
-  region: "us-east-1",   // or set AWS_DEFAULT_REGION / AWS_REGION
+  region: "us-east-1",   // or AWS_DEFAULT_REGION / AWS_REGION, else the shared config file's region
 });
 ```
 

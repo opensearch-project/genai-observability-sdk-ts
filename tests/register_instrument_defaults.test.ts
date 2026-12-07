@@ -42,7 +42,7 @@ async function converse(): Promise<void> {
 }
 
 describe('register() AWS SDK instrumentation', () => {
-  it('is off by default: an AWS SDK call makes no span', async () => {
+  it('UT-AUTO-007 is off by default: an AWS SDK call makes no span', async () => {
     const exporter = new InMemorySpanExporter();
     provider = await register({ exporter, batch: false, logs: false, setGlobal: false });
     await converse();

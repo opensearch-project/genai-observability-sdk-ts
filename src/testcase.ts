@@ -149,6 +149,13 @@ export class TestCaseSpanProcessor implements SpanProcessor {
   }
 }
 
+/**
+ * @internal Warned once per process by evaluate() and Benchmark.case() when the global tracer
+ * provider cannot take span processors (an OTel JS 2.x provider, say). Shared with the Python SDK.
+ */
+export const NO_SPAN_PROCESSOR_MESSAGE =
+  "evaluate(): the global TracerProvider has no addSpanProcessor; agent spans will not be stamped with test.* attributes";
+
 const instrumented = new WeakSet<object>();
 let missingWarned = false;
 
@@ -186,9 +193,5 @@ export function ensureGlobalTestCaseProcessor(): void {
   if ((delegate as object | undefined)?.constructor?.name === 'NoopTracerProvider') return;
   if (missingWarned) return;
   missingWarned = true;
-  console.warn(
-    "[opensearch-genai-observability-sdk-ts] evaluate(): could not add TestCaseSpanProcessor to " +
-      "the global tracer provider, so agent root spans are not stamped with test.* attributes " +
-      "and score events have no trace context. Add new TestCaseSpanProcessor() to your provider.",
-  );
+  console.warn(NO_SPAN_PROCESSOR_MESSAGE);
 }
