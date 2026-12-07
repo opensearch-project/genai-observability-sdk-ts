@@ -123,6 +123,8 @@ describe('PPL helpers', () => {
   it('UT-RET-039 quotes strings', () => {
     expect(pplQuote("it's")).toBe("'it\\'s'");
     expect(pplQuote('a\\b')).toBe("'a\\\\b'");
+    // The same text as the Python SDK: one escape character for both.
+    expect(pplQuote("a\\'b")).toBe("'a\\\\\\'b'");
   });
 
   it('UT-RET-029 turns PPL timestamps into the ISO form of _source', () => {
