@@ -20,7 +20,7 @@ const PARENT = 'aaaaaaaaaaaaaaaa';
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
+  vi.doUnmock('@aws-sdk/credential-providers');
 });
 
 describe('OTel JS 1.x span fields', () => {
@@ -52,8 +52,10 @@ describe('OTel JS 1.x span fields', () => {
   });
 
   it('the SigV4 exporter sends the parent and scope of a span with the 1.x fields only', async () => {
-    vi.stubEnv('AWS_ACCESS_KEY_ID', 'AKIAFAKE');
-    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'secret');
+    // Static credentials, as in tests/exporters.test.ts (no provider chain on any Node version).
+    vi.doMock('@aws-sdk/credential-providers', () => ({
+      fromNodeProviderChain: () => async () => ({ accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret' }),
+    }));
     const fetchMock = vi.fn(async () => new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const legacy = {
@@ -76,7 +78,8 @@ describe('OTel JS 1.x span fields', () => {
       droppedLinksCount: 0,
     };
     const exporter = new AWSSigV4OTLPExporter({ endpoint: 'https://pipe.us-east-1.osis.amazonaws.com/v1/traces', region: 'us-east-1' });
-    const result = await new Promise<{ code: number }>((resolve) => exporter.export([legacy as never], resolve));
+    const result = await new Promise<{ code: number; error?: Error }>((resolve) => exporter.export([legacy as never], resolve));
+    expect(result.error?.message).toBeUndefined();
     expect(result.code).toBe(0);
     const body = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as Uint8Array;
     const sent = decodeOtlp('trace', body, { bytes: String });
