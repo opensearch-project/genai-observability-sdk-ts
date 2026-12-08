@@ -17,9 +17,9 @@ How `register()` finds its endpoints, the environment variables it reads, AWS Si
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP URL for all signals (`/v1/traces` and `/v1/logs` appended over HTTP, as-is over gRPC). `endpoint` wins over it | `http://localhost:4318` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full OTLP traces URL. `tracesEndpoint` and `endpoint` win over it | none |
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full OTLP logs URL for evaluation events. `logsEndpoint` and `endpoint` win over it | none |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | Protocol for all signals (`grpc` or `http/protobuf`; `http/json` throws). `protocol` wins over it | none |
-| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Protocol for traces | none |
-| `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for evaluation logs | none |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Protocol for all signals (`grpc` or `http/protobuf`). Another value, `http/json` included, is ignored with one warning (see [`http/json`](#httpjson-otlpjson)). `protocol` wins over it | none |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Protocol for traces (same values) | `OTEL_EXPORTER_OTLP_PROTOCOL` |
+| `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Protocol for evaluation logs (same values) | `OTEL_EXPORTER_OTLP_PROTOCOL` |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` / `OTEL_EXPORTER_OTLP_<SIGNAL>_COMPRESSION` | `none` or `gzip`. `compression` wins over them | `none` |
 | `OTEL_NODE_ENABLED_INSTRUMENTATIONS` / `OTEL_NODE_DISABLED_INSTRUMENTATIONS` | Instrumentations `register()` turns on: an allowlist / a denylist of names such as `openai`, `aws-sdk` (see [Auto-instrumentation](#auto-instrumentation)). An explicit `autoInstrument` option wins | unset |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` / `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` | Timeout of each export request, in milliseconds. `timeoutMillis` wins over them | `10000` |
@@ -105,7 +105,18 @@ Protocol per signal, in priority order:
 
 Use gRPC with a local OTel Collector (default `localhost:4317`) or a self-hosted Data Prepper, whose OTLP sources accept framed gRPC natively. OSIS does not support gRPC: use `https://` with `sigv4`.
 
-**OTLP/HTTP is binary protobuf** (`Content-Type: application/x-protobuf`), for every exporter `register()` builds, signed or not. The SDK never sends OTLP/JSON: Data Prepper and OSIS read OTLP/JSON hex trace and span ids as base64, which corrupts them so spans and evaluation results no longer match their traces. `protocol: "http/json"` (or `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`) therefore throws; `http/protobuf` is the same as `http`.
+**OTLP/HTTP is binary protobuf** (`Content-Type: application/x-protobuf`), for every exporter `register()` builds, signed or not. `http/protobuf` is the same as `http`.
+
+#### `http/json` (OTLP/JSON)
+
+`http/json` is not supported. Data Prepper and Amazon OpenSearch Ingestion decode the trace and span ids of OTLP/JSON as base64, while OTLP/JSON writes them as hex, so the ids are silently corrupted and spans and evaluation results no longer match their traces. Line 3 of the [Data Prepper `otel_trace_source` README](https://github.com/opensearch-project/data-prepper/blob/main/data-prepper-plugins/otel-trace-source/README.md) states the limit: "Support for OTLP/HTTP+JSON is not complete ... base64 and not HexString".
+
+Sending through an OpenTelemetry Collector is not affected: the Collector decodes OTLP/JSON correctly and forwards protobuf. Still, use `http/protobuf` or `grpc` with these SDKs.
+
+An unsupported protocol (`http/json` or an unknown value) is handled by where it comes from:
+
+- **In code** (`protocol`): it is rejected with an error: `register()` throws.
+- **From the environment** (`OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` or `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL`): it is ignored with one warning, as if it were not set, and the SDK uses `http/protobuf`. Only another protocol setting changes that, for example a supported `OTEL_EXPORTER_OTLP_PROTOCOL` under an unsupported per-signal value. This follows the [OpenTelemetry environment variable spec](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/) (Type-specific guidance, Enum), which says an SDK "MUST generate a warning and gracefully ignore the setting".
 
 `grpc://` and `grpcs://` are mapped to `http://` / `https://` once the protocol is known. An `http://` or `https://` scheme does not select HTTP over the env vars (the OTel JS gRPC exporters take `http(s)://` URLs too).
 
