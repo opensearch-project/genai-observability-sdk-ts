@@ -36,7 +36,7 @@ import {
 } from "./otlp-env.js";
 import { installTestCaseProcessor } from "./testcase.js";
 import { PropagatedAttributesProcessor } from "./propagate.js";
-import { ensureContextManager, setAgentDefaults } from "./internal.js";
+import { ensureContextManager, firstWarnings, setAgentDefaults } from "./internal.js";
 import {
   hasGlobalLoggerProvider,
   getSdkLoggerProvider,
@@ -64,7 +64,8 @@ export type OtlpProtocol = "http" | "grpc";
 
 /**
  * Values accepted for the `protocol` option: `"http"` and `"http/protobuf"`
- * both mean OTLP/HTTP with binary protobuf. `"http/json"` is rejected.
+ * both mean OTLP/HTTP with binary protobuf. `"http/json"` is rejected in code;
+ * in an env var it is ignored with one warning.
  */
 export type OtlpProtocolOption = OtlpProtocol | "http/protobuf";
 
@@ -107,9 +108,10 @@ export interface RegisterOptions {
    * scheme on the URL passed in code, else OTEL_EXPORTER_OTLP_<SIGNAL>_PROTOCOL,
    * else OTEL_EXPORTER_OTLP_PROTOCOL, else the URL scheme, else HTTP.
    * `"http"` (or `"http/protobuf"`) is OTLP/HTTP with binary protobuf
-   * (`application/x-protobuf`). The SDK never sends OTLP/JSON: `"http/json"`,
-   * as an option or env value, throws, because Data Prepper and OSIS read its
-   * hex ids as base64 and corrupt trace and span ids. `"grpc"` is for a local
+   * (`application/x-protobuf`). The SDK never sends OTLP/JSON, because Data
+   * Prepper and OSIS decode its hex trace and span ids as base64 and corrupt
+   * them: `"http/json"` or an unknown value throws here, while in an env var it
+   * is ignored with one warning. `"grpc"` is for a local
    * OTel Collector (`localhost:4317`) or a self-hosted Data Prepper, whose
    * OTLP sources accept framed gRPC natively; OSIS does not support gRPC.
    */
@@ -369,20 +371,26 @@ function rejectJson(source: string): never {
   );
 }
 
+/**
+ * A protocol env var, normalized. An unsupported value (`http/json` or an unknown one) is
+ * ignored with one warning per variable and value, so the next variable or the default
+ * applies, as the OTel spec asks of an invalid enum value. The same value in code throws.
+ */
 function parseProtocol(value: string | undefined, source: string): OtlpProtocol | undefined {
   const v = value?.trim().toLowerCase();
   if (!v) return undefined;
   if (v === "grpc") return "grpc";
   if (v === "http" || v === "http/protobuf") return "http";
-  if (v === "http/json") rejectJson(source);
-  console.warn(
-    `[opensearch-genai-observability-sdk-ts] register(): ignoring ${source}="${value}" ` +
-      `(expected grpc or http/protobuf)`,
-  );
+  if (firstWarnings("bad-otel-env", [`${source}=${value}`]).length > 0) {
+    console.warn(
+      `[opensearch-genai-observability-sdk-ts] register(): ignoring ${source}="${value}" ` +
+        `(expected grpc or http/protobuf)`,
+    );
+  }
   return undefined;
 }
 
-/** The `protocol` option, normalized. Throws on http/json or an unknown value. */
+/** The `protocol` option, normalized. Throws on http/json or an unknown value (env vars warn). */
 function protocolOption(value: string | undefined): OtlpProtocol | undefined {
   if (value === undefined) return undefined;
   const v = value.trim().toLowerCase();

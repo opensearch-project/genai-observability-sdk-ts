@@ -34,7 +34,7 @@ import {
   DEFAULT_LOGS_ENDPOINT,
 } from '../src/register.js';
 import { score } from '../src/score.js';
-import { resolveAgent, setAgentDefaults } from '../src/internal.js';
+import { resetWarnedKeys, resolveAgent, setAgentDefaults } from '../src/internal.js';
 import { getSdkLoggerProvider, setSdkLoggerProvider } from '../src/logs.js';
 import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter } from '../src/exporters.js';
 
@@ -432,6 +432,48 @@ describe('resolveSignalEndpoint', () => {
     expect(resolveSignalEndpoint('logs', {})).toEqual({ url: 'http://c:4317/v1/logs', protocol: 'http' });
   });
 
+  it('UT-REG-046 OTEL_EXPORTER_OTLP_PROTOCOL=http/json warns once and exports over http/protobuf', async () => {
+    resetWarnedKeys();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json';
+    expect(await createSpanExporter({})).toBeInstanceOf(HttpTraceExporter);
+    expect(await createLogExporter({})).toBeInstanceOf(OTLPLogExporter);
+    expect(resolveSignalEndpoint('traces', {})).toEqual({ url: 'http://localhost:4318/v1/traces', protocol: 'http' });
+    const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(warnings).toEqual([expect.stringContaining('ignoring OTEL_EXPORTER_OTLP_PROTOCOL="http/json"')]);
+    warnSpy.mockRestore();
+  });
+
+  it('UT-REG-047 an unknown protocol env value warns once and falls back to http/protobuf', async () => {
+    resetWarnedKeys();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = 'smoke-signals';
+    expect(await createLogExporter({})).toBeInstanceOf(OTLPLogExporter);
+    expect(resolveSignalEndpoint('logs', {})).toEqual({ url: 'http://localhost:4318/v1/logs', protocol: 'http' });
+    const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(warnings).toEqual([expect.stringContaining('ignoring OTEL_EXPORTER_OTLP_LOGS_PROTOCOL="smoke-signals"')]);
+    warnSpy.mockRestore();
+  });
+
+  it('UT-REG-048 the per-signal protocol env var overrides the general one', async () => {
+    resetWarnedKeys();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json';
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'grpc';
+    expect(await createSpanExporter({})).toBeInstanceOf(GrpcTraceExporter);
+    expect(warnSpy).not.toHaveBeenCalled();
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'grpc';
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/protobuf';
+    expect(await createSpanExporter({})).toBeInstanceOf(HttpTraceExporter);
+    expect(await createLogExporter({})).toBeInstanceOf(GrpcLogExporter);
+    // An unsupported per-signal value is ignored, so the general one applies.
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/json';
+    expect(await createSpanExporter({})).toBeInstanceOf(GrpcTraceExporter);
+    const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(warnings).toEqual([expect.stringContaining('ignoring OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/json"')]);
+    warnSpy.mockRestore();
+  });
+
   it('UT-REG-027 warns on an unknown protocol value and falls through', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'carrier-pigeon';
@@ -635,12 +677,12 @@ describe('register - exporters', () => {
     expect(resolveSignalEndpoint('logs', {}).protocol).toBe('http');
   });
 
-  it('UT-REG-005 protocol "http/json" is rejected, as an option or env value', () => {
+  it('UT-REG-005 protocol "http/json" passed in code throws', async () => {
     expect(() => resolveSignalEndpoint('traces', { protocol: 'http/json' as never })).toThrow(
       /protocol="http\/json" is not supported.*corrupting/,
     );
-    process.env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = 'http/json';
-    expect(() => resolveSignalEndpoint('logs', {})).toThrow(/OTEL_EXPORTER_OTLP_LOGS_PROTOCOL="http\/json"/);
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'grpc';
+    await expect(createSpanExporter({ protocol: 'http/json' as never })).rejects.toThrow(/protocol="http\/json"/);
   });
 
   it('UT-REG-005 register() rejects protocol "http/json"', async () => {
