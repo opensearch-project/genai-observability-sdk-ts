@@ -30,7 +30,7 @@
     "test:watch": "vitest",
     "lint": "eslint src/ tests/ examples/ integration/",
     "typecheck": "tsc --noEmit",
-    "typecheck:examples": "tsc -p examples/basics"
+    "typecheck:examples": "tsc -p examples/basics && tsc -p examples/github-action"
   },
   "keywords": [
     "opentelemetry",

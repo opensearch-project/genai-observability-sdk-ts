@@ -1,0 +1,19 @@
+{
+  // In this repository `pnpm typecheck:examples` checks these files against the SDK source
+  // (`paths`); in a copy of this folder that path does not exist and the installed package is used.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@opensearch-project/genai-observability-sdk-ts": ["../../src/index.ts"]
+    }
+  },
+  "include": ["*.ts"]
+}

@@ -15,7 +15,8 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -28,9 +29,9 @@ const TIMEOUT = 300_000;
 
 type Doc = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-/** The example folders: basics, and every folder with a package.json under the groups. */
+/** The example folders: basics, github-action, and every folder with a package.json under the groups. */
 function exampleFolders(): string[] {
-  const folders = ['basics'];
+  const folders = ['basics', 'github-action'];
   for (const group of ['tracing', 'evals', 'end-to-end']) {
     for (const entry of readdirSync(join(EXAMPLES, group), { withFileTypes: true })) {
       if (entry.isDirectory() && existsSync(join(EXAMPLES, group, entry.name, 'package.json'))) folders.push(`${group}/${entry.name}`);
@@ -51,6 +52,7 @@ const CASES = [
   'basics',
   'end-to-end/strands-observability-agent',
   'evals/native',
+  'github-action',
   'tracing/anthropic',
   'tracing/bedrock',
   'tracing/langgraph',
@@ -303,6 +305,58 @@ describe.skipIf(EXAMPLE !== 'end-to-end/strands-observability-agent')('end-to-en
       expect(online).toHaveLength(3);
       const after = agentSpans();
       for (const r of online) expect(after.get(r.spanId)?.attributes['gen_ai.agent.name']).toBe('observability_assistant');
+    },
+    TIMEOUT,
+  );
+});
+
+describe.skipIf(EXAMPLE !== 'github-action')('github-action', () => {
+  it(
+    'UT-EXM-017 github-action: the action script runs the sample suite, writes its summary and run id, and exits 1 when a regression gate fails',
+    async () => {
+      const folder = 'github-action';
+      const dir = mkdtempSync(join(tmpdir(), 'gha-smoke-'));
+      const summary = join(dir, 'summary.md');
+      const output = join(dir, 'output');
+      // What the action's environment adds: GitHub's own variables (the SDK stamps cicd.pipeline.*
+      // from them) and the step's summary and output files.
+      const env = {
+        GITHUB_ACTIONS: 'true',
+        GITHUB_WORKFLOW: 'Agent evals',
+        GITHUB_RUN_ID: '4242',
+        GITHUB_SERVER_URL: 'https://github.com',
+        GITHUB_REPOSITORY: 'example/agent',
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: output,
+      };
+      const out = await npmRun(folder, 'suite', ['--endpoint', fake.url], env);
+      expect(readFileSync(summary, 'utf8'), out).toContain('Agent evaluation results');
+      expect(readFileSync(summary, 'utf8')).toContain('cases: 4 (pass 3, fail 1, error 0, scored 0), pass_rate 75.0%');
+      const runId = /^run-id=(\S+)$/m.exec(readFileSync(output, 'utf8'))?.[1];
+      expect(runId).toBeTruthy();
+
+      const sent = results();
+      expect(new Set(sent.map((r) => r.attributes['test.suite.name']))).toEqual(new Set(['sample-agent-suite']));
+      expect(new Set(sent.map((r) => r.attributes['test.suite.run.id']))).toEqual(new Set([runId]));
+      // 4 cases x 2 scorers, each parented to its case's mock_agent root span
+      expect(sent).toHaveLength(8);
+      const roots = fake.spans.filter((s) => op(s) === 'invoke_agent' && s.attributes['gen_ai.agent.name'] === 'mock_agent');
+      expect(roots).toHaveLength(4);
+      for (const r of sent) expect(roots.find((s) => s.spanId === r.spanId)?.traceId).toBe(r.traceId);
+      // cicd.pipeline.* on every result and on the agent root spans
+      for (const doc of [...sent, ...roots]) {
+        expect(doc.attributes['cicd.pipeline.name']).toBe('Agent evals');
+        expect(doc.attributes['cicd.pipeline.run.id']).toBe('4242');
+        expect(doc.attributes['cicd.pipeline.run.url.full']).toBe('https://github.com/example/agent/actions/runs/4242');
+      }
+
+      // The hamlet case fails contains_expected: a gate at 1.0 fails the job.
+      const gated = await npmRun(folder, 'suite', ['--endpoint', fake.url, '--fail-on-regression', 'contains_expected=1.0'], env).then(
+        () => 'exit code 0',
+        (err: Error) => err.message,
+      );
+      expect(gated).toMatch(/^exit code 1\n/);
+      expect(gated).toContain('`contains_expected`: mean 0.750 is below 1');
     },
     TIMEOUT,
   );

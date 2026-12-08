@@ -1,6 +1,13 @@
 import { defineConfig } from "vitest/config";
+import { fileURLToPath } from "node:url";
 
 export default defineConfig({
+  resolve: {
+    // Example files that import the SDK by its package name (examples/github-action) run on src/.
+    alias: {
+      "@opensearch-project/genai-observability-sdk-ts": fileURLToPath(new URL("./src/index.ts", import.meta.url)),
+    },
+  },
   test: {
     globals: true,
     environment: "node",

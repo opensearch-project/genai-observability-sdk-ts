@@ -31,6 +31,8 @@ New here? Follow the runbooks:
 
 [`evals/native`](evals/native/) uses only this SDK: offline `evaluate()` over the shared test suite with an async agent and an async LLM judge, one run name per prompt version, and online `score()` on traces it reads back from OpenSearch. The approach works the same for any of the agents above.
 
+[`github-action`](github-action/) runs an `evaluate()` suite in CI: a composite GitHub Action and its runner (`run_suite.ts`) that send the traces and results, write the job summary with a link to the run, and fail the job when an evaluation's mean drops below its bar or a case errors. It has the inputs, outputs and exit codes of the Python SDK's action, plus `node-version` and `install-dependencies`.
+
 Eval-library integrations (DeepEval, RAGAS, MLflow, pytest) are Python libraries, so they live in the [Python SDK examples](https://github.com/opensearch-project/genai-observability-sdk-py/tree/main/examples). Their results land in the same index and show up in the same Dashboards pages as the results from this SDK.
 
 ## Layout
@@ -43,6 +45,7 @@ examples/
   shared/          travel_data.json and test_suite.jsonl for the travel assistant
   tracing/<name>/  one travel assistant per framework: README.md, agent.ts, package.json
   evals/native/    offline and online evals with this SDK only
+  github-action/   composite GitHub Action that runs an evaluate() suite and gates on regressions
   end-to-end/strands-observability-agent/   full lifecycle example
 ```
 
@@ -72,7 +75,7 @@ The basics import the SDK from `../../src`, so run them from a clone of this rep
 
 ## Smoke tests
 
-The `Examples` workflow (`.github/workflows/examples.yml`) installs each example folder on its own, with the SDK built from the checkout, and runs it against fake services on `127.0.0.1` ([`tests/examples_smoke.test.ts`](../tests/examples_smoke.test.ts)): an OTLP receiver, a scripted model that speaks the Bedrock Converse (and ConverseStream), OpenAI Chat Completions and Anthropic Messages APIs, and an OpenSearch stand-in that answers the retriever's PPL reads from the spans it received. No model is called and nothing leaves the machine; the examples only see standard endpoint variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `OPENAI_BASE_URL`, `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `OPENSEARCH_URL`). Each test checks that the example finishes and that the expected spans (`invoke_agent travel_assistant` with `chat` and `execute_tool` spans) or evaluation results arrived. To run one locally:
+The `Examples` workflow (`.github/workflows/examples.yml`) installs each example folder on its own, with the SDK built from the checkout, and runs it against fake services on `127.0.0.1` ([`tests/examples_smoke.test.ts`](../tests/examples_smoke.test.ts)): an OTLP receiver, a scripted model that speaks the Bedrock Converse (and ConverseStream), OpenAI Chat Completions and Anthropic Messages APIs, and an OpenSearch stand-in that answers the retriever's PPL reads from the spans it received. No model is called and nothing leaves the machine; the examples only see standard endpoint variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `OPENAI_BASE_URL`, `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `OPENSEARCH_URL`). Each test checks that the example finishes and that the expected spans (`invoke_agent travel_assistant` with `chat` and `execute_tool` spans) or evaluation results arrived. For `github-action`, it also checks the job summary, the `run-id` output, the `cicd.pipeline.*` attributes and the exit code 1 of a failed gate; the stack job also runs the composite action itself (`uses: ./examples/github-action`) with the SDK from the checkout. To run one locally:
 
 ```bash
 pnpm install && pnpm build && pnpm pack --pack-destination /tmp

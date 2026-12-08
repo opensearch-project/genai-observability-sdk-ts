@@ -58,6 +58,7 @@ jobs:
           - basics
           - end-to-end/strands-observability-agent
           - evals/native
+          - github-action
           - tracing/anthropic
           - tracing/bedrock
           - tracing/langgraph
@@ -114,6 +115,7 @@ jobs:
           - basics
           - end-to-end/strands-observability-agent
           - evals/native
+          - github-action
           - tracing/anthropic
           - tracing/bedrock
           - tracing/langgraph
@@ -158,6 +160,48 @@ jobs:
         run: pnpm vitest run --config vitest.integration.config.ts integration/examples.test.ts
         env:
           EXAMPLE: ${{ matrix.example }}
+
+      # The composite action itself, with the SDK from this checkout (its install input).
+      - name: Run the composite action against the stack
+        if: matrix.example == 'github-action'
+        id: action
+        uses: ./examples/github-action
+        with:
+          suite: sample_suite.ts:suite
+          working-directory: examples/github-action
+          install: ${{ env.SDK_TGZ }}
+          endpoint: http://127.0.0.1:39318
+          service-name: agent-evals-ci-action-ts
+          dashboards-url: http://localhost:5601
+          fail-on-regression: contains_expected=0.75
+
+      - name: Check the action's outputs
+        if: matrix.example == 'github-action'
+        env:
+          RUN_ID: ${{ steps.action.outputs.run-id }}
+          RUN_URL: ${{ steps.action.outputs.run-url }}
+        run: |
+          [[ "$RUN_ID" == run_* ]] || { echo "no run-id output: '$RUN_ID'"; exit 1; }
+          [[ "$RUN_URL" == "http://localhost:5601/app/agentTraces/evaluations#/runs/$RUN_ID" ]] || { echo "unexpected run-url: '$RUN_URL'"; exit 1; }
+
+      - name: Run the composite action with a gate the sample suite misses
+        if: matrix.example == 'github-action'
+        id: gated
+        continue-on-error: true
+        uses: ./examples/github-action
+        with:
+          suite: sample_suite.ts:suite
+          working-directory: examples/github-action
+          install: ${{ env.SDK_TGZ }}
+          endpoint: http://127.0.0.1:39318
+          service-name: agent-evals-ci-action-ts
+          fail-on-regression: contains_expected=1.0
+
+      - name: Check that the gate failed the action
+        if: matrix.example == 'github-action' && steps.gated.outcome != 'failure'
+        run: |
+          echo "contains_expected=1.0 did not fail the action (outcome: ${{ steps.gated.outcome }})"
+          exit 1
 
       - name: Stack logs
         if: failure()

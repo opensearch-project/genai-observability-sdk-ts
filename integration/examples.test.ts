@@ -17,7 +17,8 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -33,9 +34,9 @@ const WAIT = { timeoutMs: 120_000, intervalMs: 2_000 };
 
 type Doc = Record<string, unknown>;
 
-/** The example folders: basics, and every folder with a package.json under the groups. */
+/** The example folders: basics, github-action, and every folder with a package.json under the groups. */
 function exampleFolders(): string[] {
-  const folders = ['basics'];
+  const folders = ['basics', 'github-action'];
   for (const group of ['tracing', 'evals', 'end-to-end']) {
     for (const entry of readdirSync(join(EXAMPLES, group), { withFileTypes: true })) {
       if (entry.isDirectory() && existsSync(join(EXAMPLES, group, entry.name, 'package.json'))) folders.push(`${group}/${entry.name}`);
@@ -57,6 +58,7 @@ const CASES = [
   'basics',
   'end-to-end/strands-observability-agent',
   'evals/native',
+  'github-action',
   'tracing/anthropic',
   'tracing/bedrock',
   'tracing/langgraph',
@@ -344,6 +346,35 @@ describe.skipIf(EXAMPLE !== 'end-to-end/strands-observability-agent')('end-to-en
       // The online job may export as a service of its own: read the results by trace.
       const online = await search(EVALUATION_INDEX, { terms: { traceId: ids } }, 1000);
       for (const r of online) expect(attrs(r)['test.suite.run.id']).toBeUndefined();
+    },
+    TIMEOUT,
+  );
+});
+
+describe.skipIf(EXAMPLE !== 'github-action')('github-action', () => {
+  it(
+    'IT-EXM-017 github-action: the sample suite\'s results are indexed under the run id the action writes, on agent traces with the same run id',
+    async () => {
+      const service = 'agent-evals-ci-ts';
+      const output = join(mkdtempSync(join(tmpdir(), 'gha-stack-')), 'output');
+      await npmRun('github-action', 'suite', ['--endpoint', OTLP_HTTP_URL, '--service-name', service], {
+        GITHUB_STEP_SUMMARY: `${output}.md`,
+        GITHUB_OUTPUT: output,
+      });
+      const runId = /^run-id=(\S+)$/m.exec(readFileSync(output, 'utf8'))?.[1];
+      expect(runId).toBeTruthy();
+      // 4 cases x 2 scorers
+      const docs = await waitFor(
+        () => search(EVALUATION_INDEX, { term: { 'attributes.test.suite.run.id': runId } }, 100),
+        (d) => d.length >= 8,
+        { ...WAIT, what: `the results of run ${runId}` },
+      );
+      expect(docs).toHaveLength(8);
+      expect(new Set(docs.map((d) => attrs(d)['test.suite.name']))).toEqual(new Set(['sample-agent-suite']));
+      expect(new Set(docs.map((d) => attrs(d)['gen_ai.evaluation.name']))).toEqual(new Set(['contains_expected', 'answer_length']));
+      expect(new Set(docs.map((d) => attrs(d)['test.case.id'])).size).toBe(4);
+      await rootsOf(service, 4);
+      await expectStampedResults(service, docs);
     },
     TIMEOUT,
   );
