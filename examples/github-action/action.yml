@@ -58,8 +58,9 @@ inputs:
   install:
     description: >-
       npm install spec(s) of the SDK, space separated, installed in working-directory (without
-      saving) after its dependencies: a version from npm, a local path or .tgz (for example the
-      SDK packed from a checkout), or a git URL to a built package.
+      saving) after its dependencies: a version from npm, a git ref (for example
+      github:opensearch-project/genai-observability-sdk-ts#<full commit sha>; the SDK builds
+      itself on install), a local path or a .tgz.
     required: false
     default: "@opensearch-project/genai-observability-sdk-ts@latest"
   node-version:

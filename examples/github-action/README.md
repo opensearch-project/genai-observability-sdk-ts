@@ -94,7 +94,9 @@ Copy [`example-workflow.yml`](example-workflow.yml) to `.github/workflows/agent-
 
 ### SDK version
 
-The action installs `@opensearch-project/genai-observability-sdk-ts@latest` over your project's own dependencies. `install` takes any npm install spec, space separated: a version (`@opensearch-project/genai-observability-sdk-ts@0.2.0`), a local path or `.tgz`, or a git URL. To test an SDK checkout, build and pack it (`pnpm install && pnpm build && pnpm pack`) and pass the `.tgz` path, as this repository's Examples workflow does. A git URL works only for a commit whose package builds on install; this repository's does not (it has no `prepare` script), so pack it instead. If your suite imports other packages, list them in its `package.json`: the action installs them first.
+The action installs `@opensearch-project/genai-observability-sdk-ts@latest` over your project's own dependencies. `install` takes any npm install spec, space separated: a version (`@opensearch-project/genai-observability-sdk-ts@0.2.0`), a git ref, a local path or a `.tgz`. A git ref installs that commit of the SDK, for example one not released yet: `github:opensearch-project/genai-observability-sdk-ts#<full commit sha>` (pin a commit, not a branch). The package builds itself on install (its `prepare` script, on Node.js 20 or later), so no extra step is needed. If your suite imports other packages, list them in its `package.json`: the action installs them first.
+
+The same works outside the action: `npm install github:opensearch-project/genai-observability-sdk-ts#<sha>`, or `pnpm add github:opensearch-project/genai-observability-sdk-ts#<sha>`. pnpm 10 runs the build of a git dependency only when allowed: add the entry it prints to `onlyBuiltDependencies` in `pnpm-workspace.yaml`.
 
 ### Outputs
 
