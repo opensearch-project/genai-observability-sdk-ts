@@ -109,7 +109,7 @@
       "esbuild": "^0.28.1",
       "vitest": "^3.2.6",
       "postcss": "^8.5.10",
-      "js-yaml": "^4.2.0",
+      "js-yaml": "^4.3.3",
       "fast-xml-parser": "^5.12.1",
       "fast-xml-builder": "^1.1.7"
     }
