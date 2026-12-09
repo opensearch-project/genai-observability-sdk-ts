@@ -121,6 +121,8 @@ describe('Benchmark.case()', () => {
     expect(() => b.log({ scores: [{ name: 'l', label: true } as never] })).toThrow(/label is not a string/);
     expect(() => b.log({ scores: [[] as never] })).toThrow(/an array/);
     expect(() => b.log({ scores: [{ name: 'o', value: {} } as never] })).toThrow(/an object/);
+    expect(() => b.log({ errorType: '  ', scores: { a: 1 } })).toThrow('errorType must be a non-empty string; got "  "');
+    expect(() => b.log({ scores: [{ name: 'e', errorType: 5 } as never] })).toThrow('errorType must be a non-empty string; got 5');
     b.close();
     expect(() => b.case({ caseId: 'late' }, () => 1)).toThrow('Benchmark is already closed');
   });
