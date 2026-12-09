@@ -2,11 +2,11 @@
 // Copyright OpenSearch Contributors
 
 /**
- * Run an `evaluate()` suite in CI and report the result.
+ * Run an `evaluate()` or `Benchmark` suite in CI and report the result.
  *
  * The suite is a function (`path/to/file.ts:function` or `package:function`) that takes no
- * arguments, calls `evaluate()` and returns (or resolves to) its `BenchmarkResult`, or a list of
- * them. This script:
+ * arguments and returns (or resolves to) the `BenchmarkResult` of `evaluate()` or the `Benchmark`
+ * it logged its cases to (read through `Benchmark.cases`), or a list of them. This script:
  *
  * 1. calls `register()` with the OTLP endpoints (optionally SigV4),
  * 2. runs the suite and flushes traces and evaluation events,
@@ -21,7 +21,7 @@
  *    `direction: "minimize"` scorers such as latency). An errored case without a value for a
  *    gated evaluation also fails that gate,
  * 6. exits 2 on a configuration error (bad `--suite`, bad gate, endpoints `register()` rejects,
- *    the SDK not installed, a suite that does not return a `BenchmarkResult`).
+ *    the SDK not installed, a suite that returns neither a `BenchmarkResult` nor a `Benchmark`).
  *
  * Gates key on the evaluation name (`gen_ai.evaluation.name`: the `EvalScore` name or the
  * `defineScorer()` name, else the scorer function name), the same name `TestCaseResult.scores`
@@ -45,7 +45,12 @@ import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseFlags } from 'node:util';
-import type { BenchmarkResult, RegisterOptions, TestCaseResult } from '@opensearch-project/genai-observability-sdk-ts';
+import type {
+  BenchmarkResult,
+  BenchmarkSummary,
+  RegisterOptions,
+  TestCaseResult,
+} from '@opensearch-project/genai-observability-sdk-ts';
 
 export const EXIT_OK = 0;
 export const EXIT_REGRESSION = 1;
@@ -269,13 +274,38 @@ export function caseErrored(c: TestCaseResult): boolean {
   return Boolean(c.error || c.scorerErrors?.length || c.resultStatus === 'error');
 }
 
+/** Results read from a `Benchmark` (see asResult): their cases count by `resultStatus`. */
+const fromBenchmark = new WeakSet<BenchmarkResult>();
+
+/**
+ * A suite's return value as a run result. A `BenchmarkResult` is returned as is. A `Benchmark`
+ * is closed (`close()` is idempotent and returns the summary) and read through
+ * `Benchmark.cases`; one of an SDK without `cases` is not a result. Anything else is returned
+ * unchanged.
+ */
+export function asResult(returned: unknown): unknown {
+  const bench = returned as { summary?: unknown; cases?: unknown; close?: unknown };
+  if (typeof returned !== 'object' || returned === null || 'summary' in bench) return returned;
+  if (!Array.isArray(bench.cases) || typeof bench.close !== 'function') return returned;
+  const result: BenchmarkResult = {
+    summary: (bench.close as () => BenchmarkSummary)(),
+    cases: bench.cases as TestCaseResult[],
+  };
+  fromBenchmark.add(result);
+  return result;
+}
+
 /**
  * The case's status, the SDK's (and OpenSearch Dashboards') rule: `error`, else `fail` on a
- * `fail` verdict, else `pass` on a `pass` verdict, else `scored`. Read from the verdicts, so a
- * case without one counts as scored also with SDK 0.2.0, whose `resultStatus` has no `scored`.
+ * `fail` verdict, else `pass` on a `pass` verdict, else `scored`. For `evaluate()` results it is
+ * read from the verdicts, so a case without one counts as scored also with SDK 0.2.0, whose
+ * `resultStatus` has no `scored`. A `Benchmark` case counts by its `resultStatus`, as in the
+ * Python runner: it can be set explicitly (`log({ status })`), and every SDK with
+ * `Benchmark.cases` has the `scored` status.
  */
-function caseStatus(c: TestCaseResult): 'pass' | 'fail' | 'error' | 'scored' {
+function caseStatus(c: TestCaseResult, bySdkStatus: boolean): 'pass' | 'fail' | 'error' | 'scored' {
   if (caseErrored(c)) return 'error';
+  if (bySdkStatus) return c.resultStatus;
   const verdicts = Object.values(c.verdicts ?? {});
   if (verdicts.includes('fail')) return 'fail';
   return verdicts.includes('pass') ? 'pass' : 'scored';
@@ -295,7 +325,7 @@ export interface CaseCounts {
 export function caseCounts(result: BenchmarkResult): CaseCounts {
   const counts = { passed: 0, failed: 0, errors: 0, scored: 0 };
   for (const c of result.cases) {
-    const status = caseStatus(c);
+    const status = caseStatus(c, fromBenchmark.has(result));
     if (status === 'error') counts.errors++;
     else if (status === 'fail') counts.failed++;
     else if (status === 'pass') counts.passed++;
@@ -504,10 +534,10 @@ export async function main(argv: string[] = process.argv.slice(2), deps: MainDep
     await settle(provider.forceFlush(), 'export');
   }
 
-  const results: unknown[] = Array.isArray(returned) ? await Promise.all(returned) : [returned];
+  const results = (Array.isArray(returned) ? await Promise.all(returned) : [returned]).map(asResult);
   if (!results.length || !results.every(isResult)) {
     await settle(provider.shutdown(), 'shutdown');
-    return usage('the suite must return the BenchmarkResult from evaluate() (or a list)');
+    return usage('the suite must return the BenchmarkResult from evaluate() or a Benchmark (or a list of them)');
   }
 
   const stats = evaluationStats(results, args.passThreshold, thresholds.keys());

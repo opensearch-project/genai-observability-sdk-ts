@@ -488,10 +488,10 @@ For another CI system pass `ciPipeline: { "cicd.pipeline.run.id": "...", ... }` 
 
 ### Local summary
 
-The summary is computed in your process and is not sent. `evaluate()` prints it and returns a `BenchmarkResult` (a `Promise<BenchmarkResult>` once a task or scorer call returns a Promise); `Benchmark.close()` prints and returns the `BenchmarkSummary`.
+The summary is computed in your process and is not sent. `evaluate()` prints it and returns a `BenchmarkResult` (a `Promise<BenchmarkResult>` once a task or scorer call returns a Promise); `Benchmark.close()` prints and returns the `BenchmarkSummary`, and `bench.cases` returns the per-case results.
 
 - `BenchmarkSummary`: `benchmarkName`, `runId`, `runName` (when given), `totalCases`, `passCount`, `failCount`, `scoredCount`, `errorCount`, `passRate` (`passCount / (passCount + failCount)`, unset when no case has a verdict), `durationMs`, and `scores` (per name: `avg`, `min`, `max`, `count`, over every case).
-- `TestCaseResult` (`result.cases`): `caseId`, `caseName`, `input`, `output`, `expected`, `scores`, `verdicts`, `resultStatus`, `status`, `error`, `errorType`, `scorerErrors`, `durationMs`, and `traceId` / `spanId` of the agent root span.
+- `TestCaseResult` (`result.cases`, `bench.cases`): `caseId`, `caseName`, `input`, `output`, `expected`, `scores`, `verdicts`, `resultStatus`, `status`, `error`, `errorType`, `scorerErrors`, `durationMs`, and `traceId` / `spanId` of the agent root span.
 - Case `resultStatus`: `error` if the task threw or rejected, or a scorer errored (threw, rejected or returned an unusable value), or for `Benchmark.log()` when `error` or `errorType` is given; else `fail` if any score has a `fail` verdict; else `pass` if any score has a `pass` verdict; else `scored` (no verdict: neither passed nor failed). This is the rule of OpenSearch Dashboards, so the local summary and the Evaluations page agree.
 - Keys of `TestCaseResult.scores` / `.verdicts` and `BenchmarkSummary.scores`: the evaluation name, with these rules so no result overwrites another and a failing result always fails the case:
   - Each result is keyed by its evaluation name and its evaluator: the `evaluator` it names, else its scorer's evaluator (the declared `evaluator`, else the function name) in `evaluate()`, or the `log()` evaluator in `Benchmark`.

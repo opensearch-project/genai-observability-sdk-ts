@@ -1016,7 +1016,8 @@ export class BenchmarkCase {
  * Upload results of cases you ran yourself. Each `log()` emits one
  * `gen_ai.evaluation.result` event per score, parented to the evaluated span
  * when `traceId` + `spanId` are given, else to the agent root span captured by
- * `case()` for the same `caseId`. `close()` returns the local summary.
+ * `case()` for the same `caseId`. `close()` returns the local summary and `cases` the
+ * per-case results.
  * `log()` checks scores like evaluate() checks a scorer's result and throws a
  * TypeError, emitting nothing, for an invalid one.
  *
@@ -1072,6 +1073,16 @@ export class Benchmark {
   /** `opensearch.test.suite.run.name` of the run, when given. */
   get runName(): string | undefined {
     return this._run[TEST_SUITE_RUN_NAME_KEY];
+  }
+
+  /**
+   * The local per-case results logged so far, in log order: the `TestCaseResult`s `evaluate()`
+   * returns in `BenchmarkResult.cases`, one per `log()` call. A new array on each read, so
+   * changing it does not change the run. Readable before and after `close()`, which returns the
+   * summary only.
+   */
+  get cases(): TestCaseResult[] {
+    return [...this._cases];
   }
 
   /**

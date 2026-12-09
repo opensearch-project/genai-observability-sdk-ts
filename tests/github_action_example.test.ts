@@ -467,6 +467,28 @@ describe('main', () => {
     expect(provider.shutdown).toHaveBeenCalledOnce();
   });
 
+  it('UT-EXM-018 reports a suite that returns a Benchmark like an evaluate() one', async () => {
+    const { code, summary, output } = await runMain(`${FIXTURES}benchmark_suite.ts:suite`, '--fail-on-regression', 'exact=0.5');
+    expect(code).toBe(0);
+    // By the SDK status of each case: label verdicts, no verdict (scored), explicit status.
+    expect(summary).toContain('cases: 4 (pass 1, fail 2, error 0, scored 1)');
+    expect(summary).toContain('| `exact` | 0.575 |');
+    expect(summary).toContain('Regression check passed.');
+    expect(output.startsWith('run-id=run_')).toBe(true);
+
+    const mixed = await runMain(`${FIXTURES}benchmark_suite.ts:mixed`);
+    expect(mixed.code).toBe(1);
+    expect(mixed.summary).toContain('**bench-errored**: 1 of 1 case(s) errored');
+    expect(mixed.summary).toContain('**eval-run**');
+  });
+
+  it.each(['withoutCases', 'notClosable'])('UT-EXM-018 exits 2 for a Benchmark without cases (%s)', async (fn) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { code } = await runMain(`${FIXTURES}benchmark_suite.ts:${fn}`);
+    expect(code).toBe(2);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('or a Benchmark'));
+  });
+
   it('flushes and rethrows when the suite throws', async () => {
     const provider = fakeProvider();
     await expect(

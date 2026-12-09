@@ -71,6 +71,7 @@ const API: Record<string, string[]> = {
   'Benchmark.case': ['caseId', 'caseName'],
   'Benchmark.log': ['caseId', 'input', 'output', 'expected', 'scores', 'timestamp'],
   'Benchmark.close': [],
+  'Benchmark.cases': [],
   EvalScore: ['name', 'errorType'],
   OpenSearchTraceRetriever: ['host', 'auth', 'queryLanguage'],
   'OpenSearchTraceRetriever.getTrace': ['traceId'],

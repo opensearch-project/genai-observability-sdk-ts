@@ -1,8 +1,8 @@
 # GitHub Action: agent evaluations in CI
 
-> **SDK version.** The action installs the latest SDK release from npm by default (its `install` input). The `scored` case status and `passRate` are newer than the published `0.2.0`; the runner counts cases from their verdicts, so its counts are right on `0.2.0` too.
+> **SDK version.** The action installs the latest SDK release from npm by default (its `install` input). The `scored` case status and `passRate` are newer than the published `0.2.0`; the runner counts `evaluate()` cases from their verdicts, so its counts are right on `0.2.0` too. A `Benchmark` suite needs `Benchmark.cases`, also newer than `0.2.0`: until it is released, install the SDK from a git ref (see [SDK version](#sdk-version)).
 
-A reusable composite action that runs your `evaluate()` suite on every pull request, sends the agent traces and evaluation events to OpenSearch, and reports the result in the job summary:
+A reusable composite action that runs your `evaluate()` or `Benchmark` suite on every pull request, sends the agent traces and evaluation events to OpenSearch, and reports the result in the job summary:
 
 - a link to the run in OpenSearch Dashboards: `<dashboards_url>/app/agentTraces/evaluations#/runs/<test.suite.run.id>`
 - the case counts (pass, fail, error, scored) and the pass rate of each run
@@ -19,7 +19,7 @@ A reusable composite action that runs your `evaluate()` suite on every pull requ
 
 ## 1. Write a suite
 
-A suite is a function with no arguments that calls `evaluate()` and returns its `BenchmarkResult`, or a Promise of it (an async task or scorer), or a list of them. Use `evaluate()`: a `Benchmark` run keeps its cases to itself (`close()` returns only the summary), so the runner cannot report it. The action calls `register()` before it imports the suite, so the agent's spans and the evaluation events go to the configured endpoints.
+A suite is a function with no arguments that returns the `BenchmarkResult` of `evaluate()` (or a Promise of it: an async task or scorer), or the `Benchmark` it logged its cases to, or a list of them. The action calls `register()` before it imports the suite, so the agent's spans and the evaluation events go to the configured endpoints.
 
 ```ts
 // evals/suite.ts
@@ -37,6 +37,22 @@ export function suite() {
     data: [{ caseId: 'paris', input: 'Capital of France?', expected: 'Paris' }],
     scores: [contains_expected],
   });
+}
+```
+
+Running the cases in your own loop, or uploading results from another tool? Return the `Benchmark` instead. The runner closes it (`close()` is idempotent, so closing it yourself is fine) and reads its per-case results from `bench.cases`. Its cases count by their status, an explicit `log({ status })` included, as in the Python runner:
+
+```ts
+import { Benchmark } from '@opensearch-project/genai-observability-sdk-ts';
+
+export async function benchmarkSuite() {
+  const bench = new Benchmark('my-agent-suite');
+  for (const item of [{ caseId: 'paris', input: 'Capital of France?', expected: 'Paris' }]) {
+    const output = await bench.case({ caseId: item.caseId }, () => agent(item.input));
+    const hit = String(output).includes(item.expected);
+    bench.log({ ...item, output, scores: [{ name: 'contains_expected', value: Number(hit), label: hit ? 'pass' : 'fail' }] });
+  }
+  return bench;
 }
 ```
 
@@ -95,7 +111,7 @@ Exit codes:
 
 - `0`: no case errored and every gate passed.
 - `1`: any case errored, with or without a gate (so an all-errored run fails); or a `fail-on-regression` gate failed: the evaluation mean is outside the gate, the evaluation produced no scores, or an errored case has no value for it. A suite that throws also exits 1.
-- `2`: configuration error: a malformed `suite` (not `file.ts:function` / `package:function`, missing file, target not a function), a malformed `fail-on-regression` or `pass-threshold`, the SDK not installed in `working-directory`, endpoints `register()` rejects (a base URL ending in `/v1/traces` or `/v1/logs`, or only one of `traces-endpoint` / `logs-endpoint`), or a suite that does not return a `BenchmarkResult`.
+- `2`: configuration error: a malformed `suite` (not `file.ts:function` / `package:function`, missing file, target not a function), a malformed `fail-on-regression` or `pass-threshold`, the SDK not installed in `working-directory`, endpoints `register()` rejects (a base URL ending in `/v1/traces` or `/v1/logs`, or only one of `traces-endpoint` / `logs-endpoint`), or a suite that returns neither a `BenchmarkResult` nor a `Benchmark` (a `Benchmark` of an SDK without `cases` included).
 
 ### CI/CD attributes
 

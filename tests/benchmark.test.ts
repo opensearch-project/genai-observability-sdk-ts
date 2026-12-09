@@ -1414,3 +1414,31 @@ describe('scored: a case with scores but no verdict (ts#116)', () => {
     expect(() => bm.log({ caseId: 'x', status: 'passed' as never })).toThrow(/pass, fail, error, scored/);
   });
 });
+
+describe('Benchmark cases', () => {
+  beforeEach(() => clearSpans());
+
+  it('UT-BEN-061 returns the logged results in log order as a new list, before and after close()', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const bench = new Benchmark('cases-accessor');
+    expect(bench.cases).toEqual([]);
+    bench.log({ caseId: 'c1', input: 'q1', output: 'a1', scores: [{ name: 'ok', value: 1, label: 'pass' }] });
+    bench.log({ caseId: 'c2', input: 'q2', scores: { plain: 0.3 } });
+    bench.log({ caseId: 'c3', input: 'q3', error: 'boom', errorType: 'TimeoutError' });
+    const before = bench.cases;
+    expect(before.map((c) => c.caseId)).toEqual(['c1', 'c2', 'c3']);
+    expect(before.map((c) => c.resultStatus)).toEqual(['pass', 'scored', 'error']);
+    expect(before[0].verdicts).toEqual({ ok: 'pass' });
+    expect(before[0].output).toBe('a1');
+    expect(before[2].errorType).toBe('TimeoutError');
+    // A new list: changing it does not change the run.
+    (before as unknown[]).length = 0;
+    expect(bench.cases).toHaveLength(3);
+    // close() still returns the summary only; the cases stay readable after it.
+    const summary = bench.close();
+    expect(summary.totalCases).toBe(3);
+    expect('cases' in summary).toBe(false);
+    expect(bench.cases.map((c) => c.caseId)).toEqual(['c1', 'c2', 'c3']);
+    vi.restoreAllMocks();
+  });
+});
