@@ -124,8 +124,9 @@ export interface EvalScore {
   /**
    * `error.type` when this score's evaluator failed (for example `"TimeoutError"` for a
    * judge that timed out). The score is sent as an evaluator error result: `error.type`
-   * set, no value, label or explanation (`value`, `label` and `passed` are not checked);
-   * the other scores of the case keep their values, and the case status is `error`.
+   * set, no value or label (`value`, `label` and `passed` are not checked), the explanation
+   * kept; the other scores of the case keep their values, and the case status is `error`.
+   * A blank or non-string `errorType` is rejected like any malformed score.
    */
   errorType?: string;
 }
@@ -736,7 +737,8 @@ function identityAttributes(identity: CaseIdentity): Record<string, string> {
  * span (the agent run's root span or a caller-supplied span). With only a
  * trace id the score is trace-level; with neither the event has no trace
  * context. With `extra.errorType` every score is an evaluator error result:
- * `error.type`, no value and no label.
+ * `error.type`, no value and no label; so is a score with its own `errorType`. Either way the
+ * score's explanation is kept.
  */
 function emitCaseScores(
   scores: EvalScore[],
@@ -751,9 +753,8 @@ function emitCaseScores(
     identityAttributes(identity);
   const testAttrs = { ...identityAttrs, ...identity.run, ...(identity.expected ?? {}) };
   for (const s of scores) {
-    // A per-score error (EvalScore.errorType) also drops the explanation; the case-level one keeps it.
-    const scoreError = isScoreError(s) ? s.errorType : undefined;
-    const errorType = extra.errorType ?? scoreError;
+    // The case-level error type wins over the score's own (EvalScore.errorType).
+    const errorType = extra.errorType ?? (isScoreError(s) ? s.errorType : undefined);
     const errored = errorType !== undefined;
     // The log-level evaluator defaults go only on scores of that evaluator (see ownsScore).
     const own = ownsScore(s, extra.evaluator);
@@ -762,7 +763,7 @@ function emitCaseScores(
       name: s.name,
       value: errored ? undefined : s.value,
       label: errored ? undefined : s.label,
-      explanation: scoreError !== undefined && extra.errorType === undefined ? undefined : s.explanation,
+      explanation: s.explanation,
       direction: s.direction,
       scoreMin: s.scoreMin,
       scoreMax: s.scoreMax,
@@ -932,7 +933,8 @@ export interface BenchmarkLogOptions {
    * `error.type` for an errored case (exception class name or similar). Every
    * score in `scores` is then emitted as an evaluator error result: `error.type`
    * set, no score value and no label. Its `value`, `label` and `passed` are
-   * then not checked (a timed-out metric may report NaN); its name still is.
+   * then not checked (a timed-out metric may report NaN); its name still is. The
+   * explanations are kept. A blank or non-string value throws a TypeError.
    */
   errorType?: string;
   /**
@@ -1275,9 +1277,19 @@ export class Benchmark {
 /** The fields an error result does not send (see emitCaseScores): they are not checked either. */
 const ERROR_DROPPED_FIELDS = ['value', 'label', 'passed'] as const;
 
-/** A score its evaluator failed on: a non-empty string `errorType` (see EvalScore.errorType). */
+/** A score its evaluator failed on: a non-blank string `errorType` (see EvalScore.errorType). */
 function isScoreError(s: { errorType?: unknown }): boolean {
-  return typeof s.errorType === 'string' && s.errorType !== '';
+  return typeof s.errorType === 'string' && s.errorType.trim() !== '';
+}
+
+/**
+ * Why `errorType` (of a score or a `Benchmark.log()` call) is invalid, or undefined when it is
+ * unset or a non-blank string.
+ */
+function errorTypeProblem(errorType: unknown): string | undefined {
+  if (errorType === undefined || (typeof errorType === 'string' && errorType.trim() !== '')) return undefined;
+  const got = typeof errorType === 'string' ? JSON.stringify(errorType) : describeValue(errorType);
+  return `errorType must be a non-empty string; got ${got}`;
 }
 
 /** The `error.type` of the first failed score, if any. */
@@ -1303,6 +1315,8 @@ function validLogScores(options: {
   }
   const invalidDefault = ruleError({ evaluatorType: options.evaluatorType });
   if (invalidDefault) throw new TypeError(`Benchmark.log(): ${invalidDefault}`);
+  const invalidErrorType = errorTypeProblem(options.errorType);
+  if (invalidErrorType) throw new TypeError(`Benchmark.log(): ${invalidErrorType}`);
   const items: unknown[] = Array.isArray(options.scores)
     ? options.scores
     : Object.entries(options.scores ?? {}).map(([name, value]) => ({ name, value }));
@@ -1437,13 +1451,14 @@ function invalidReadScore(s: Record<string, unknown>): string | undefined {
     'judgePromptVersion',
     'judgeTraceId',
     'explanation',
-    'errorType',
   ] as const) {
     if (s[key] !== undefined && typeof s[key] !== 'string') {
       return `an EvalScore "${s.name}" whose ${key} is not a string`;
     }
   }
-  return undefined;
+  // Checked in Benchmark.log() and evaluate() alike, so a blank errorType is not an error.
+  const invalidErrorType = errorTypeProblem(s.errorType);
+  return invalidErrorType ? `an EvalScore "${s.name}" whose ${invalidErrorType}` : undefined;
 }
 
 /**
