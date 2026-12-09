@@ -13,7 +13,8 @@ import {
   type OtlpCompression,
   type OtlpSignal,
 } from './otlp-env.js';
-import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
+import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace';
+import { withCurrentFields } from './span_compat.js';
 import type { LogRecordExporter, ReadableLogRecord } from '@opentelemetry/sdk-logs';
 
 /** Inline ExportResultCode to avoid depending on @opentelemetry/core directly. */
@@ -307,7 +308,8 @@ export class AWSSigV4OTLPExporter implements SpanExporter {
   }
 
   private async _export(spans: ReadableSpan[]): Promise<void> {
-    const serialized = loadTraceSerializer().serializeRequest(spans);
+    // Spans of an OTel JS 1.x provider name their parent and scope the 1.x way.
+    const serialized = loadTraceSerializer().serializeRequest(spans.map(withCurrentFields));
     if (!serialized) {
       throw new Error('Failed to serialize spans');
     }
@@ -322,9 +324,8 @@ type LogsSerializer = Serializer<ReadableLogRecord>;
 
 /**
  * Load a serializer from the otlp-transformer that `exporterPackage` depends
- * on. Traces and logs are on different OTel JS lines with their own
- * otlp-transformer (the traces one does not serialize LogRecord.eventName),
- * so resolve relative to the matching protobuf exporter.
+ * on, resolved relative to the matching protobuf exporter, so the serializer is
+ * the one that exporter uses even when the two exporters are on different releases.
  */
 function loadSerializer<T>(exporterPackage: string, name: string): Serializer<T> {
   const localRequire = createRequire(import.meta.url);

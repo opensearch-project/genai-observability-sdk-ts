@@ -1,0 +1,212 @@
+name: Examples
+
+# Each example installed on its own and run twice:
+# - smoke: against fake services on localhost (an OTLP receiver, a scripted model, an OpenSearch
+#   stand-in): no model call, no network after the install (tests/examples_smoke.test.ts);
+# - stack: against the integration stack (OTel Collector, Data Prepper, OpenSearch) with the
+#   same scripted model, read back through the SDK's retriever (integration/examples.test.ts).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/**'
+      - 'src/**'
+      - 'tests/examples_smoke.test.ts'
+      - 'tests/helpers/fake_services.ts'
+      - 'tests/helpers/fake_ppl.ts'
+      - 'integration/examples.test.ts'
+      - 'integration/helpers.ts'
+      - 'integration/docker-compose.yml'
+      - 'integration/stack/**'
+      - '.github/workflows/examples.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'examples/**'
+      - 'src/**'
+      - 'tests/examples_smoke.test.ts'
+      - 'tests/helpers/fake_services.ts'
+      - 'tests/helpers/fake_ppl.ts'
+      - 'integration/examples.test.ts'
+      - 'integration/helpers.ts'
+      - 'integration/docker-compose.yml'
+      - 'integration/stack/**'
+      - '.github/workflows/examples.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  schedule:
+    # Nightly: the examples' dependency ranges pick up new framework releases.
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Example (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every example folder (UT-EXM-001 checks this list against examples/).
+        example:
+          - basics
+          - end-to-end/strands-observability-agent
+          - evals/native
+          - github-action
+          - tracing/anthropic
+          - tracing/bedrock
+          - tracing/langgraph
+          - tracing/openai
+          - tracing/openai-agents
+          - tracing/strands
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build and pack the SDK from this checkout
+        run: |
+          pnpm build
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          echo "SDK_TGZ=$(ls "$RUNNER_TEMP"/*.tgz)" >> "$GITHUB_ENV"
+
+      - name: Install the example on its own, with this SDK
+        if: matrix.example != 'basics'
+        working-directory: examples/${{ matrix.example }}
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund "$SDK_TGZ"
+
+      - name: Install tsx for the basics (they run on the repository's dependencies)
+        if: matrix.example == 'basics'
+        run: npm install --global tsx@4
+
+      - name: Smoke test
+        run: pnpm vitest run tests/examples_smoke.test.ts
+        env:
+          EXAMPLE: ${{ matrix.example }}
+
+  stack:
+    name: Example on the stack (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: sdkts-ex
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every example folder (IT-EXM-001 checks this list against examples/).
+        example:
+          - basics
+          - end-to-end/strands-observability-agent
+          - evals/native
+          - github-action
+          - tracing/anthropic
+          - tracing/bedrock
+          - tracing/langgraph
+          - tracing/openai
+          - tracing/openai-agents
+          - tracing/strands
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Start OpenSearch, Data Prepper and the OTel Collector
+        run: docker compose -p sdkts-ex -f integration/docker-compose.yml up -d --wait --wait-timeout 300
+
+      - name: Build and pack the SDK from this checkout
+        run: |
+          pnpm build
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          echo "SDK_TGZ=$(ls "$RUNNER_TEMP"/*.tgz)" >> "$GITHUB_ENV"
+
+      - name: Install the example on its own, with this SDK
+        if: matrix.example != 'basics'
+        working-directory: examples/${{ matrix.example }}
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund "$SDK_TGZ"
+
+      - name: Install tsx for the basics (they run on the repository's dependencies)
+        if: matrix.example == 'basics'
+        run: npm install --global tsx@4
+
+      - name: Run the example against the stack
+        run: pnpm vitest run --config vitest.integration.config.ts integration/examples.test.ts
+        env:
+          EXAMPLE: ${{ matrix.example }}
+
+      # The composite action itself, with the SDK from this checkout (its install input).
+      - name: Run the composite action against the stack
+        if: matrix.example == 'github-action'
+        id: action
+        uses: ./examples/github-action
+        with:
+          suite: sample_suite.ts:suite
+          working-directory: examples/github-action
+          install: ${{ env.SDK_TGZ }}
+          endpoint: http://127.0.0.1:39318
+          service-name: agent-evals-ci-action-ts
+          dashboards-url: http://localhost:5601
+          fail-on-regression: contains_expected=0.75
+
+      - name: Check the action's outputs
+        if: matrix.example == 'github-action'
+        env:
+          RUN_ID: ${{ steps.action.outputs.run-id }}
+          RUN_URL: ${{ steps.action.outputs.run-url }}
+        run: |
+          [[ "$RUN_ID" == run_* ]] || { echo "no run-id output: '$RUN_ID'"; exit 1; }
+          [[ "$RUN_URL" == "http://localhost:5601/app/agentTraces/evaluations#/runs/$RUN_ID" ]] || { echo "unexpected run-url: '$RUN_URL'"; exit 1; }
+
+      - name: Run the composite action with a gate the sample suite misses
+        if: matrix.example == 'github-action'
+        id: gated
+        continue-on-error: true
+        uses: ./examples/github-action
+        with:
+          suite: sample_suite.ts:suite
+          working-directory: examples/github-action
+          install: ${{ env.SDK_TGZ }}
+          endpoint: http://127.0.0.1:39318
+          service-name: agent-evals-ci-action-ts
+          fail-on-regression: contains_expected=1.0
+
+      - name: Check that the gate failed the action
+        if: matrix.example == 'github-action' && steps.gated.outcome != 'failure'
+        run: |
+          echo "contains_expected=1.0 did not fail the action (outcome: ${{ steps.gated.outcome }})"
+          exit 1
+
+      - name: Stack logs
+        if: failure()
+        run: docker compose -p sdkts-ex -f integration/docker-compose.yml logs --no-color --tail 300
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -p sdkts-ex -f integration/docker-compose.yml down -v

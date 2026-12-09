@@ -5,8 +5,9 @@
 
 import { SpanStatusCode, context, trace, type HrTime } from '@opentelemetry/api';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
-import { Resource } from '@opentelemetry/resources';
-import { BasicTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import { BasicTracerProvider } from '../src/provider.js';
+import { SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OpenSearchTraceRetriever, type ListSpansOptions } from '../src/index.js';
 import { OPENSEARCH_URL, OTLP_HTTP_URL, spansOf, unique, waitFor } from './helpers.js';
@@ -19,9 +20,9 @@ const ids: Record<string, string> = {};
 
 beforeAll(async () => {
   provider = new BasicTracerProvider({
-    resource: new Resource({ 'service.name': SERVICE, 'deployment.environment.name': ENV }),
+    resource: resourceFromAttributes({ 'service.name': SERVICE, 'deployment.environment.name': ENV }),
   });
-  provider.addSpanProcessor(new SimpleSpanProcessor(new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` })));
+  provider.addSpanProcessor(new SimpleSpanProcessor({ exporter: new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` }) }));
   const tracer = provider.getTracer('it-filters');
   const base = Math.floor(Date.now() / 1000) - 30;
   const at = (ms: number): HrTime => [base + Math.floor(ms / 1000), (ms % 1000) * 1_000_000];

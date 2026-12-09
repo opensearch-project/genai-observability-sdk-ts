@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright OpenSearch Contributors
+
+name: "OpenSearch agent evaluation (TypeScript)"
+description: >-
+  Run an evaluate() or Benchmark suite with the OpenSearch GenAI Observability SDK for
+  TypeScript, send traces and evaluation events to OTLP endpoints, link the run in OpenSearch
+  Dashboards, and optionally fail on a score regression.
+
+inputs:
+  suite:
+    description: "Suite function: path/to/file.ts:function (relative to working-directory) or package:function. It must return (or resolve to) the BenchmarkResult of evaluate() or a Benchmark, or a list of them."
+    required: true
+  endpoint:
+    description: "OTLP base URL for traces and logs, for example http://collector:4318 (/v1/traces and /v1/logs are appended)"
+    required: false
+    default: ""
+  traces-endpoint:
+    description: "Full OTLP traces URL (overrides endpoint), for example https://<traces-pipeline>.<region>.osis.amazonaws.com/v1/traces"
+    required: false
+    default: ""
+  logs-endpoint:
+    description: "Full OTLP logs URL for evaluation events (overrides endpoint), for example https://<logs-pipeline>.<region>.osis.amazonaws.com/v1/logs"
+    required: false
+    default: ""
+  aws-region:
+    description: "AWS region. When set, traces and logs requests are signed with SigV4 (credentials from the environment, for example aws-actions/configure-aws-credentials)."
+    required: false
+    default: ""
+  aws-service:
+    description: "SigV4 service name: osis (OpenSearch Ingestion) or es"
+    required: false
+    default: "osis"
+  service-name:
+    description: "service.name resource attribute for the run"
+    required: false
+    default: "agent-evals-ci"
+  dashboards-url:
+    description: "OpenSearch Dashboards base URL, used for the run link"
+    required: false
+    default: ""
+  fail-on-regression:
+    description: "Fail the job on an evaluation mean, by evaluation name (gen_ai.evaluation.name): name=0.8 or name>=0.8 (at least), name<=12 (at most, for minimize scorers), comma or newline separated. Errored cases always fail the job."
+    required: false
+    default: ""
+  pass-threshold:
+    description: "For scores without a verdict only: counts as pass in the summary table when value >= this. Scores with a verdict (label, passed, defineScorer() threshold + direction) use it."
+    required: false
+    default: "0.5"
+  working-directory:
+    description: "Directory of the suite's package.json: its dependencies are installed there and the suite runs from it"
+    required: false
+    default: "."
+  install-dependencies:
+    description: "Install the dependencies of working-directory first (npm ci with a package-lock.json, else npm install). Set to false when an earlier step installed them (for example with pnpm or yarn)."
+    required: false
+    default: "true"
+  install:
+    description: >-
+      npm install spec(s) of the SDK, space separated, installed in working-directory (without
+      saving) after its dependencies: a version from npm, a git ref (for example
+      github:opensearch-project/genai-observability-sdk-ts#<full commit sha>; the SDK builds
+      itself on install), a local path or a .tgz.
+    required: false
+    default: "@opensearch-project/genai-observability-sdk-ts@latest"
+  node-version:
+    description: "Node.js version to set up (18.19+ or 20.6+)"
+    required: false
+    default: "20"
+
+outputs:
+  run-id:
+    description: "test.suite.run.id of the (first) run"
+    value: ${{ steps.run.outputs.run-id }}
+  run-url:
+    description: "Link to the run in OpenSearch Dashboards (when dashboards-url is set)"
+    value: ${{ steps.run.outputs.run-url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install the suite's dependencies and the SDK
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Inputs are passed as environment variables, never interpolated into the script.
+      env:
+        EVAL_INSTALL: ${{ inputs.install }}
+        EVAL_INSTALL_DEPENDENCIES: ${{ inputs.install-dependencies }}
+      run: |
+        if [ "$EVAL_INSTALL_DEPENDENCIES" = "true" ]; then
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          elif [ -f package.json ]; then
+            npm install --no-audit --no-fund
+          fi
+        fi
+        # shellcheck disable=SC2086 # word splitting is intended for multiple specs
+        npm install --no-save --no-audit --no-fund $EVAL_INSTALL
+
+    - name: Run evaluation suite
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        EVAL_SUITE: ${{ inputs.suite }}
+        EVAL_ENDPOINT: ${{ inputs.endpoint }}
+        EVAL_TRACES_ENDPOINT: ${{ inputs.traces-endpoint }}
+        EVAL_LOGS_ENDPOINT: ${{ inputs.logs-endpoint }}
+        EVAL_AWS_REGION: ${{ inputs.aws-region }}
+        EVAL_AWS_SERVICE: ${{ inputs.aws-service }}
+        EVAL_SERVICE_NAME: ${{ inputs.service-name }}
+        EVAL_DASHBOARDS_URL: ${{ inputs.dashboards-url }}
+        EVAL_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        EVAL_PASS_THRESHOLD: ${{ inputs.pass-threshold }}
+      # tsx runs the TypeScript runner and suite; the suite's own tsx is used when it has one.
+      run: npx --yes tsx@4 "$GITHUB_ACTION_PATH/run_suite.ts"

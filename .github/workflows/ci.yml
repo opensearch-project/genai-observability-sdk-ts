@@ -53,7 +53,10 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      # The build that pnpm install runs (prepare) needs Node 20: on Node 18 package managers skip
+      # the optional @aws-sdk/credential-providers (it needs Node 20), whose types the build
+      # checks. The tests do not use dist/, so Node 18 installs without scripts.
+      - run: pnpm install --frozen-lockfile ${{ matrix.node-version == 18 && '--ignore-scripts' || '' }}
       # Fails below 100% lines, branches, functions or statements of src/ (vitest.config.ts).
       - run: pnpm test:coverage
 
@@ -144,6 +147,45 @@ jobs:
           pnpm pack 2>&1
           ls -lh *.tgz
           tar tzf *.tgz | head -30
+
+  install-from-git:
+    # dist/ is not in git: an install from a git ref builds the package with its prepare script.
+    # Install this commit from the checkout, with no build before it, with npm and with pnpm,
+    # and load both entry points. A registry install runs no prepare (it gets the built tarball).
+    name: Install from a git ref
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - name: Install this commit from git with npm and with pnpm
+        run: |
+          test ! -e dist
+          spec="git+file://$GITHUB_WORKSPACE#$(git rev-parse HEAD)"
+          for pm in npm pnpm; do
+            dir="$RUNNER_TEMP/consumer-$pm"
+            mkdir -p "$dir"
+            echo '{"name":"consumer","version":"1.0.0","private":true,"type":"module"}' > "$dir/package.json"
+            if [ "$pm" = npm ]; then
+              (cd "$dir" && npm install --no-audit --no-fund "$spec")
+            else
+              (cd "$dir" && pnpm add "$spec")
+            fi
+            (cd "$dir" && node --input-type=module -e "
+              const m = await import('@opensearch-project/genai-observability-sdk-ts');
+              if (typeof m.evaluate !== 'function' || typeof m.Benchmark !== 'function') process.exit(1);")
+            (cd "$dir" && node -e "
+              const m = require('@opensearch-project/genai-observability-sdk-ts');
+              if (typeof m.evaluate !== 'function') process.exit(1);")
+            echo "$pm: installed and loaded $spec"
+          done
 
   dco-check:
     name: DCO Check

@@ -6,7 +6,7 @@
  * otel-v1-genai-evaluation*, parented to the agent root spans in otel-v1-apm-span-*.
  */
 
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   Benchmark,

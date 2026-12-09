@@ -192,7 +192,7 @@ describe('evaluate() with async scorers', () => {
     for (const name of ['chat judge', 'chat sync judge']) {
       const judgeSpan = spans.find(s => s.name === name)!;
       expect(judgeSpan.spanContext().traceId).not.toBe(ci.spanContext().traceId);
-      expect(judgeSpan.parentSpanId).toBeUndefined();
+      expect(judgeSpan.parentSpanContext?.spanId).toBeUndefined();
     }
   });
 

@@ -12,7 +12,9 @@ import { logs } from '@opentelemetry/api-logs';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Op, register, score, withObserve, type RegisterOptions } from '../src/index.js';
 import { getSdkLoggerProvider, setSdkLoggerProvider } from '../src/logs.js';
@@ -189,7 +191,7 @@ describe('register() from code', () => {
     const resource = memory.getFinishedLogRecords()[0].resource;
     expect(resource.getRawAttributes()).toEqual([['service.name', service], ['service.version', '2.0.0']]);
     expect(resource.merge(null)).toBe(resource);
-    expect(resource.merge({ attributes: { 'deployment.environment': 'it' } } as never).attributes).toEqual({
+    expect(resource.merge(resourceFromAttributes({ 'deployment.environment': 'it' })).attributes).toEqual({
       'service.name': service,
       'service.version': '2.0.0',
       'deployment.environment': 'it',
@@ -330,7 +332,6 @@ describe('several register() calls', () => {
 const REJECTED: Array<[string, RegisterOptions, Record<string, string>, RegExp]> = [
   ['protocol http/json', { protocol: 'http/json' as never }, {}, /"http\/json" is not supported/],
   ['an unknown protocol', { protocol: 'smoke-signals' as never }, {}, /protocol must be/],
-  ['OTEL_EXPORTER_OTLP_PROTOCOL=http/json', {}, { OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json' }, /OTEL_EXPORTER_OTLP_PROTOCOL="http\/json"/],
   ['sigv4 over gRPC', { endpoint: OTLP_GRPC_URL, protocol: 'grpc', sigv4: { region: 'us-east-1' } }, {}, /sigv4 signs OTLP\/HTTP/],
   ['sigv4 with logs over gRPC', { exporter: new InMemorySpanExporter(), logsEndpoint: 'grpc://127.0.0.1:1', sigv4: { region: 'us-east-1' } }, {}, /logs resolved to gRPC/],
   ['endpoint ending in /v1/traces', { endpoint: `${OTLP_HTTP_URL}/v1/traces` }, {}, /ends in \/v1\/traces/],

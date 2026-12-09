@@ -2,7 +2,7 @@
 // Copyright OpenSearch Contributors
 
 import { createContextKey, trace, type Context, type SpanContext } from '@opentelemetry/api';
-import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-base';
+import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace';
 import { AGENT_NAME_KEY, AGENT_VERSION_KEY, ensureContextManager, spanAttributes } from './internal.js';
 
 /**
@@ -108,10 +108,11 @@ function hasLocalParent(parent: string | undefined, parentContext: Context | und
  * every span is a root, so a lone case stamps all of them and uses the first
  * one as the trace context.
  *
- * register() installs it. evaluate() also adds it to the global
- * BasicTracerProvider (OTel JS 1.x) when missing. With a provider that cannot
- * take processors after construction (OTel JS 2.x), pass it yourself:
- * `new BasicTracerProvider({ spanProcessors: [new TestCaseSpanProcessor(), ...] })`.
+ * register() installs it. evaluate() also adds it to a global tracer provider
+ * with addSpanProcessor() (the one register() returns, or an OTel JS 1.x
+ * BasicTracerProvider) when missing. With a provider that takes processors only
+ * at construction (the OTel JS 2.x TracerProvider), pass it yourself:
+ * `new TracerProvider({ spanProcessors: [new TestCaseSpanProcessor(), ...] })`.
  */
 export class TestCaseSpanProcessor implements SpanProcessor {
   onStart(span: Span, parentContext: Context): void {
@@ -161,7 +162,17 @@ let missingWarned = false;
 
 interface ProcessorHost {
   addSpanProcessor(processor: SpanProcessor): void;
+  /** OTel JS 1.x BasicTracerProvider. */
   _registeredSpanProcessors?: SpanProcessor[];
+  /** OTel JS 2.x TracerProvider: a MultiSpanProcessor of the processors it was built with. */
+  _activeSpanProcessor?: { _spanProcessors?: SpanProcessor[] };
+}
+
+/** The span processors a provider was built or extended with, as far as they can be read. */
+function processorsOf(host: Partial<ProcessorHost>): SpanProcessor[] {
+  const direct = host._registeredSpanProcessors ?? host._activeSpanProcessor?._spanProcessors ?? [];
+  // The provider register() returns keeps its processors in one composite (src/provider.ts).
+  return direct.flatMap((p) => [p, ...((p as { processors?: SpanProcessor[] }).processors ?? [])]);
 }
 
 /** @internal Add a TestCaseSpanProcessor to `provider` once. Returns false if it cannot. */
@@ -169,7 +180,7 @@ export function installTestCaseProcessor(provider: unknown): boolean {
   if (!provider || typeof provider !== 'object') return false;
   if (instrumented.has(provider)) return true;
   const host = provider as Partial<ProcessorHost>;
-  if (host._registeredSpanProcessors?.some(p => p instanceof TestCaseSpanProcessor)) {
+  if (processorsOf(host).some(p => p instanceof TestCaseSpanProcessor)) {
     instrumented.add(provider);
     return true;
   }

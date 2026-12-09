@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright OpenSearch Contributors
 
+import { decodeOtlp } from './helpers/otlp_proto.js';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { BasicTracerProvider, InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { logs } from '@opentelemetry/api-logs';
 import { trace } from '@opentelemetry/api';
 import {
@@ -31,29 +34,16 @@ import {
   DEFAULT_LOGS_ENDPOINT,
 } from '../src/register.js';
 import { score } from '../src/score.js';
-import { resolveAgent, setAgentDefaults } from '../src/internal.js';
+import { resetWarnedKeys, resolveAgent, setAgentDefaults } from '../src/internal.js';
 import { getSdkLoggerProvider, setSdkLoggerProvider } from '../src/logs.js';
 import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter } from '../src/exporters.js';
-import { createRequire } from 'module';
 
-// Independent OTLP decoder (as in exporters.test.ts): the protobufjs root of the otlp-transformer.
 // Each test's global register() is a first one: OpenTelemetry keeps the first global otherwise.
 afterEach(() => {
   trace.disable();
 });
 
-const otlpRoot = createRequire(createRequire(import.meta.url).resolve('@opentelemetry/exporter-trace-otlp-proto'))(
-  '@opentelemetry/otlp-transformer/build/src/generated/root',
-) as {
-  opentelemetry: { proto: { collector: { logs: { v1: { ExportLogsServiceRequest: {
-    decode(buf: Uint8Array): unknown;
-    toObject(msg: unknown, opts: Record<string, unknown>): Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-  } } } } } };
-};
-const decodeLogs = (body: Uint8Array) => {
-  const type = otlpRoot.opentelemetry.proto.collector.logs.v1.ExportLogsServiceRequest;
-  return type.toObject(type.decode(body), { longs: Number, bytes: String, defaults: false });
-};
+const decodeLogs = (body: Uint8Array) => decodeOtlp('logs', body);
 
 describe('default endpoints', () => {
   it('UT-REG-022 are the OTel standard localhost:4318 (HTTP) and localhost:4317 (gRPC)', () => {
@@ -442,6 +432,48 @@ describe('resolveSignalEndpoint', () => {
     expect(resolveSignalEndpoint('logs', {})).toEqual({ url: 'http://c:4317/v1/logs', protocol: 'http' });
   });
 
+  it('UT-REG-046 OTEL_EXPORTER_OTLP_PROTOCOL=http/json warns once and exports over http/protobuf', async () => {
+    resetWarnedKeys();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json';
+    expect(await createSpanExporter({})).toBeInstanceOf(HttpTraceExporter);
+    expect(await createLogExporter({})).toBeInstanceOf(OTLPLogExporter);
+    expect(resolveSignalEndpoint('traces', {})).toEqual({ url: 'http://localhost:4318/v1/traces', protocol: 'http' });
+    const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(warnings).toEqual([expect.stringContaining('ignoring OTEL_EXPORTER_OTLP_PROTOCOL="http/json"')]);
+    warnSpy.mockRestore();
+  });
+
+  it('UT-REG-047 an unknown protocol env value warns once and falls back to http/protobuf', async () => {
+    resetWarnedKeys();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = 'smoke-signals';
+    expect(await createLogExporter({})).toBeInstanceOf(OTLPLogExporter);
+    expect(resolveSignalEndpoint('logs', {})).toEqual({ url: 'http://localhost:4318/v1/logs', protocol: 'http' });
+    const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(warnings).toEqual([expect.stringContaining('ignoring OTEL_EXPORTER_OTLP_LOGS_PROTOCOL="smoke-signals"')]);
+    warnSpy.mockRestore();
+  });
+
+  it('UT-REG-048 the per-signal protocol env var overrides the general one', async () => {
+    resetWarnedKeys();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json';
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'grpc';
+    expect(await createSpanExporter({})).toBeInstanceOf(GrpcTraceExporter);
+    expect(warnSpy).not.toHaveBeenCalled();
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'grpc';
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/protobuf';
+    expect(await createSpanExporter({})).toBeInstanceOf(HttpTraceExporter);
+    expect(await createLogExporter({})).toBeInstanceOf(GrpcLogExporter);
+    // An unsupported per-signal value is ignored, so the general one applies.
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/json';
+    expect(await createSpanExporter({})).toBeInstanceOf(GrpcTraceExporter);
+    const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(warnings).toEqual([expect.stringContaining('ignoring OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/json"')]);
+    warnSpy.mockRestore();
+  });
+
   it('UT-REG-027 warns on an unknown protocol value and falls through', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'carrier-pigeon';
@@ -645,12 +677,12 @@ describe('register - exporters', () => {
     expect(resolveSignalEndpoint('logs', {}).protocol).toBe('http');
   });
 
-  it('UT-REG-005 protocol "http/json" is rejected, as an option or env value', () => {
+  it('UT-REG-005 protocol "http/json" passed in code throws', async () => {
     expect(() => resolveSignalEndpoint('traces', { protocol: 'http/json' as never })).toThrow(
       /protocol="http\/json" is not supported.*corrupting/,
     );
-    process.env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = 'http/json';
-    expect(() => resolveSignalEndpoint('logs', {})).toThrow(/OTEL_EXPORTER_OTLP_LOGS_PROTOCOL="http\/json"/);
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'grpc';
+    await expect(createSpanExporter({ protocol: 'http/json' as never })).rejects.toThrow(/protocol="http\/json"/);
   });
 
   it('UT-REG-005 register() rejects protocol "http/json"', async () => {
@@ -1004,7 +1036,7 @@ describe('register - logs pipeline for evaluation events', () => {
     const resource = logExporter.getFinishedLogRecords()[0].resource;
     expect(resource.getRawAttributes()).toContainEqual(['service.name', 'eval-svc']);
     expect(resource.merge(null)).toBe(resource);
-    const merged = resource.merge({ attributes: { 'service.name': 'other', 'deployment.environment': 'ci' } } as never);
+    const merged = resource.merge(resourceFromAttributes({ 'service.name': 'other', 'deployment.environment': 'ci' }));
     expect(merged.attributes).toMatchObject({ 'service.name': 'other', 'deployment.environment': 'ci' });
     expect(resource.attributes['service.name']).toBe('eval-svc');
     await provider.shutdown();
@@ -1101,6 +1133,27 @@ describe('register - logs pipeline for evaluation events', () => {
       autoInstrument: false,
     });
     expect(getSdkLoggerProvider()).toBeUndefined();
+    await provider.shutdown();
+  });
+});
+
+describe('register() with batch: false (OTel JS 2.x SimpleSpanProcessor)', () => {
+  it('UT-REG-019 forceFlush() resolves after a failed span export, as with OTel JS 1.x; a failing exporter flush rejects', async () => {
+    let flushError: Error | undefined;
+    const failing = {
+      export: (_spans: unknown, done: (r: { code: number; error?: Error }) => void) => done({ code: 1, error: new Error('export refused') }),
+      shutdown: async () => {},
+      forceFlush: async () => {
+        if (flushError) throw flushError;
+      },
+    };
+    const provider = await register({ exporter: failing, batch: false, setGlobal: false, logs: false, autoInstrument: false });
+    provider.getTracer('t').startSpan('s').end();
+    await expect(provider.forceFlush()).resolves.toBeUndefined();
+    flushError = new Error('flush failed');
+    // TracerProvider.forceFlush() rejects with the processors' errors (OTel JS 1.x and 2.x).
+    await expect(provider.forceFlush()).rejects.toEqual([expect.objectContaining({ message: 'flush failed' })]);
+    flushError = undefined;
     await provider.shutdown();
   });
 });

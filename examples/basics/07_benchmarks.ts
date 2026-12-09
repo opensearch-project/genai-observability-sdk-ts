@@ -59,7 +59,8 @@ bench.log({
 const summary = bench.close();
 console.log(`\nBenchmark: ${summary.benchmarkName}`);
 console.log(`Run ID: ${summary.runId}`);
-console.log(`Cases: ${summary.totalCases}, Errors: ${summary.errorCount}`);
+// Scores without a threshold or label carry no verdict: such a case is "scored", not "pass".
+console.log(`Cases: ${summary.totalCases}, Scored: ${summary.scoredCount}, Errors: ${summary.errorCount}`);
 
 // 2. Linking benchmark cases to production traces
 const bench2 = new Benchmark('production-eval');
@@ -117,7 +118,10 @@ const evalResult = evaluate({
 });
 
 console.log(`\nAutomated Evaluation: ${evalResult.summary.benchmarkName}`);
-console.log(`Total cases: ${evalResult.summary.totalCases}`);
+const { passCount, failCount, scoredCount, passRate } = evalResult.summary;
+console.log(`Total cases: ${evalResult.summary.totalCases}: ${passCount} pass, ${failCount} fail, ${scoredCount} scored`);
+// passRate is pass / (pass + fail), undefined when no case has a verdict.
+console.log(`Pass rate: ${passRate === undefined ? 'n/a (no verdicts)' : passRate}`);
 for (const c of evalResult.cases) {
   console.log(
     `  Case ${c.caseId.slice(0, 8)}: ${c.resultStatus} trace=${c.traceId} scores=${JSON.stringify(c.scores)}`,

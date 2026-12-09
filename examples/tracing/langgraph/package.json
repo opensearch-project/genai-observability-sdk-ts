@@ -9,17 +9,17 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@langchain/aws": "^1.5.2",
-    "@langchain/core": "^1.4.1",
-    "@langchain/langgraph": "^1.7.4",
+    "@langchain/aws": "^1.5.3",
+    "@langchain/core": "^1.5.2",
+    "@langchain/langgraph": "^1.7.7",
     "@opensearch-project/genai-observability-sdk-ts": "^0.2.0",
     "@opentelemetry/api": "~1.9.0",
-    "zod": "^4.5.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^20.17.0",
-    "tsx": "^4.19.0",
-    "typescript": "^5.7.0"
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
   },
   "overrides": {
     "@opentelemetry/api": "~1.9.0"

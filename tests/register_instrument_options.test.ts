@@ -3,7 +3,8 @@
 
 // No tests/setup.ts. Own file: instrumentations are process-wide.
 import { describe, it, expect, afterEach } from 'vitest';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import {
   register,
   instrumentationsFor,

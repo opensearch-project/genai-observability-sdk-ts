@@ -10,7 +10,7 @@
  */
 
 import { context, createContextKey, propagation, type Baggage, type Context } from '@opentelemetry/api';
-import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-base';
+import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace';
 import { AGENT_VERSION_KEY } from './internal.js';
 
 /** `gen_ai.conversation.id`: the session (conversation) of a span. */

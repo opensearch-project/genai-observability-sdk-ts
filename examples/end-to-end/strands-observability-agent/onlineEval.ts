@@ -71,14 +71,15 @@ export function knownServicesCheck(question: string, answer: string, live: Set<s
 }
 
 async function onePass(minutes: number, sampleRate: number, maxTraces: number): Promise<number> {
-  const since = new Date(Date.now() - minutes * 60_000);
-  // The filters below run after maxResults: one offline run adds about 24 roots (agent cases
-  // and judge calls) to this service, so keep the page large.
-  const all = await retriever.listRootSpans({ services: [SERVICE_NAME], since, maxResults: 1000 });
-  // This agent's runs only, and not the offline eval runs (their root spans carry
-  // test.suite.run.id, and they are scored by offlineEval.ts).
-  const attrsOf = (r: (typeof all)[number]) => (r.raw.attributes ?? {}) as Record<string, unknown>;
-  const roots = all.filter((r) => r.agentName === AGENT_NAME && !('test.suite.run.id' in attrsOf(r)));
+  // This agent's online runs, filtered on the server: offline evaluate() runs (their root spans
+  // carry test.suite.run.id; offlineEval.ts scores them) are left out by default, and agentName
+  // leaves out the judge's chat spans.
+  const roots = await retriever.listRootSpans({
+    services: [SERVICE_NAME],
+    agentName: AGENT_NAME,
+    fromTime: new Date(Date.now() - minutes * 60_000),
+    maxResults: 1000,
+  });
   // Only this job's own results count: a trace scored by another evaluator is still judged.
   const done = await retriever.findEvaluatedTraceIds(roots.map((r) => r.traceId), { evaluator: JUDGE_NAME });
   const todo = roots.filter((r) => !done.has(r.traceId));
@@ -91,7 +92,6 @@ async function onePass(minutes: number, sampleRate: number, maxTraces: number): 
   for (const root of sampled) {
     const question = root.inputMessages[0]?.content ?? '';
     const answer = root.outputMessages.at(-1)?.content ?? '';
-    const version = attrsOf(root)['gen_ai.agent.version'];
     if (!question || !answer) {
       console.log(`  ${root.traceId}: no input / output messages, skipped`);
       continue;
@@ -100,7 +100,7 @@ async function onePass(minutes: number, sampleRate: number, maxTraces: number): 
       traceId: root.traceId,
       spanId: root.spanId,
       agentName: AGENT_NAME,
-      agentVersion: version === undefined ? undefined : String(version),
+      agentVersion: root.agentVersion || undefined,
     };
     let verdict;
     try {

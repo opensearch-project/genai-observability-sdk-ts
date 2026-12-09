@@ -3,7 +3,7 @@
 
 /** register({ protocol: 'grpc' }) -> OTLP/gRPC -> Collector -> Data Prepper -> OpenSearch. */
 
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { observe, Op, OpenSearchTraceRetriever, register, score } from '../src/index.js';
 import { attrs, OPENSEARCH_URL, OTLP_GRPC_URL, resultsOf, unique, waitFor } from './helpers.js';

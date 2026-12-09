@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright OpenSearch Contributors
+#
+# Sample workflow: copy to .github/workflows/agent-evals.yml in your repository, and this folder
+# (action.yml, run_suite.ts, package.json) to .github/actions/agent-evals. It runs your
+# evaluate() suite on every pull request, sends traces and evaluation events to OpenSearch
+# Ingestion (two pipelines, SigV4), writes a job summary with a link to the run, and fails if a
+# score regresses.
+
+name: Agent evals
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC for aws-actions/configure-aws-credentials
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: AWS credentials for OSIS
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.EVALS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Run evals
+        id: evals
+        # The copy of this folder in your repository. To use it from this repository instead, write
+        # opensearch-project/genai-observability-sdk-ts/examples/github-action@<full commit SHA>:
+        # a commit SHA, not a branch, because this job holds AWS credentials.
+        uses: ./.github/actions/agent-evals
+        with:
+          suite: evals/suite.ts:suite
+          traces-endpoint: ${{ secrets.OSIS_TRACES_ENDPOINT }} # https://<traces-pipeline>/v1/traces
+          logs-endpoint: ${{ secrets.OSIS_LOGS_ENDPOINT }} # https://<logs-pipeline>/v1/logs
+          aws-region: us-east-1
+          aws-service: osis
+          service-name: my-agent-ci
+          dashboards-url: ${{ vars.OPENSEARCH_DASHBOARDS_URL }}
+          fail-on-regression: |
+            contains_expected=0.75
+            answer_length=0.5
+
+      - name: Print run link
+        if: always()
+        env:
+          RUN_URL: ${{ steps.evals.outputs.run-url }}
+        run: echo "Evaluation run: $RUN_URL"

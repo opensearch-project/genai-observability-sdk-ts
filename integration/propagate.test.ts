@@ -8,7 +8,7 @@
  */
 
 import { context, propagation, ROOT_CONTEXT, SpanKind } from '@opentelemetry/api';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { enrich, observe, Op, OpenSearchTraceRetriever, propagateAttributes, register, SESSION_ID_KEY, USER_ID_KEY } from '../src/index.js';
 import { attrs, OPENSEARCH_URL, OTLP_HTTP_URL, spansOf, unique, waitFor } from './helpers.js';

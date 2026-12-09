@@ -43,7 +43,7 @@ describe('Benchmark.case() (ts#105)', () => {
     const summary = bench.close();
 
     const root = span('invoke_agent q1');
-    expect(root.parentSpanId).toBeUndefined();
+    expect(root.parentSpanContext?.spanId).toBeUndefined();
     expect(root.attributes).toMatchObject({
       'test.suite.name': 'suite',
       'test.suite.run.id': bench.runId,
@@ -97,7 +97,7 @@ describe('Benchmark.case() (ts#105)', () => {
     });
     bench.close();
     const root = span('invoke_agent q1');
-    expect(root.parentSpanId).toBeUndefined();
+    expect(root.parentSpanContext?.spanId).toBeUndefined();
     expect(root.spanContext().traceId).not.toBe(span('caller').spanContext().traceId);
     expect(span('caller').attributes['test.case.id']).toBeUndefined();
   });

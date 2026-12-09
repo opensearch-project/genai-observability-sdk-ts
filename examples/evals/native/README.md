@@ -56,11 +56,13 @@ OPENSEARCH_PASSWORD=<password> AWS_PROFILE=<profile> npx tsx online.ts
 
 `online.ts` uses `OpenSearchTraceRetriever`:
 
-1. `listRootSpans({ services, since })`: agent root spans of the last hour, with their
-   input and output messages.
+1. `listRootSpans({ services, agentName, fromTime })`: this agent's root spans of the last
+   hour, with their input and output messages. The filters run on the server; offline
+   `evaluate()` runs (`test.suite.run.id`) are left out by default. Reads go through PPL, the
+   default (`queryLanguage: 'dsl'` for a cluster without the SQL plugin).
 2. `findEvaluatedTraceIds(ids, { evaluator: 'travel_plan_judge' })`: skip traces this judge
    already scored (offline cases are scored already, so only new traffic is judged).
-3. `getTraces(traceId)`: the tool spans, passed to the judge as ground truth.
+3. `getTrace(traceId)`: the whole trace; its tool spans are passed to the judge as ground truth.
 4. `score({ traceId, spanId, ... })`: `plan_quality` and `uses_tool_data` on the agent's root
    span. Online results have no `test.suite.run.id`; they show on the trace in Agent Traces.
 

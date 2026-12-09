@@ -10,7 +10,8 @@
 
 import { observe, withObserve, Op, enrich, register } from '../../src/index.js';
 
-await register({
+// OTLP endpoint: OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318.
+const provider = await register({
   serviceName: 'async-tracing-example',
   batch: false,
   autoInstrument: false,
@@ -84,4 +85,6 @@ const asyncResult = await withObserve('async-pipeline', async (span) => {
 
 console.log('Async pipeline result:', asyncResult);
 
+// Send the spans before the process exits.
+await provider.shutdown();
 console.log('Done! All async traces have been created.');

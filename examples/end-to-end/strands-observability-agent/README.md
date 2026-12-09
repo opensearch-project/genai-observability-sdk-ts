@@ -48,19 +48,19 @@ cd examples/end-to-end/strands-observability-agent
 npm install
 
 export OPENSEARCH_URL=https://localhost:9200
-export OPENSEARCH_USERNAME=admin
+export OPENSEARCH_USER=admin
 export OPENSEARCH_PASSWORD='<from observability-stack/.env>'   # single quotes: it has symbols
 export AWS_REGION=us-west-2                                    # plus your AWS credentials / AWS_PROFILE
 ```
 
 `package.json` keeps a single `@opentelemetry/api` (an `overrides` entry): two copies of the OTel API in one process cannot share the global tracer provider, and the spans are then silently dropped. `.npmrc` sets `legacy-peer-deps`: `@strands-agents/sdk` declares optional peers on OpenTelemetry JS 2.x, which only its own telemetry setup uses (this example does not call it), while the SDK is on 1.x. With that flag npm does not install peers, so `package.json` lists the one Strands needs (`@modelcontextprotocol/client`).
 
-To try an unreleased SDK from a clone of this repository, build and pack it (`pnpm install && pnpm build && npm pack` in the repository root) and `npm install --no-save ../../../opensearch-project-genai-observability-sdk-ts-<version>.tgz` here.
+To try an unreleased SDK, install a commit of it here: `npm install --no-save github:opensearch-project/genai-observability-sdk-ts#<full commit sha>` (the package builds itself on install).
 
 | Env var | Default | Meaning |
 |---|---|---|
 | `OPENSEARCH_URL` | `https://localhost:9200` | The cluster the agent reads, and the online evaluator samples from |
-| `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth |
+| `OPENSEARCH_USER` / `OPENSEARCH_PASSWORD` | `admin` / none | Basic auth (`OPENSEARCH_USERNAME` is read too) |
 | `OPENSEARCH_VERIFY_CERTS` | `false` for localhost, else `true` | TLS verification (the local stack is self-signed) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Where traces and evaluation events go (`register()` defaults) |
 | `MODEL_PROVIDER` | `bedrock` | `bedrock`, `openai` or `anthropic` (Strands model providers) |

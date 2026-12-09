@@ -9,7 +9,7 @@
  */
 
 import { createServer, request as httpRequest } from 'node:http';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { context, trace, type HrTime } from '@opentelemetry/api';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OpenSearchTraceRetriever, register, score, type SpanRecord } from '../src/index.js';

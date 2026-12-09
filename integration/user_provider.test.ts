@@ -13,9 +13,10 @@ import { logs } from '@opentelemetry/api-logs';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
-import { Resource } from '@opentelemetry/resources';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { BatchLogRecordProcessor, LoggerProvider } from '@opentelemetry/sdk-logs';
-import { BasicTracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { BatchSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   Benchmark,
@@ -35,8 +36,8 @@ let loggerProvider: LoggerProvider;
 
 beforeAll(() => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-  tracerProvider = new BasicTracerProvider({ resource: new Resource({ 'service.name': SERVICE }) });
-  tracerProvider.addSpanProcessor(new BatchSpanProcessor(new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` })));
+  tracerProvider = new BasicTracerProvider({ resource: resourceFromAttributes({ 'service.name': SERVICE }) });
+  tracerProvider.addSpanProcessor(new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` }) }));
   tracerProvider.register();
   // The logs SDK (0.2xx) takes a 2.x resource; the default one is enough here, results are
   // found by suite name.
@@ -93,14 +94,20 @@ describe('a provider the application set up', () => {
   });
 
   it('IT-RUN-006 a provider the app built with a TestCaseSpanProcessor is used as is', async () => {
-    const own = new BasicTracerProvider({ resource: new Resource({ 'service.name': SERVICE }) });
-    own.addSpanProcessor(new TestCaseSpanProcessor());
-    own.addSpanProcessor(new BatchSpanProcessor(new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` })));
+    // An OTel JS 2.x provider takes its processors at construction.
+    const own = new TracerProvider({
+      resource: resourceFromAttributes({ 'service.name': SERVICE }),
+      spanProcessors: [
+        new TestCaseSpanProcessor(),
+        new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: `${OTLP_HTTP_URL}/v1/traces` }) }),
+      ],
+    });
     trace.disable();
-    own.register();
+    trace.setGlobalTracerProvider(own);
     try {
       const result = await evaluate({ name: 'suite-own', task: (q) => agent('agent_own')(String(q)), data: [{ input: 'q', caseId: 'own1' }], scores: [] });
-      const processors = (own as unknown as { _registeredSpanProcessors: unknown[] })._registeredSpanProcessors;
+      const processors = (own as unknown as { _activeSpanProcessor: { _spanProcessors: unknown[] } })._activeSpanProcessor
+        ._spanProcessors;
       expect(processors.filter((p) => p instanceof TestCaseSpanProcessor)).toHaveLength(1);
       await own.forceFlush();
       const spans = await waitFor(

@@ -9,7 +9,7 @@
  */
 
 import { context, ROOT_CONTEXT, trace, TraceFlags } from '@opentelemetry/api';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Benchmark, enrich, evaluate, observe, Op, register, score } from '../src/index.js';
 import { normalizeSpanId, normalizeTraceId, resetWarnedKeys, resolveAgent } from '../src/internal.js';

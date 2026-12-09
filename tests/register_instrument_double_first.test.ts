@@ -5,11 +5,8 @@
 // only after both instrumentations are registered.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import {
-  BasicTracerProvider,
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-} from '@opentelemetry/sdk-trace-base';
+import { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import { OpenAIInstrumentation } from '@opentelemetry/instrumentation-openai';
 import { register } from '../src/register.js';
@@ -26,7 +23,7 @@ describe('register() and an OpenAIInstrumentation the app registers itself', () 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const appExporter = new InMemorySpanExporter();
     const appProvider = new BasicTracerProvider();
-    appProvider.addSpanProcessor(new SimpleSpanProcessor(appExporter));
+    appProvider.addSpanProcessor(new SimpleSpanProcessor({ exporter: appExporter }));
     registerInstrumentations({ instrumentations: [new OpenAIInstrumentation()], tracerProvider: appProvider });
 
     const ours = new InMemorySpanExporter();

@@ -319,7 +319,7 @@ describe('evaluate (default: events, no harness spans)', () => {
     expect(roots).toHaveLength(2);
     expect(spans).toHaveLength(4);
     expect(roots[0].spanContext().traceId).not.toBe(roots[1].spanContext().traceId);
-    for (const r of roots) expect(r.parentSpanId).toBeUndefined();
+    for (const r of roots) expect(r.parentSpanContext).toBeUndefined();
     spy.mockRestore();
   });
 
@@ -350,7 +350,7 @@ describe('evaluate (default: events, no harness spans)', () => {
       caller.end();
     });
     const root = getFinishedSpans().find(s => s.name === 'invoke_agent mock')!;
-    expect(root.parentSpanId).toBeUndefined();
+    expect(root.parentSpanContext).toBeUndefined();
     spy.mockRestore();
   });
 
@@ -829,18 +829,30 @@ describe('evaluation result scope', () => {
 describe('TestCaseSpanProcessor installation', () => {
   it('UT-EVL-013 register() installs it once on its provider', async () => {
     const { register } = await import('../src/register.js');
-    const { InMemorySpanExporter } = await import('@opentelemetry/sdk-trace-base');
+    const { InMemorySpanExporter } = await import('@opentelemetry/sdk-trace');
     const provider = await register({
       exporter: new InMemorySpanExporter(),
       setGlobal: false,
       logs: false,
       autoInstrument: false,
     });
-    const processors = (provider as unknown as { _registeredSpanProcessors: unknown[] })._registeredSpanProcessors;
+    const processors = (provider.getActiveSpanProcessor() as unknown as { processors: unknown[] }).processors;
     expect(processors.filter(p => p instanceof TestCaseSpanProcessor)).toHaveLength(1);
     expect(installTestCaseProcessor(provider)).toBe(true);
     expect(processors.filter(p => p instanceof TestCaseSpanProcessor)).toHaveLength(1);
     await provider.shutdown();
+  });
+
+  it('UT-EVL-013 finds a TestCaseSpanProcessor a provider was built with (OTel JS 1.x or 2.x)', async () => {
+    const { TracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = await import('@opentelemetry/sdk-trace');
+    const built = new TracerProvider({
+      spanProcessors: [new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), new TestCaseSpanProcessor()],
+    });
+    expect(installTestCaseProcessor(built)).toBe(true);
+    expect(installTestCaseProcessor(new TracerProvider())).toBe(false);
+    const legacy = { _registeredSpanProcessors: [new TestCaseSpanProcessor()], addSpanProcessor: vi.fn() };
+    expect(installTestCaseProcessor(legacy)).toBe(true);
+    expect(legacy.addSpanProcessor).not.toHaveBeenCalled();
   });
 
   it('UT-EVL-013 does not stamp spans when no case is running', () => {
@@ -1400,5 +1412,33 @@ describe('scored: a case with scores but no verdict (ts#116)', () => {
   it('UT-BEN-003 rejects an unknown explicit status and names scored among the valid ones', () => {
     const bm = new Benchmark('bad-status');
     expect(() => bm.log({ caseId: 'x', status: 'passed' as never })).toThrow(/pass, fail, error, scored/);
+  });
+});
+
+describe('Benchmark cases', () => {
+  beforeEach(() => clearSpans());
+
+  it('UT-BEN-061 returns the logged results in log order as a new list, before and after close()', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const bench = new Benchmark('cases-accessor');
+    expect(bench.cases).toEqual([]);
+    bench.log({ caseId: 'c1', input: 'q1', output: 'a1', scores: [{ name: 'ok', value: 1, label: 'pass' }] });
+    bench.log({ caseId: 'c2', input: 'q2', scores: { plain: 0.3 } });
+    bench.log({ caseId: 'c3', input: 'q3', error: 'boom', errorType: 'TimeoutError' });
+    const before = bench.cases;
+    expect(before.map((c) => c.caseId)).toEqual(['c1', 'c2', 'c3']);
+    expect(before.map((c) => c.resultStatus)).toEqual(['pass', 'scored', 'error']);
+    expect(before[0].verdicts).toEqual({ ok: 'pass' });
+    expect(before[0].output).toBe('a1');
+    expect(before[2].errorType).toBe('TimeoutError');
+    // A new list: changing it does not change the run.
+    (before as unknown[]).length = 0;
+    expect(bench.cases).toHaveLength(3);
+    // close() still returns the summary only; the cases stay readable after it.
+    const summary = bench.close();
+    expect(summary.totalCases).toBe(3);
+    expect('cases' in summary).toBe(false);
+    expect(bench.cases.map((c) => c.caseId)).toEqual(['c1', 'c2', 'c3']);
+    vi.restoreAllMocks();
   });
 });

@@ -41,6 +41,7 @@ import {
 } from './internal.js';
 import { ciPipelineAttributes } from './cicd.js';
 import {
+  checkTimestamp,
   emitScore,
   labelVerdict,
   type JudgeContext,
@@ -120,6 +121,14 @@ export interface EvalScore {
   judgePromptName?: string;
   /** `gen_ai.prompt.version`: the version of the judge prompt. */
   judgePromptVersion?: string;
+  /**
+   * `error.type` when this score's evaluator failed (for example `"TimeoutError"` for a
+   * judge that timed out). The score is sent as an evaluator error result: `error.type`
+   * set, no value or label (`value`, `label` and `passed` are not checked), the explanation
+   * kept; the other scores of the case keep their values, and the case status is `error`.
+   * A blank or non-string `errorType` is rejected like any malformed score.
+   */
+  errorType?: string;
 }
 
 /** What a scorer declares about the evaluation it produces (see `defineScorer`). */
@@ -521,6 +530,7 @@ class LocalResultKeys {
     verdicts: Record<string, Verdict>,
   ): void {
     for (const s of scores) {
+      if (isScoreError(s)) continue; // an evaluator error result: no value, no verdict
       const v = verdictOf(s);
       if (s.value === undefined && v === undefined) continue;
       const key = this.key(s.name, evaluatorName(s.evaluator) ?? evaluator);
@@ -727,22 +737,25 @@ function identityAttributes(identity: CaseIdentity): Record<string, string> {
  * span (the agent run's root span or a caller-supplied span). With only a
  * trace id the score is trace-level; with neither the event has no trace
  * context. With `extra.errorType` every score is an evaluator error result:
- * `error.type`, no value and no label.
+ * `error.type`, no value and no label; so is a score with its own `errorType`. Either way the
+ * score's explanation is kept.
  */
 function emitCaseScores(
   scores: EvalScore[],
   identity: CaseIdentity,
   target: { traceId?: string; spanId?: string },
   metadata: Attributes,
-  extra: { evaluator?: string; evaluatorType?: EvaluatorType; errorType?: string } = {},
+  extra: { evaluator?: string; evaluatorType?: EvaluatorType; errorType?: string; timestamp?: Date } = {},
 ): void {
   // The expected output goes on results only, never on the agent's spans. The
   // agent identity is passed as score() options, not as extra attributes.
   const { [AGENT_NAME_KEY]: _name, [AGENT_VERSION_KEY]: _version, ...identityAttrs } =
     identityAttributes(identity);
   const testAttrs = { ...identityAttrs, ...identity.run, ...(identity.expected ?? {}) };
-  const errored = extra.errorType !== undefined;
   for (const s of scores) {
+    // The case-level error type wins over the score's own (EvalScore.errorType).
+    const errorType = extra.errorType ?? (isScoreError(s) ? s.errorType : undefined);
+    const errored = errorType !== undefined;
     // The log-level evaluator defaults go only on scores of that evaluator (see ownsScore).
     const own = ownsScore(s, extra.evaluator);
     const scoreMeta = s.metadata ? toAttributes(safeMetadata(s.metadata, `score:${s.name}`)) : {};
@@ -757,7 +770,8 @@ function emitCaseScores(
       threshold: s.threshold,
       evaluator: own && isUnsetEvaluator(s.evaluator) ? extra.evaluator : evaluatorName(s.evaluator),
       evaluatorType: own ? s.evaluatorType ?? extra.evaluatorType : s.evaluatorType,
-      errorType: extra.errorType,
+      errorType,
+      timestamp: extra.timestamp,
       judgeTraceId: s.judgeTraceId,
       ...judgeContextOf(s),
       agentName: identity.agent?.[AGENT_NAME_KEY],
@@ -919,15 +933,22 @@ export interface BenchmarkLogOptions {
    * `error.type` for an errored case (exception class name or similar). Every
    * score in `scores` is then emitted as an evaluator error result: `error.type`
    * set, no score value and no label. Its `value`, `label` and `passed` are
-   * then not checked (a timed-out metric may report NaN); its name still is.
+   * then not checked (a timed-out metric may report NaN); its name still is. The
+   * explanations are kept. A blank or non-string value throws a TypeError.
    */
   errorType?: string;
   /**
-   * Explicit local case status. Default `error` when `error` or `errorType` is
-   * given, else `fail` when a score has a `fail` verdict, else `pass` when one
+   * Explicit local case status. Default `error` when `error`, `errorType` or a score's
+   * `errorType` is given, else `fail` when a score has a `fail` verdict, else `pass` when one
    * has a `pass` verdict, else `scored`.
    */
   status?: TestCaseStatus;
+  /**
+   * When the results were produced, for results imported from another tool: the timestamp of
+   * every result of the call (see `score({ timestamp })`). Default: now. A value that is not a
+   * valid `Date` throws a TypeError before anything is sent.
+   */
+  timestamp?: Date;
   /**
    * Case id. Default: a hash of `input`. A case run with `case({ caseId })` is logged with
    * the same id: its results are then parented to the agent root span `case()` captured.
@@ -995,7 +1016,8 @@ export class BenchmarkCase {
  * Upload results of cases you ran yourself. Each `log()` emits one
  * `gen_ai.evaluation.result` event per score, parented to the evaluated span
  * when `traceId` + `spanId` are given, else to the agent root span captured by
- * `case()` for the same `caseId`. `close()` returns the local summary.
+ * `case()` for the same `caseId`. `close()` returns the local summary and `cases` the
+ * per-case results.
  * `log()` checks scores like evaluate() checks a scorer's result and throws a
  * TypeError, emitting nothing, for an invalid one.
  *
@@ -1051,6 +1073,16 @@ export class Benchmark {
   /** `opensearch.test.suite.run.name` of the run, when given. */
   get runName(): string | undefined {
     return this._run[TEST_SUITE_RUN_NAME_KEY];
+  }
+
+  /**
+   * The local per-case results logged so far, in log order: the `TestCaseResult`s `evaluate()`
+   * returns in `BenchmarkResult.cases`, one per `log()` call. A new array on each read, so
+   * changing it does not change the run. Readable before and after `close()`, which returns the
+   * summary only.
+   */
+  get cases(): TestCaseResult[] {
+    return [...this._cases];
   }
 
   /**
@@ -1164,9 +1196,11 @@ export class Benchmark {
       throw new Error(`status must be one of ${CASE_STATUSES.join(', ')}; got "${options.status}"`);
     }
     const evalScores = validLogScores(options);
+    checkTimestamp(options.timestamp, 'Benchmark.log()');
     // Trimmed; blank is unset (see evaluatorName).
     const evaluator = evaluatorName(options.evaluator);
     const errorType = options.errorType;
+    const scoreErrorType = errorType ?? firstScoreError(evalScores);
     const caseMeta = toAttributes(safeMetadata(options.metadata, `case:${caseId}`));
     const target = captured
       ? { traceId: captured.traceId, spanId: captured.spanId }
@@ -1194,7 +1228,7 @@ export class Benchmark {
     const verdicts: Record<string, Verdict> = {};
     if (!errorType) this._resultKeys.record(evalScores, evaluator, values, verdicts);
     const hasError = options.error !== undefined;
-    const resultStatus: TestCaseStatus = options.status ?? caseStatus(hasError || !!errorType, verdicts);
+    const resultStatus: TestCaseStatus = options.status ?? caseStatus(hasError || !!scoreErrorType, verdicts);
     // Same rule as evaluate(): only a passing case has status `pass`.
     const status = resultStatus === 'pass' ? 'pass' : 'fail';
 
@@ -1204,7 +1238,7 @@ export class Benchmark {
         identity,
         target,
         { ...toAttributes(this._metadata), ...caseMeta },
-        { errorType, evaluator, evaluatorType: options.evaluatorType },
+        { errorType, evaluator, evaluatorType: options.evaluatorType, timestamp: options.timestamp },
       );
     }
 
@@ -1218,7 +1252,7 @@ export class Benchmark {
       error: options.error,
       status,
       resultStatus,
-      errorType,
+      errorType: scoreErrorType,
       traceId: evaluated?.traceId,
       spanId: evaluated?.spanId,
       verdicts: Object.keys(verdicts).length > 0 ? verdicts : undefined,
@@ -1254,6 +1288,26 @@ export class Benchmark {
 /** The fields an error result does not send (see emitCaseScores): they are not checked either. */
 const ERROR_DROPPED_FIELDS = ['value', 'label', 'passed'] as const;
 
+/** A score its evaluator failed on: a non-blank string `errorType` (see EvalScore.errorType). */
+function isScoreError(s: { errorType?: unknown }): boolean {
+  return typeof s.errorType === 'string' && s.errorType.trim() !== '';
+}
+
+/**
+ * Why `errorType` (of a score or a `Benchmark.log()` call) is invalid, or undefined when it is
+ * unset or a non-blank string.
+ */
+function errorTypeProblem(errorType: unknown): string | undefined {
+  if (errorType === undefined || (typeof errorType === 'string' && errorType.trim() !== '')) return undefined;
+  const got = typeof errorType === 'string' ? JSON.stringify(errorType) : describeValue(errorType);
+  return `errorType must be a non-empty string; got ${got}`;
+}
+
+/** The `error.type` of the first failed score, if any. */
+function firstScoreError(scores: EvalScore[]): string | undefined {
+  return scores.find(isScoreError)?.errorType;
+}
+
 /**
  * The scores of a `Benchmark.log()` call, checked like the scores a scorer returns in
  * evaluate() (null fields count as unset). With `errorType` the case errored and its values
@@ -1272,12 +1326,14 @@ function validLogScores(options: {
   }
   const invalidDefault = ruleError({ evaluatorType: options.evaluatorType });
   if (invalidDefault) throw new TypeError(`Benchmark.log(): ${invalidDefault}`);
+  const invalidErrorType = errorTypeProblem(options.errorType);
+  if (invalidErrorType) throw new TypeError(`Benchmark.log(): ${invalidErrorType}`);
   const items: unknown[] = Array.isArray(options.scores)
     ? options.scores
     : Object.entries(options.scores ?? {}).map(([name, value]) => ({ name, value }));
   return items.map(item => {
     const read = readEvalScore(item);
-    if (read && options.errorType !== undefined) {
+    if (read && (options.errorType !== undefined || isScoreError(read))) {
       for (const key of ERROR_DROPPED_FIELDS) delete read[key];
     }
     const score = read ? checkedEvalScore(read) : describeValue(item);
@@ -1358,6 +1414,7 @@ const EVAL_SCORE_FIELDS: Record<keyof EvalScore, true> = {
   judgeModel: true,
   judgePromptName: true,
   judgePromptVersion: true,
+  errorType: true,
 };
 const EVAL_SCORE_KEYS = Object.keys(EVAL_SCORE_FIELDS) as (keyof EvalScore)[];
 
@@ -1410,7 +1467,9 @@ function invalidReadScore(s: Record<string, unknown>): string | undefined {
       return `an EvalScore "${s.name}" whose ${key} is not a string`;
     }
   }
-  return undefined;
+  // Checked in Benchmark.log() and evaluate() alike, so a blank errorType is not an error.
+  const invalidErrorType = errorTypeProblem(s.errorType);
+  return invalidErrorType ? `an EvalScore "${s.name}" whose ${invalidErrorType}` : undefined;
 }
 
 /**
@@ -1428,6 +1487,9 @@ function scorerResultScores(result: unknown, evalName: string): EvalScore[] | st
   const scores: EvalScore[] = [];
   for (const item of items) {
     const read = readEvalScore(item);
+    if (read && isScoreError(read)) {
+      for (const key of ERROR_DROPPED_FIELDS) delete read[key];
+    }
     const score = read ? checkedEvalScore(read) : describeValue(item);
     if (typeof score === 'string') return `returned ${score}`;
     scores.push(score);
@@ -1697,6 +1759,7 @@ function* evaluateSteps(options: EvaluateOptions): Generator<PromiseLike<unknown
           else if (!use.reached) addEvaluatorsNamed(use.named, produced);
         }
         const withSpec = produced.map(s => applySpec(s, spec, owner));
+        errorType ??= firstScoreError(withSpec);
         resultKeys.record(withSpec, keyEvaluatorOf(scorer), caseScores, verdicts);
         scoreGroups.push({ scores: withSpec, spec });
       }

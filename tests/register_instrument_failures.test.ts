@@ -5,7 +5,8 @@
 // Own file: instrumentations are process-wide, so the other register tests do not see these.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { trace } from '@opentelemetry/api';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { OpenAIInstrumentation } from '@opentelemetry/instrumentation-openai';
 import { register, autoInstrument } from '../src/register.js';
 

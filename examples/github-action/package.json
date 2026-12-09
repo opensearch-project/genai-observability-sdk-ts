@@ -1,0 +1,19 @@
+{
+  "name": "agent-evals-github-action-ts",
+  "private": true,
+  "version": "0.1.0",
+  "description": "GitHub Action that runs an evaluate() suite with the OpenSearch GenAI observability SDK and fails on a regression",
+  "type": "module",
+  "scripts": {
+    "suite": "tsx run_suite.ts --suite sample_suite.ts:suite",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opensearch-project/genai-observability-sdk-ts": "^0.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

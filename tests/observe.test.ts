@@ -322,7 +322,7 @@ describe('observe - parent-child spans', () => {
     const parentSpan = spans.find(s => s.name === 'parent')!;
     expect(childSpan).toBeDefined();
     expect(parentSpan).toBeDefined();
-    expect(childSpan.parentSpanId).toBe(parentSpan.spanContext().spanId);
+    expect(childSpan.parentSpanContext?.spanId).toBe(parentSpan.spanContext().spanId);
   });
 });
 

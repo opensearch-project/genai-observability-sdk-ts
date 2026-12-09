@@ -10,7 +10,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { context, ROOT_CONTEXT, SpanKind, trace, TraceFlags } from '@opentelemetry/api';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   Benchmark,

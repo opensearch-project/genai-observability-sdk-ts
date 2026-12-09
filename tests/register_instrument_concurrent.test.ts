@@ -3,7 +3,7 @@
 
 // No tests/setup.ts. Own file: instrumentations are process-wide, and this needs the first load.
 import { createRequire } from 'node:module';
-import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
 import { register } from '../src/register.js';
 import { chatWithOpenAI } from './fixtures/openai-chat.js';

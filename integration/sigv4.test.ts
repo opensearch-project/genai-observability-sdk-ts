@@ -10,7 +10,7 @@
 
 import { Client } from '@opensearch-project/opensearch';
 import { AwsSigv4Signer } from '@opensearch-project/opensearch/aws';
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { observe, Op, OpenSearchTraceRetriever, register, score } from '../src/index.js';
 import { startSigV4Stub, type SigV4Stub } from '../tests/helpers/sigv4.js';

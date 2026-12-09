@@ -10,7 +10,8 @@
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import { diag, DiagLogLevel, trace } from '@opentelemetry/api';
-import { InMemorySpanExporter, type BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observe, Op, register } from '../src/index.js';
 import { autoInstrument, instrumentationsFor } from '../src/register.js';

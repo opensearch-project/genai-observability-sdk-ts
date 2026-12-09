@@ -6,7 +6,7 @@
  * cicd.pipeline.* attributes land on the agent root span of each case and on its results.
  */
 
-import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import type { BasicTracerProvider } from '../src/provider.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Benchmark, evaluate, observe, Op, register } from '../src/index.js';
 import { attrs, OTLP_HTTP_URL, resultsOf, spansOf, unique, waitFor } from './helpers.js';

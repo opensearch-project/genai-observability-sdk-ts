@@ -2,21 +2,31 @@
 // Copyright OpenSearch Contributors
 
 import { diag, trace, type ProxyTracerProvider, type TracerProvider } from "@opentelemetry/api";
-import { Resource } from "@opentelemetry/resources";
-import {
-  BasicTracerProvider,
-  SimpleSpanProcessor,
-  BatchSpanProcessor,
-  type SpanExporter,
-} from "@opentelemetry/sdk-trace-base";
+import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
+import { SimpleSpanProcessor, BatchSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace";
+
+/**
+ * SimpleSpanProcessor whose forceFlush() does not reject for a span export that failed, as with
+ * OpenTelemetry JS 1.x: the failure is reported to the OTel error handler when it happens.
+ * OpenTelemetry JS 2.x rethrows it from forceFlush(); a failing exporter.forceFlush() still does.
+ */
+class SettledSimpleSpanProcessor extends SimpleSpanProcessor {
+  override async forceFlush(): Promise<void> {
+    // The 2.x processor's set of in-flight exports (tests/provider.test.ts pins it).
+    const pending = (this as unknown as { _pendingExports: Set<Promise<unknown>> })._pendingExports;
+    await Promise.allSettled(Array.from(pending));
+    await super.forceFlush();
+  }
+}
 import { logs } from "@opentelemetry/api-logs";
 import {
   LoggerProvider,
   BatchLogRecordProcessor,
   SimpleLogRecordProcessor,
   type LogRecordExporter,
-  type LoggerProviderConfig,
 } from "@opentelemetry/sdk-logs";
+import { BasicTracerProvider } from "./provider.js";
+import { LegacySpanFieldsProcessor } from "./span_compat.js";
 import { AWSSigV4OTLPExporter, AWSSigV4OTLPLogExporter, sendScoresAsDouble } from "./exporters.js";
 import {
   resolveCompression,
@@ -26,7 +36,7 @@ import {
 } from "./otlp-env.js";
 import { installTestCaseProcessor } from "./testcase.js";
 import { PropagatedAttributesProcessor } from "./propagate.js";
-import { ensureContextManager, setAgentDefaults } from "./internal.js";
+import { ensureContextManager, firstWarnings, setAgentDefaults } from "./internal.js";
 import {
   hasGlobalLoggerProvider,
   getSdkLoggerProvider,
@@ -54,7 +64,8 @@ export type OtlpProtocol = "http" | "grpc";
 
 /**
  * Values accepted for the `protocol` option: `"http"` and `"http/protobuf"`
- * both mean OTLP/HTTP with binary protobuf. `"http/json"` is rejected.
+ * both mean OTLP/HTTP with binary protobuf. `"http/json"` is rejected in code;
+ * in an env var it is ignored with one warning.
  */
 export type OtlpProtocolOption = OtlpProtocol | "http/protobuf";
 
@@ -97,9 +108,10 @@ export interface RegisterOptions {
    * scheme on the URL passed in code, else OTEL_EXPORTER_OTLP_<SIGNAL>_PROTOCOL,
    * else OTEL_EXPORTER_OTLP_PROTOCOL, else the URL scheme, else HTTP.
    * `"http"` (or `"http/protobuf"`) is OTLP/HTTP with binary protobuf
-   * (`application/x-protobuf`). The SDK never sends OTLP/JSON: `"http/json"`,
-   * as an option or env value, throws, because Data Prepper and OSIS read its
-   * hex ids as base64 and corrupt trace and span ids. `"grpc"` is for a local
+   * (`application/x-protobuf`). The SDK never sends OTLP/JSON, because Data
+   * Prepper and OSIS decode its hex trace and span ids as base64 and corrupt
+   * them: `"http/json"` or an unknown value throws here, while in an env var it
+   * is ignored with one warning. `"grpc"` is for a local
    * OTel Collector (`localhost:4317`) or a self-hosted Data Prepper, whose
    * OTLP sources accept framed gRPC natively; OSIS does not support gRPC.
    */
@@ -240,7 +252,8 @@ export interface AutoInstrumentationSpec {
 }
 
 // The supported ranges are the releases built on `@opentelemetry/instrumentation` 0.2xx:
-// later ones need `@opentelemetry/api` 1.10, and this SDK is on OTel JS 1.x (`@opentelemetry/api` 1.9).
+// later ones are on the OTel JS 3.x line (`@opentelemetry/instrumentation` 0.300, `@opentelemetry/api`
+// 1.10, Node 22.15), and this SDK is on OTel JS 2.x (`@opentelemetry/api` 1.9).
 
 /** Chat Completions, Responses and Embeddings of the `openai` package (>=4.19 <7). */
 export const OPENAI_INSTRUMENTATION: AutoInstrumentationSpec = {
@@ -358,20 +371,26 @@ function rejectJson(source: string): never {
   );
 }
 
+/**
+ * A protocol env var, normalized. An unsupported value (`http/json` or an unknown one) is
+ * ignored with one warning per variable and value, so the next variable or the default
+ * applies, as the OTel spec asks of an invalid enum value. The same value in code throws.
+ */
 function parseProtocol(value: string | undefined, source: string): OtlpProtocol | undefined {
   const v = value?.trim().toLowerCase();
   if (!v) return undefined;
   if (v === "grpc") return "grpc";
   if (v === "http" || v === "http/protobuf") return "http";
-  if (v === "http/json") rejectJson(source);
-  console.warn(
-    `[opensearch-genai-observability-sdk-ts] register(): ignoring ${source}="${value}" ` +
-      `(expected grpc or http/protobuf)`,
-  );
+  if (firstWarnings("bad-otel-env", [`${source}=${value}`]).length > 0) {
+    console.warn(
+      `[opensearch-genai-observability-sdk-ts] register(): ignoring ${source}="${value}" ` +
+        `(expected grpc or http/protobuf)`,
+    );
+  }
   return undefined;
 }
 
-/** The `protocol` option, normalized. Throws on http/json or an unknown value. */
+/** The `protocol` option, normalized. Throws on http/json or an unknown value (env vars warn). */
 function protocolOption(value: string | undefined): OtlpProtocol | undefined {
   if (value === undefined) return undefined;
   const v = value.trim().toLowerCase();
@@ -711,23 +730,6 @@ export async function createLogExporter(options: RegisterOptions): Promise<LogRe
   return exporter;
 }
 
-type LogsResource = NonNullable<LoggerProviderConfig["resource"]>;
-
-/**
- * Minimal Resource for the logs SDK. The logs SDK is on the OTel JS 2.x line
- * while traces use @opentelemetry/resources 1.x, so a 1.x Resource cannot be
- * passed directly. Same attributes as the trace resource.
- */
-function logsResource(attributes: Record<string, string>): LogsResource {
-  const resource: LogsResource = {
-    attributes,
-    getRawAttributes: () => Object.entries(attributes),
-    merge: (other) =>
-      other ? logsResource({ ...attributes, ...(other.attributes as Record<string, string>) }) : resource,
-  };
-  return resource;
-}
-
 async function newLoggerProvider(
   options: RegisterOptions,
   resourceAttrs: Record<string, string>,
@@ -738,7 +740,7 @@ async function newLoggerProvider(
       ? new SimpleLogRecordProcessor({ exporter })
       : new BatchLogRecordProcessor({ exporter });
   return new LoggerProvider({
-    resource: logsResource(resourceAttrs),
+    resource: resourceFromAttributes(resourceAttrs),
     // TraceOnlyContextProcessor first: trace-level events carry their trace id.
     processors: [new TraceOnlyContextProcessor(), processor],
   });
@@ -1097,19 +1099,22 @@ export async function register(
     resourceAttrs["service.version"] = serviceVersion;
   }
 
-  const resource = new Resource(resourceAttrs);
+  // The OTel default resource (telemetry.sdk.*) under ours, as before (OTel JS 1.x merged it).
+  const resource = defaultResource().merge(resourceFromAttributes(resourceAttrs));
   const provider = new BasicTracerProvider({ resource });
 
   const exporter = await createSpanExporter(options);
 
   const processor =
     options.batch === false
-      ? new SimpleSpanProcessor(exporter)
-      : new BatchSpanProcessor(exporter);
+      ? new SettledSimpleSpanProcessor({ exporter })
+      : new BatchSpanProcessor({ exporter });
   // Stamps test.* ids on agent root spans while evaluate() runs a test case.
   installTestCaseProcessor(provider);
   // Copies propagateAttributes() attributes (and, opted in, accepted baggage entries) onto spans.
   provider.addSpanProcessor(new PropagatedAttributesProcessor(options.baggageKeyPredicate));
+  // A user's exporter may be written for OTel JS 1.x spans: its spans also get the 1.x field names.
+  if (options.exporter) provider.addSpanProcessor(new LegacySpanFieldsProcessor());
   provider.addSpanProcessor(processor);
 
   const setGlobal = options.setGlobal ?? true;
