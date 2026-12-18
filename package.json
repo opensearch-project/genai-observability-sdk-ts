@@ -93,7 +93,7 @@
     "@types/node": "^20.17.0",
     "@vitest/coverage-v8": "^3.0.0",
     "eslint": "^9.0.0",
-    "openai": "^6.0.0",
+    "openai": "^7.74.1",
     "protobufjs": "^7.6.6",
     "tsup": "^8.3.0",
     "typescript": "^5.7.0",
